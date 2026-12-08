@@ -21,7 +21,6 @@ const NEEDS_YOU = { lab: 'voice/needs-you', size: [2882, 1880] };
 const REAL_HERO = { real: 'voice.hero', crop: 'win' };
 
 // Promoted 2x WebP dark & light visuals in r11/media/voice/
-const ISLAND_PHONE = { r11: 'voice/island-phone', size: [780, 1688] };
 const SETUP_TRYIT = { r11: 'voice/setup-tryit', size: [1440, 940] };
 const SETTINGS_DICTATION = { r11: 'voice/settings-dictation', size: [2880, 2360] };
 const CONTINUE_PHONE = { r11: 'voice/continue-phone', size: [1440, 940] };
@@ -30,6 +29,7 @@ const SETTINGS_PRIVACY = { r11: 'voice/settings-privacy', size: [2880, 4360] };
 
 // Clean crops keeping zero left-rail PII ("leero...") and zero purple "new" pills in frame
 const CROP_HERO_ISLAND = [680, 96, 2172, 1744];
+const CROP_HERO_ISLAND_NARROW = [680, 96, 2172, 1546];
 const CROP_SPOT_ISLAND = [2160, 210, 600, 620];
 const CROP_BRIEF_ME = [990, 110, 1560, 1340];
 const CROP_TRANSCRIPT = [990, 180, 1460, 1110];
@@ -778,7 +778,8 @@ export default {
     title: 'Talk through the work with an agent that knows your sessions',
     lede: 'A colleague you talk things through with while your coding sessions run. It tells you when a session you follow needs you, sees the Happier screen you have open, and acts under your normal approvals.',
     desk: { ...ISLAND, crop: CROP_HERO_ISLAND, alt: 'Happier desktop session with the floating Voice Island active in the top right, showing live spoken status and the Daybreak dot mark.' },
-    narrow: { ...ISLAND_PHONE, crop: [0, 0, 780, 1688], alt: 'Happier mobile session with the floating Voice Island above the bottom navigation bar and the composer Dictation microphone.' },
+    // Phones: the same desktop moment, cut just below the floating Island, so the Companion and the Island both stay in view.
+    narrow: { ...ISLAND, crop: CROP_HERO_ISLAND_NARROW, alt: 'Happier desktop session: the Companion speaking in the side panel and the floating Voice Island in the bottom right.' },
     cap: 'A live Voice conversation in the Companion and floating Island while coding sessions keep running.',
     disc: '0.5,0.12,1.15',
   },
