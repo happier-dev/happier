@@ -128,6 +128,22 @@ describe('happier machine list', () => {
     }
   });
 
+  it('tells an unauthenticated caller to keep the relay selection when signing in', async () => {
+    const serverUrl = 'https://company.example.test';
+    await addServerProfile({ name: 'Company', serverUrl, webappUrl: serverUrl, use: false });
+
+    await expect(runMachineList('--server', 'Company')).resolves.toMatchObject({
+      payload: {
+        ok: false,
+        error: {
+          code: 'not_authenticated',
+          message: expect.stringMatching(/same relay-selection flags before auth login/u),
+        },
+      },
+      exitCode: 1,
+    });
+  });
+
   it.each([
     [[], 'not_authenticated', 1],
     [['--bogus'], 'invalid_arguments', 1],

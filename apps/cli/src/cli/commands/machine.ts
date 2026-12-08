@@ -440,9 +440,10 @@ async function runListSubcommand(args: string[]): Promise<void> {
     throw new Error(`Unknown machine list arguments: ${remaining.join(' ')}`);
   }
 
+  const signInHint = 'Run happier auth login. If you selected a relay explicitly, put the same relay-selection flags before auth login.';
   const credentials = await readCredentials();
   if (!credentials) {
-    throw Object.assign(new Error('Not authenticated. Run: happier auth login'), { code: 'not_authenticated' });
+    throw Object.assign(new Error(`Not authenticated. ${signInHint}`), { code: 'not_authenticated' });
   }
   const machines = await listAccountMachineTargets({ credentials });
 
@@ -463,7 +464,7 @@ async function runListSubcommand(args: string[]): Promise<void> {
 
   if (machines.length === 0) {
     console.log('No machines registered.');
-    console.log(`Run ${chalk.cyan('happier auth login')} to register this machine.`);
+    console.log(signInHint);
     return;
   }
 
