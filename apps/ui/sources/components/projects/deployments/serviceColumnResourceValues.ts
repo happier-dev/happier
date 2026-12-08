@@ -8,11 +8,10 @@ export type ServiceColumnValue = Readonly<Omit<ServiceColumnResourceRow, 'enviro
 export function projectServiceColumnResourceValues(field: AdmittedPluginListFilterFieldV1,
   rows: readonly ServiceColumnResourceRow[]): ReadonlyMap<string, ServiceColumnValue> {
   const values = new Map<string, ServiceColumnValue>();
-  const { byline, column: columnPlacement, id } = field.declaration;
+  const { byline, id } = field.declaration;
   for (const { environmentId, facts, ...column } of rows) {
-    const keyedFact = byline ? facts?.[id] : undefined;
-    const fact = keyedFact ?? (columnPlacement || !byline ? column : undefined);
-    if (!fact) continue;
+    // A byline fact keeps its keyed measurement when also displayed as a column.
+    const fact = byline ? facts?.[id] ?? { value: null } : column;
     if (fact.value === null || admitPluginListFilterFieldValueV1(field.declaration, fact.value).kind === 'available') {
       values.set(environmentId, fact);
     }

@@ -49,5 +49,34 @@ it('projects the declared byline fact without using the Requests column value as
   const values = projectServiceColumnResourceValues(admitted.field, result.items);
   expect(values.get('zero')).toEqual({ value: 0 });
   expect(values.get('unknown')).toEqual({ value: null });
-  expect(values.get('unreported')).toBeUndefined();
+  expect(values.get('unreported')).toEqual({ value: null });
+});
+
+it.each([
+  { id: 'http-p95', title: 'p95', unit: 'ms', value: 182 },
+  { id: 'http-error-rate', title: 'Errors', unit: '1', value: 0.02 },
+  { id: 'open-issues', title: 'Open issues', unit: '{issue}', value: 3 },
+])('keeps $title columns on their own keyed value and provenance, including missing facts', ({ id, title, unit, value }) => {
+  const admitted = admitPluginListFilterFieldV1({ pluginId: 'com.acme.telemetry', factKeys: new Set(), field: {
+    id, title, source: { resource: 'metrics' }, value: { kind: 'number', unit }, byline: true,
+    column: { title, width: 112, align: 'end', priority: 20, defaultHidden: true },
+  } });
+  if (admitted.kind !== 'admitted') throw new Error('Expected public field admission');
+  const provenance = { basis: 'sampled_spans', producers: [{ serviceName: 'keyed-producer' }],
+    window: { since: 100, until: 200 }, completeness: 'partial', reasons: ['sampled_traffic'] };
+  const primary = { value: 4200, trend: [{ at: 200, value: 4200 }],
+    provenance: { ...provenance, producers: [{ serviceName: 'requests-producer' }] } };
+  const result = PluginServiceListFieldResourceResultV1Schema.parse({ items: [
+    { environmentId: 'measured', ...primary, facts: { [id]: { value, provenance } } },
+    { environmentId: 'zero', ...primary, facts: { [id]: { value: 0, provenance } } },
+    { environmentId: 'unknown', ...primary, facts: { [id]: { value: null, provenance } } },
+    { environmentId: 'absent-key', ...primary, facts: { another: { value: 99 } } },
+    { environmentId: 'absent-facts', ...primary },
+  ] });
+  const values = projectServiceColumnResourceValues(admitted.field, result.items);
+  expect(values.get('measured')).toEqual({ value, provenance });
+  expect(values.get('zero')).toEqual({ value: 0, provenance });
+  expect(values.get('unknown')).toEqual({ value: null, provenance });
+  expect(values.get('absent-key')).toEqual({ value: null });
+  expect(values.get('absent-facts')).toEqual({ value: null });
 });
