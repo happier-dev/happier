@@ -9,6 +9,7 @@ import { deflateRawSync, gzipSync } from 'node:zlib';
 import * as tar from 'tar';
 
 import {
+  DIGEST_VERIFIED_ARCHIVE_EXTRACTION_LIMITS,
   extractArchivePayloadToDirectory,
   extractFirstPartyReleaseArchiveToDirectory,
   inspectTarArchiveEntries,
@@ -1055,6 +1056,85 @@ test('extractArchivePayloadToDirectory rejects deflated zip decompression bombs 
       /compression ratio/iu,
     );
     await assert.rejects(stat(extractDir), { code: 'ENOENT' });
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('tar extraction stages only selected files and validates every archive member', async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), 'release-runtime-extract-selected-'));
+  try {
+    const archiveName = 'payload.tar.gz';
+    const archivePath = join(rootDir, archiveName);
+    const extractDir = join(rootDir, 'extract');
+    const params = { archiveName, archivePath, extractDir, tarFilePaths: ['bin/tool'] };
+    const files = [
+      { name: './bin/tool', contents: 'runtime' },
+      { name: 'bin/extra', contents: 'not installed' },
+      { name: 'resources/extra', contents: 'not installed' },
+    ];
+    await writeFile(archivePath, createTarGzip(files));
+
+    await extractArchivePayloadToDirectory(params);
+
+    assert.equal(await readFile(join(extractDir, 'bin', 'tool'), 'utf8'), 'runtime');
+    assert.deepEqual(await readdir(extractDir), ['bin']);
+    assert.deepEqual(await readdir(join(extractDir, 'bin')), ['tool']);
+
+    await writeFile(archivePath, createTarGzip([...files, { name: './bin/extra', contents: 'duplicate' }]));
+    const invalidDir = join(rootDir, 'invalid');
+    await assert.rejects(extractArchivePayloadToDirectory({ ...params, extractDir: invalidDir }), /duplicate/iu);
+    await assert.rejects(stat(invalidDir), { code: 'ENOENT' });
+  } finally {
+    await rm(rootDir, { recursive: true, force: true });
+  }
+});
+
+test('digest-verified archives have no byte ceilings but keep the compression-ratio guard', async () => {
+  const rootDir = await mkdtemp(join(tmpdir(), 'release-runtime-extract-verified-'));
+  try {
+    // One byte over the default per-file ceiling that blocked official Codex
+    // Windows packages (#660). Stored with gzip level 0 so the ratio stays ~1.
+    const largeFileBytes = 256 * 1024 * 1024 + 1;
+    const sourceDir = join(rootDir, 'source');
+    await mkdir(join(sourceDir, 'bin'), { recursive: true });
+    const largeFilePath = join(sourceDir, 'bin', 'codex.exe');
+    await writeFile(largeFilePath, '');
+    await fs.promises.truncate(largeFilePath, largeFileBytes);
+    const archivePath = join(rootDir, 'payload.tar.gz');
+    await tar.c({ gzip: { level: 0 }, cwd: sourceDir, file: archivePath, portable: true }, ['bin']);
+
+    // Unauthenticated archives keep the default ceilings.
+    await assert.rejects(
+      extractArchivePayloadToDirectory({
+        archiveName: 'payload.tar.gz',
+        archivePath,
+        extractDir: join(rootDir, 'extract-default'),
+      }),
+      /file exceeds its byte limit/iu,
+    );
+
+    const extractDir = join(rootDir, 'extract');
+    await extractArchivePayloadToDirectory({
+      archiveName: 'payload.tar.gz',
+      archivePath,
+      extractDir,
+      limits: DIGEST_VERIFIED_ARCHIVE_EXTRACTION_LIMITS,
+    });
+    assert.equal((await stat(join(extractDir, 'bin', 'codex.exe'))).size, largeFileBytes);
+
+    const bombPath = join(rootDir, 'bomb.tar.gz');
+    await writeFile(bombPath, createTarGzip([{ name: 'bomb.bin', contents: '\0'.repeat(2 * 1024 * 1024) }]));
+    await assert.rejects(
+      extractArchivePayloadToDirectory({
+        archiveName: 'bomb.tar.gz',
+        archivePath: bombPath,
+        extractDir: join(rootDir, 'extract-bomb'),
+        limits: DIGEST_VERIFIED_ARCHIVE_EXTRACTION_LIMITS,
+      }),
+      /compression ratio/iu,
+    );
+    await assert.rejects(stat(join(rootDir, 'extract-bomb')), { code: 'ENOENT' });
   } finally {
     await rm(rootDir, { recursive: true, force: true });
   }

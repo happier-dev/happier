@@ -145,6 +145,7 @@ async function installManagedPnpm(
         url: asset.url,
         destinationPath: downloadPath,
         digest: asset.digest,
+        requireDigest: true,
         userAgent: 'happier-cli',
         signal: options.signal,
         onProgress: (event) => options.onProgress?.({ t: 'progress', phase: 'downloading', ...event }),

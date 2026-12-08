@@ -2,6 +2,29 @@ import { requestJson } from './http.js';
 
 type FetchImpl = typeof fetch;
 
+type GitHubReleaseAsset = Readonly<{
+  name: string;
+  browser_download_url: string;
+  digest: unknown;
+}>;
+
+export function readGitHubReleaseAssets(release: unknown): GitHubReleaseAsset[] {
+  const assets = release && typeof release === 'object' && 'assets' in release ? release.assets : null;
+  if (!Array.isArray(assets)) return [];
+  const normalized: GitHubReleaseAsset[] = [];
+  for (const asset of assets as readonly unknown[]) {
+    if (!asset || typeof asset !== 'object') continue;
+    const name = 'name' in asset && typeof asset.name === 'string' ? asset.name.trim() : '';
+    const url = 'browser_download_url' in asset && typeof asset.browser_download_url === 'string'
+      ? asset.browser_download_url.trim()
+      : '';
+    if (!name || !url) continue;
+    const digest = 'digest' in asset ? asset.digest : null;
+    normalized.push({ name, browser_download_url: url, digest });
+  }
+  return normalized;
+}
+
 function buildGitHubReleaseTagUrl(githubRepo: string, tag: string, apiBaseUrl = 'https://api.github.com') {
   const repo = String(githubRepo ?? '').trim();
   const t = String(tag ?? '').trim();

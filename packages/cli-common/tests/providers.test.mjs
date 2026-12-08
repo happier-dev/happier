@@ -1064,8 +1064,9 @@ test('installProviderCli installs managed github-release CLIs into the managed p
     assert.equal(result.plan.installMode, 'github_release_binary');
     assert.equal(downloadedArchivePath?.startsWith(expectedScratchRoot), true);
     assert.deepEqual(receivedArchiveExtractionLimits, {
-      maxFileBytes: 384 * 1024 * 1024,
-      maxExpandedBytes: 384 * 1024 * 1024,
+      maxArchiveBytes: null,
+      maxFileBytes: null,
+      maxExpandedBytes: null,
     });
     assert.equal(receivedArchiveEntries.some((entry) => entry.archivePath.includes('codex-code-mode-host')), true);
 
@@ -1185,7 +1186,6 @@ test('installProviderCli restores the previous managed release when candidate pr
 
 test('installProviderCli fails closed for codex releases without a digest', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'happier-provider-install-managed-binary-missing-digest-'));
-  const calls = [];
   try {
     const homeDir = join(dir, 'home');
     await mkdir(homeDir, { recursive: true });
@@ -1204,18 +1204,12 @@ test('installProviderCli fails closed for codex releases without a digest', asyn
           tag_name: 'rust-v0.111.0',
           assets: [{ name: currentCodexReleaseAssetName(), browser_download_url: 'https://example.invalid/codex.tar.gz' }],
         }),
-        downloadGitHubReleaseAsset: async () => {
-          calls.push('download');
-        },
-        extractGitHubReleaseAsset: async () => {
-          calls.push('extract');
-        },
       },
     });
 
     assert.equal(result.ok, false);
-    assert.match(result.errorMessage ?? '', /digest/i);
-    assert.deepEqual(calls, []);
+    assert.match(result.errorMessage ?? '', /required SHA-256 digest/i);
+    assert.equal(existsSync(resolveProviderCliManagedCommandPath('codex', { happyHomeDir: homeDir })), false);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -30,28 +30,6 @@ function withGlibcRuntime<T>(callback: () => T): T {
   }
 }
 
-function isGlibcRuntime(): boolean {
-  try {
-    const report = process.report.getReport() as unknown as Readonly<{
-      header?: Readonly<{ glibcVersionRuntime?: unknown }>;
-    }>;
-    const glibcVersionRuntime = report.header?.glibcVersionRuntime;
-    return typeof glibcVersionRuntime === 'string' && glibcVersionRuntime.trim().length > 0;
-  } catch {
-    return false;
-  }
-}
-
-function currentPnpmAssetName(): string {
-  if (process.platform === 'darwin' && process.arch === 'arm64') return 'pnpm-darwin-arm64.tar.gz';
-  if (process.platform === 'darwin' && process.arch === 'x64') return 'pnpm-macos-x64';
-  if (process.platform === 'linux' && process.arch === 'arm64') return isGlibcRuntime() ? 'pnpm-linux-arm64.tar.gz' : 'pnpm-linux-arm64-musl.tar.gz';
-  if (process.platform === 'linux' && process.arch === 'x64') return isGlibcRuntime() ? 'pnpm-linux-x64.tar.gz' : 'pnpm-linux-x64-musl.tar.gz';
-  if (process.platform === 'win32' && process.arch === 'arm64') return 'pnpm-win32-arm64.zip';
-  if (process.platform === 'win32' && process.arch === 'x64') return 'pnpm-win32-x64.zip';
-  throw new Error(`Unsupported pnpm platform: ${process.platform}/${process.arch}`);
-}
-
 describe('resolvePnpmReleaseAsset', () => {
   it('selects the current Windows x64 archive asset', () => withPlatformArch('win32', 'x64', () => {
     expect(resolvePnpmReleaseAsset({
@@ -129,30 +107,4 @@ describe('resolvePnpmReleaseAsset', () => {
       ],
     }).name).toBe('pnpm-macos-x64');
   }));
-
-  it('rejects a selected release asset when its digest is missing', () => {
-    expect(() => resolvePnpmReleaseAsset({
-      tag_name: 'v10.6.5',
-      assets: [
-        {
-          name: currentPnpmAssetName(),
-          browser_download_url: 'https://example.com/pnpm',
-          digest: null,
-        },
-      ],
-    })).toThrowError(`pnpm release asset ${currentPnpmAssetName()} is missing a required digest`);
-  });
-
-  it('rejects a selected release asset when its digest is blank', () => {
-    expect(() => resolvePnpmReleaseAsset({
-      tag_name: 'v10.6.5',
-      assets: [
-        {
-          name: currentPnpmAssetName(),
-          browser_download_url: 'https://example.com/pnpm',
-          digest: '   ',
-        },
-      ],
-    })).toThrowError(`pnpm release asset ${currentPnpmAssetName()} is missing a required digest`);
-  });
 });

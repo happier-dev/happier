@@ -1,7 +1,10 @@
 import { chmod, copyFile, mkdir, readdir, rename, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 
-import { extractArchivePayloadToDirectory } from '@happier-dev/release-runtime/archiveExtraction';
+import {
+  extractArchivePayloadToDirectory,
+  type ArchiveExtractionLimits,
+} from '@happier-dev/release-runtime/archiveExtraction';
 
 function stripArchiveExtension(archiveName: string): string {
   const normalized = archiveName.trim();
@@ -105,10 +108,7 @@ export async function extractGitHubReleaseAsset(params: Readonly<{
   outputPath: string;
   outputDir?: string;
   archiveEntries?: ReadonlyArray<DeclaredArchiveEntry>;
-  archiveExtractionLimits?: Readonly<{
-    maxFileBytes: number;
-    maxExpandedBytes: number;
-  }>;
+  archiveExtractionLimits?: Partial<ArchiveExtractionLimits>;
   skipTarLinks?: boolean;
   signal?: AbortSignal;
 }>): Promise<void> {
@@ -123,6 +123,7 @@ export async function extractGitHubReleaseAsset(params: Readonly<{
         archivePath: params.archivePath,
         extractDir: params.extractDir,
         limits: params.archiveExtractionLimits,
+        tarFilePaths: archiveName.endsWith('.zip') ? undefined : params.archiveEntries?.map((entry) => entry.archivePath),
         tarLinkPolicy: params.skipTarLinks ? 'skip' : 'reject',
         signal: params.signal,
       });

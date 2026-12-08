@@ -33,24 +33,8 @@ describe('PROVIDER_CLI_RUNTIME_SPECS', () => {
             x64: 'codex-package-x86_64-pc-windows-msvc.tar.gz',
           },
         },
-        archiveExtractionLimits: {
-          maxFileBytes: 384 * 1024 * 1024,
-          maxExpandedBytes: 512 * 1024 * 1024,
-        },
       },
     });
-
-    const managedInstall = getProviderCliRuntimeSpec('codex').managedInstall;
-    expect(managedInstall?.kind).toBe('github_release_binary');
-    if (managedInstall?.kind !== 'github_release_binary') return;
-    const archiveExtractionLimits = managedInstall.archiveExtractionLimits;
-    expect(archiveExtractionLimits).toBeDefined();
-    if (!archiveExtractionLimits) return;
-
-    // Digest-verified rust-v0.163.0 Windows x64 package: SHA-256
-    // 901028b285614a9974f431f9d9f6534b3e5ed8d62eba4ba64f4762c00f040522.
-    expect(archiveExtractionLimits.maxFileBytes).toBeGreaterThanOrEqual(341_270_320);
-    expect(archiveExtractionLimits.maxExpandedBytes).toBeGreaterThanOrEqual(465_689_987);
   });
 
   it('declares managed package sources for package-backed CLIs', () => {

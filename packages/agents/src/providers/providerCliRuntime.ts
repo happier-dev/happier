@@ -16,11 +16,6 @@ export type ProviderCliManualInstallRecipes =
   | Partial<Record<ProviderCliInstallPlatform, ReadonlyArray<ProviderCliInstallCommand>>>
   | null;
 
-export type ProviderCliArchiveExtractionLimits = Readonly<{
-  maxFileBytes: number;
-  maxExpandedBytes: number;
-}>;
-
 export type ProviderCliManagedArchiveEntry = Readonly<{
   archivePath: string;
   destinationPath: string;
@@ -36,10 +31,10 @@ export type ProviderCliManagedInstallSpec =
       githubRepo: string;
       binaryName: string;
       assetNameByPlatform?: ProviderCliManagedAssetNameByPlatform;
+      archiveExtractionPolicy?: 'verified-release';
       archiveEntriesByPlatform?: Readonly<
         Record<ProviderCliInstallPlatform, ReadonlyArray<ProviderCliManagedArchiveEntry>>
       >;
-      archiveExtractionLimits?: ProviderCliArchiveExtractionLimits;
     }>
   | Readonly<{
       kind: 'managed_package';
@@ -183,6 +178,7 @@ export const PROVIDER_CLI_RUNTIME_SPECS: Readonly<Record<AgentId, ProviderCliRun
       kind: 'github_release_binary',
       githubRepo: 'openai/codex',
       binaryName: 'codex',
+      archiveExtractionPolicy: 'verified-release',
       assetNameByPlatform: {
         darwin: {
           arm64: 'codex-package-aarch64-apple-darwin.tar.gz',
@@ -221,14 +217,6 @@ export const PROVIDER_CLI_RUNTIME_SPECS: Readonly<Record<AgentId, ProviderCliRun
             destinationPath: 'codex-resources/codex-windows-sandbox-setup.exe',
           },
         ],
-      },
-      // Digest-verified rust-v0.163.0 Windows x64 expands to 465,689,987 bytes;
-      // its largest file is 341,270,320 bytes. Reuse the 0.3 Agent manifest's
-      // 512 MiB total budget while retaining the existing per-file budget and
-      // shared archive, entry-count, path and compression-ratio protections.
-      archiveExtractionLimits: {
-        maxFileBytes: 384 * 1024 * 1024,
-        maxExpandedBytes: 512 * 1024 * 1024,
       },
     },
     manualInstallKind: 'command',
