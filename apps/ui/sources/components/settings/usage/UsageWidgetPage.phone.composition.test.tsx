@@ -347,9 +347,11 @@ it.each([390, 1440])('holds the Cost facts lead during the first read and announ
       .some(line => line.props.testID === 'usage-page.header.reading')).toBe(true));
     const pending = () => phone.findAllByType(HappierDataMetric).filter(metric => metric.props.pending === true);
     await waitForHomeGovernance(() => expect(pending().length).toBeGreaterThan(0));
-    // The placeholder holds a figure while the money facts are unknown.
-    expect(pending().map(metric => metric.props.size)).toEqual(['hero']);
+    // The Cost facts placeholder holds the settled lead's own figure (one stat, b4da3ac4811) while the money facts are
+    // unknown; other cards on the view hold their own pending figures.
     const loading = phone.findByType(UsageCostFactsReading);
+    expect(loading.findAllByType(HappierDataMetric).filter(metric => metric.props.pending === true)
+      .map(metric => metric.props.size)).toEqual(['stat']);
     const announcements = findAllHostTestInstances(loading, ({ props }) => {
       const role = props.role ?? props.accessibilityRole;
       return !props['aria-hidden'] && (role === 'progressbar' || role === 'group');
