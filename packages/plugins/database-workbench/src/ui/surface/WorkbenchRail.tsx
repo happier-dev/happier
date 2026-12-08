@@ -25,6 +25,7 @@ import { isPluginActionConfirmationDeclined, projectPluginActionControlExecution
 import {
   useDatabaseAccess,
   useDatabaseRelations,
+  useDatabaseSavedQueryRecord,
   useDatabaseRelationSearch,
   useDatabaseSchemaRelations,
   useWorkbenchInstance,
@@ -331,7 +332,9 @@ function RelationSearchResults(props: RelationNavigation & { targetKey: string; 
 }
 
 /** The database's own pages, first in its rail. */
-function WorkbenchPlaces(props: Readonly<{ mode: RailIntent['mode'] | undefined; onOpen: (intent: RailIntent) => void; showOverview: boolean }>) {
+function WorkbenchPlaces(props: Readonly<{ mode: RailIntent['mode'] | undefined; onOpen: (intent: RailIntent) => void; showOverview: boolean;
+  /** A saved query open in the Console is the selected row; Console itself then is not (lab data-views v1). */
+  savedQueryOpen?: boolean }>) {
   const translate = usePluginTranslation();
   const { mode } = props;
   return (
@@ -347,7 +350,7 @@ function WorkbenchPlaces(props: Readonly<{ mode: RailIntent['mode'] | undefined;
       <NavigationList.Row
         title={translate('plugins.database.rail.console', 'Console')}
         icon="terminal"
-        selected={mode === 'console'}
+        selected={mode === 'console' && !props.savedQueryOpen}
         onPress={() => props.onOpen({ mode: 'console' })}
       />
       {props.showOverview ? (
@@ -399,6 +402,8 @@ export function WorkbenchRailList(
     showOverview: boolean;
     /** The page's saved queries for this database, between its own pages and its schemas (lab data-views v1). */
     savedQueries?: React.ReactNode;
+    /** A saved query is open in the Console: its rail row, not Console, is selected. */
+    savedQueryOpen?: boolean;
   }>,
 ) {
   const translate = usePluginTranslation();
@@ -448,7 +453,7 @@ export function WorkbenchRailList(
         label: translate('plugins.database.rail.find', 'Find a table'),
       }}
     >
-      <WorkbenchPlaces mode={mode} onOpen={props.onOpen} showOverview={props.showOverview} />
+      <WorkbenchPlaces mode={mode} onOpen={props.onOpen} showOverview={props.showOverview} savedQueryOpen={props.savedQueryOpen} />
       {search ? null : props.savedQueries}
       {search ? (
         search === submittedSearch
@@ -517,16 +522,23 @@ export function WorkbenchRail(props: Readonly<{
     }),
     [location.mode, location.relation],
   );
-  return (
-    <WorkbenchRailList
-      targetKey={props.targetKey}
-      header={<DatabaseIdentity descriptor={descriptor} nameInChrome={nameInChrome} />}
-      selected={selected}
-      onOpen={open}
-      showOverview
-      // Queries are saved against a saved connection; a Dev servers database has none and reads nothing for them.
-      savedQueries={descriptor.target.kind === 'connection' ? <SavedQueriesRailGroup targetKey={props.targetKey}
-        selected={location.mode === 'console'} onOpened={openConsole} /> : null}
-    />
-  );
+  const rail = {
+    targetKey: props.targetKey,
+    header: <DatabaseIdentity descriptor={descriptor} nameInChrome={nameInChrome} />,
+    selected, onOpen: open, showOverview: true,
+  } as const;
+  // Queries are saved against a saved connection; a Dev servers database has none and reads nothing for them.
+  return descriptor.target.kind === 'connection'
+    ? <SavedQueryRail {...rail} onOpenedSaved={openConsole} consoleOpen={location.mode === 'console'} />
+    : <WorkbenchRailList {...rail} />;
+}
+
+/** A saved connection's rail: its saved queries, and the open one (not Console) selected while it is in the Console. */
+function SavedQueryRail({ onOpenedSaved, consoleOpen, ...rail }: Parameters<typeof WorkbenchRailList>[0] & Readonly<{
+  onOpenedSaved(): void; consoleOpen: boolean;
+}>) {
+  const record = useDatabaseSavedQueryRecord(rail.targetKey);
+  const savedQueryOpen = consoleOpen && record !== null;
+  return <WorkbenchRailList {...rail} savedQueryOpen={savedQueryOpen}
+    savedQueries={<SavedQueriesRailGroup targetKey={rail.targetKey} selected={consoleOpen} onOpened={onOpenedSaved} />} />;
 }
