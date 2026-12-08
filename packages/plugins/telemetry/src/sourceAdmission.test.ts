@@ -280,16 +280,25 @@ describe('R2-A3 local capture Source/project admission through the real manifest
         } } as PluginServices['actions'];
         return f.host.invokeAction(localId, input, { ...caller, services: { actions } });
       }
+      const selectedTransaction = { kind: 'transaction', id: 'selected-transaction', connectionId: 'selected-connection',
+        executionIds: ['selected-1'], startedAt: 4, durationMs: 1, outcome: 'rollback' } as const;
+      f.lease.runtime.observeWire([selectedTransaction], { partition: worktree }, selectedKey);
+      await f.lease.runtime.ingest.settled();
+      f.lease.runtime.observeWire([{ ...selectedTransaction, id: 'neighbor-transaction' }], { partition: worktree }, neighborKey);
+      await f.lease.runtime.ingest.settled();
       const listResult = database.DatabaseCaptureQueriesListResultV1Schema.parse(
         await invoke(list, { ...scoped, page }, person));
-      expect(listResult.ok && listResult.items.map(row => row.id)).toEqual(selectedIds);
+      expect(listResult.ok && listResult.items.map(row => row.id)).toEqual(['selected-transaction', ...selectedIds]);
+      expect(listResult.ok && listResult.items[0]).toMatchObject({ kind: 'transaction', outcome: 'rollback' });
       const worktreeResult = database.DatabaseCaptureQueriesListResultV1Schema.parse(
         await invoke(list, { source, page }, person));
       expect(worktreeResult.ok && worktreeResult.items.map(row => row.id))
         .toEqual(expect.arrayContaining([...selectedIds, 'unassigned', 'neighbor']));
       expect(await invoke(detail, { ...scoped, id: 'selected-1' }, person))
         .toMatchObject({ ok: true, detail: { sql: 'selected' } });
-      for (const id of ['neighbor', 'unassigned']) {
+      expect(await invoke(detail, { ...scoped, id: 'selected-transaction' }, person))
+        .toMatchObject({ ok: true, detail: { executionIds: ['selected-1'], transactionOutcome: 'rollback' } });
+      for (const id of ['neighbor', 'unassigned', 'neighbor-transaction']) {
         expect(await invoke(detail, { ...scoped, id }, person)).toMatchObject({ ok: true, detail: null });
       }
       await workbench.invokeAction(local(database.DATABASE_ACCESS_SET_ACTION_ID_V1), { target: databaseTarget, agentAccess: 'read' }, person);

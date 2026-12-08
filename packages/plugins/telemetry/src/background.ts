@@ -62,8 +62,8 @@ export function createCaptureBackgroundOwner() {
    for (const [listener, selection] of listeners.get(partition) ?? []) {
     if (!changed || !selection || changed.kinds.has('coverage') || selection.kinds.some(kind => {
      if (!changed.kinds.has(kind)) return false;
-     const members = changed.queryDatabaseMembers;
-     return kind !== 'query' || selection.databaseMemberKey === undefined || !members
+     const members = changed.databaseActivityMembers;
+     return (kind !== 'query' && kind !== 'transaction') || selection.databaseMemberKey === undefined || !members
       || members.has(undefined) || members.has(selection.databaseMemberKey);
     })) {
      const selectedPartitions = affected.get(listener);

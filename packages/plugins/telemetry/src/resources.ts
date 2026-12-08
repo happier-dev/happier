@@ -105,8 +105,10 @@ async function createServiceColumnProducer(context: ResourceContext, input: Plug
     };
 }
 
-async function readCaptureResourceSnapshot(context: ResourceContext, demand: Exclude<database.DatabaseCaptureResourceInputV1, { view: 'metrics' }>,
-    signal: AbortSignal): Promise<Exclude<database.DatabaseCaptureResourceSnapshotV1, { view: 'metrics' }>> {
+type CaptureResourceDemand = Exclude<database.DatabaseCaptureResourceInputV1, { view: 'query' | 'trace' }>;
+
+async function readCaptureResourceSnapshot(context: ResourceContext, demand: Exclude<CaptureResourceDemand, { view: 'metrics' }>,
+    signal: AbortSignal): Promise<Exclude<database.DatabaseCaptureResourceSnapshotV1, { view: 'metrics' | 'query' | 'trace' }>> {
     const input = projectNativeJsonValueForTransport(demand.input);
     const read = (actionId: database.DatabaseActionIdV1, input: JsonValue) => readResourceAction(context, {
         pluginId: database.DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, localId: databaseActionLocalIdV1(actionId),
@@ -115,9 +117,7 @@ async function readCaptureResourceSnapshot(context: ResourceContext, demand: Exc
         case 'costs': return { view: demand.view, result: database.DatabaseCaptureCostsReadResultV1Schema.parse(await read(database.TELEMETRY_COSTS_READ_ACTION_ID_V1, input)) };
         case 'status': return { view: demand.view, result: database.DatabaseCaptureStatusResultV1Schema.parse(await read(database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1, input)) };
         case 'queries': return { view: demand.view, result: database.DatabaseCaptureQueriesListResultV1Schema.parse(await read(database.DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, input)) };
-        case 'query': return { view: demand.view, result: database.DatabaseCaptureQueryGetResultV1Schema.parse(await read(database.DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, input)) };
         case 'traces': return { view: demand.view, result: database.DatabaseCaptureTracesListResultV1Schema.parse(await read(database.DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1, input)) };
-        case 'trace': return { view: demand.view, result: database.DatabaseCaptureTraceGetResultV1Schema.parse(await read(database.DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, input)) };
         case 'logs': return { view: demand.view, result: database.DatabaseCaptureLogsListResultV1Schema.parse(await read(database.DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1, input)) };
         case 'endpoints': return { view: demand.view, result: database.DatabaseCaptureEndpointsListResultV1Schema.parse(await read(database.DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, input)) };
     }
@@ -152,10 +152,10 @@ async function createLiveAnalyticsProducer(context: ResourceContext, input: unkn
     };
 }
 
-type RollingCaptureDemand = Extract<database.DatabaseCaptureResourceInputV1,
+type RollingCaptureDemand = Extract<CaptureResourceDemand,
     { view: keyof typeof database.DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1 }>;
 
-function isRollingCaptureDemand(demand: database.DatabaseCaptureResourceInputV1): demand is RollingCaptureDemand {
+function isRollingCaptureDemand(demand: CaptureResourceDemand): demand is RollingCaptureDemand {
     return Object.hasOwn(database.DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1, demand.view);
 }
 
@@ -165,17 +165,11 @@ const listCaptureKinds = {
     endpoints: ['span', 'query'],
     logs: ['log'],
     traces: ['span'],
-    queries: ['query'],
+    queries: ['query', 'transaction'],
 } as const satisfies Record<RollingCaptureDemand['view'], readonly import('./store/capture.js').CaptureEvent['kind'][]>;
 
-type FiniteCaptureDemand = Exclude<database.DatabaseCaptureResourceInputV1, { view: 'costs' | 'metrics' | 'status' }>
+type FiniteCaptureDemand = Exclude<CaptureResourceDemand, { view: 'costs' | 'metrics' | 'status' }>
     | { view: 'costs'; input: database.DatabaseCaptureCostsReadInputV1 };
-
-function finiteCaptureKinds(demand: FiniteCaptureDemand): readonly import('./store/capture.js').CaptureEvent['kind'][] {
-    if (demand.view === 'query') return demand.input.kind ? [demand.input.kind] : ['query', 'span', 'log', 'exception', 'transaction'];
-    if (demand.view === 'trace') return ['span', 'query', 'log', 'exception', 'transaction'];
-    return listCaptureKinds[demand.view];
-}
 
 async function readFiniteCapture(demand: FiniteCaptureDemand, readers: ReturnType<typeof createCaptureSelectedSourceReaders>) {
     switch (demand.view) {
@@ -184,8 +178,6 @@ async function readFiniteCapture(demand: FiniteCaptureDemand, readers: ReturnTyp
         case 'logs': return { view: demand.view, result: await readers.listCapturedLogs(demand.input) };
         case 'traces': return { view: demand.view, result: await readers.listCapturedTraces(demand.input) };
         case 'queries': return { view: demand.view, result: await readers.listCapturedQueries(demand.input) };
-        case 'query': return { view: demand.view, result: await readers.getCapturedQuery(demand.input) };
-        case 'trace': return { view: demand.view, result: await readers.getCapturedTrace(demand.input) };
     }
 }
 
@@ -227,6 +219,7 @@ export function createCaptureResourceRuntime(options: Readonly<{
                 return await createLiveAnalyticsProducer(context, 'input' in launch ? launch.input : undefined, options.subscribe);
             }
             const capture = database.DatabaseCaptureResourceInputV1Schema.parse(launch);
+            if (capture.view === 'query' || capture.view === 'trace') return unavailable();
             const follow = capture?.view === 'status' && capture.input.source.kind === 'environment'
                 ? { kind: 'status' as const, input: capture }
                 : capture.view === 'queries' && capture.input.databaseTarget && capture.windowMs === undefined
@@ -251,11 +244,8 @@ export function createCaptureResourceRuntime(options: Readonly<{
                     ? { kind: 'environment' as const, serverId: selected.input.serverId, environmentId: selected.input.environmentId }
                     : selected.input.source;
                 const actionId = selected.view === 'status' ? database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1
-                    : selected.view === 'query' ? database.DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1
-                    : selected.view === 'trace' ? database.DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1
                     : database.DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1[selected.view];
-                const databaseTarget = selected.view === 'queries' || selected.view === 'query' || selected.view === 'trace'
-                    ? selected.input.databaseTarget : undefined;
+                const databaseTarget = selected.view === 'queries' ? selected.input.databaseTarget : undefined;
                 const binding = acquire({ source, databaseTarget }, context, actionId,
                     (action, input) => readResourceAction(context, action, input, context.signal))
                     .then(async admission => {
@@ -265,7 +255,7 @@ export function createCaptureResourceRuntime(options: Readonly<{
                         }
                         stop = options.subscribe([admission.partition], () => invalidate?.(),
                             follow.kind === 'status' ? undefined : {
-                                kinds: follow.kind === 'finite' ? finiteCaptureKinds(follow.input) : listCaptureKinds[follow.input.view],
+                                kinds: listCaptureKinds[follow.input.view],
                                 databaseMember: admission.databaseMember,
                             });
                         return { readers: createCaptureSelectedSourceReaders(admission), admission };

@@ -170,7 +170,7 @@ function detailBody(event: Pick<CaptureSummaryEvent, 'id' | 'worktree' | 'detail
 export type CaptureChangeKind = CaptureEvent['kind'] | 'analytics';
 type CapturePartitionChange = {
  kinds: Set<CaptureChangeKind>;
- queryDatabaseMembers?: Set<string | undefined>;
+ databaseActivityMembers?: Set<string | undefined>;
 };
 export type CapturePublish = (keys: readonly string[], changes?: ReadonlyMap<string, Readonly<CapturePartitionChange>>) => void;
 
@@ -196,7 +196,8 @@ export function createCaptureStore(db: DaemonDatabase, publish: CapturePublish) 
  }> {
   const predicates = ['worktree = ?'];
   const params: (string | number)[] = [input.worktree];
-  if (input.kind) { predicates.push('kind = ?'); params.push(input.kind); }
+  if (input.kind === 'databaseActivity') predicates.push("kind IN ('query', 'transaction')");
+  else if (input.kind) { predicates.push('kind = ?'); params.push(input.kind); }
   if (input.applicationEvidenceOnly) predicates.push("kind IN ('span', 'log')", 'databaseMemberKey IS NULL');
   if (input.databaseMember !== undefined) {
    predicates.push('databaseMemberKey = ?'); params.push(createCanonicalJsonSigningInput(input.databaseMember));
@@ -374,7 +375,7 @@ FROM selected ORDER BY at DESC,id DESC`;
      changed.set(partition, change);
     }
     change.kinds.add(kind);
-    if (kind === 'query') (change.queryDatabaseMembers ??= new Set()).add(databaseMemberKey);
+    if (kind === 'query' || kind === 'transaction') (change.databaseActivityMembers ??= new Set()).add(databaseMemberKey);
    };
    let changedTraceIds: Set<string> | undefined;
    await db.transaction(async tx => {
@@ -686,7 +687,7 @@ ORDER BY selected.at DESC,selected.id DESC`, [input.worktree, ...params], Math.m
    const scope = selection && 'fingerprint' in selection
     ? { table: 'captureExceptions', predicate: 'AND fingerprint = ?', params: [selection.fingerprint] }
     : selection && 'databaseMember' in selection
-     ? { table: 'captureSummaries', predicate: "AND kind = 'query' AND databaseMemberKey = ?", params: [createCanonicalJsonSigningInput(selection.databaseMember)] }
+     ? { table: 'captureSummaries', predicate: "AND kind IN ('query', 'transaction') AND databaseMemberKey = ?", params: [createCanonicalJsonSigningInput(selection.databaseMember)] }
      : { table: 'captureSummaries', predicate: selection ? "AND kind = 'log' AND databaseMemberKey IS NULL" : '', params: [] };
    const rows = await db.query(`SELECT body FROM captureDetails WHERE worktree = ? AND id = ? AND EXISTS (
     SELECT 1 FROM ${scope.table} WHERE worktree = captureDetails.worktree AND id = captureDetails.id ${scope.predicate}
@@ -816,7 +817,7 @@ export type CaptureExceptionGroup = Readonly<{
 export type CaptureExceptionGroupsInput = Readonly<{ worktree: string; limit: number; fingerprints?: readonly string[];
  after?: Readonly<{ lastAt: number; fingerprint: string }> }>;
 export type CaptureExceptionOccurrencesInput = Readonly<{ worktree: string; fingerprint: string; limit: number; before?: Readonly<{ at: number; id: string }> }>;
-export type CaptureListInput = Readonly<{worktree: string; databaseMember?: DatabaseWorktreeTargetV1; applicationEvidenceOnly?: boolean; appLlmCalls?: DatabaseCaptureTracesListInputV1['appLlmCalls']; kind?: CaptureSummary['kind']; traceId?: string; spanKind?: number; serviceName?: string; serviceVersion?: string;
+export type CaptureListInput = Readonly<{worktree: string; databaseMember?: DatabaseWorktreeTargetV1; applicationEvidenceOnly?: boolean; appLlmCalls?: DatabaseCaptureTracesListInputV1['appLlmCalls']; kind?: CaptureSummary['kind'] | 'databaseActivity'; traceId?: string; spanKind?: number; serviceName?: string; serviceVersion?: string;
  excludeServiceNames?: ReadonlySet<string | undefined>;
  endpoints?: readonly Readonly<{ method: string; route: string }>[];
  severityNumber?: number; since?: number; until?: number; limit: number; before?: Readonly<{at:number; id:string}>}>;

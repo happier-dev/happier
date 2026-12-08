@@ -11,7 +11,6 @@ import { PluginServiceListFieldResourceResultV1Schema } from '@happier-dev/plugi
 import { readTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1';
 import * as database from '@happier-dev/database-protocol';
 import { createCaptureActions, createCaptureSelectedSourceReaders } from './actions.js';
-import { createCaptureResourceRuntime } from './resources.js';
 import { createCaptureBackgroundOwner, localCaptureBackground } from './background.js';
 import { captureSourcePartition } from './partition.js';
 import { createCaptureSqliteFixture } from './testing/sqlite.js';
@@ -21,6 +20,21 @@ import type { ExceptionIssueRecord } from './exceptions/issueRecord.js';
 
 const source = { kind: 'worktree' as const, serverId: 'home', machineId: 'machine', projectId: 'project', workspaceId: 'workspace' };
 const unavailable = () => { throw new Error('Unused public host service'); };
+
+it.each([
+    { view: 'query', input: { source, id: 'query' } },
+    { view: 'trace', input: { source, traceId: 'trace', page: { limit: 10 } } },
+])('refuses to open a live $view detail Resource', async launchInput => {
+    const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN });
+    try {
+        const resource = host.registration('resources', database.DATABASE_CAPTURE_RESOURCE_ID_V1);
+        if (!resource?.createProducer) throw new Error('Capture Resource is missing');
+        const options = createTestResourceInvocationContext({ context: { kind: 'surface', mountInstanceKey: 'detail', launchInput } });
+        await expect(resource.createProducer(options).then(async producer => {
+            await producer.dispose();
+        })).rejects.toMatchObject({ code: 'plugin_resource_producer_placement_unavailable' });
+    } finally { await host.dispose(); }
+});
 
 it('follows the issue count and last occurrence across the bounded own and Team reads', async () => {
     const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN });
@@ -592,12 +606,13 @@ describe('capture demanded Resource through real public Actions', () => {
                 expect(baseline).toMatchObject({ view: 'queries', result: { ok: true, items: [{ id: 'selected' }] } });
                 if (baseline.view !== 'queries' || !baseline.result.ok) throw new Error('Expected an admitted query page');
                 expect(baseline.result.nextCursor).toEqual(windowMs === undefined ? { at: selected.at, id: selected.id } : undefined);
-                await lease.runtime.store.write([other('other-arrival')]);
+                await lease.runtime.store.write([{ ...other('other-arrival'), kind: 'transaction' }]);
                 expect(notify).not.toHaveBeenCalled();
-                const next = { ...row('next'), at: windowMs === undefined ? Date.now() + 100 : selected.at + 1 };
+                const next = { ...row('next'), kind: 'transaction' as const, outcome: 'commit',
+                    at: windowMs === undefined ? Date.now() + 100 : selected.at + 1 };
                 await lease.runtime.store.write([next]);
                 expect(notify).toHaveBeenCalledOnce();
-                expect(await read()).toMatchObject({ view: 'queries', result: { ok: true, items: [{ id: 'next' }] } });
+                expect(await read()).toMatchObject({ view: 'queries', result: { ok: true, items: [{ id: 'next', kind: 'transaction', outcome: 'commit' }] } });
                 await lease.runtime.store.write([next]);
                 expect(notify).toHaveBeenCalledOnce();
                 lease.runtime.recordCoverage(captureSourcePartition(source, 'requester'), 'next_batch_overflow', '/project');
@@ -681,9 +696,9 @@ describe('capture demanded Resource through real public Actions', () => {
         }
     });
 
-    it('reads actual selected bytes, observes only after a successful baseline, and stops on typed transport refusal and disposal', async () => {
+    it('reads only the selected retained query detail through the finite Action', async () => {
         const fixture = createCaptureSqliteFixture(), owner = createCaptureBackgroundOwner();
-        const lifetime = new AbortController(), consumer = new AbortController();
+        const lifetime = new AbortController();
         const lease = await owner.acquireRuntime({ signal: lifetime.signal, services: { storage: { daemon: { async database(_id, definition) {
             for (const migration of definition?.migrations ?? []) await migration.up(fixture.db);
             return fixture.db;
@@ -691,37 +706,9 @@ describe('capture demanded Resource through real public Actions', () => {
         const partition = captureSourcePartition(source, 'account'), runtime = lease.runtime;
         // These are post-admission reader fixtures; ACCESS source authorization is not substituted here.
         const readers = createCaptureSelectedSourceReaders({ source, partition, runtime });
-        const plugin = definePlugin({ id: 'happier.telemetry', version: '0.0.0', displayName: 'Capture Resource control',
-            actions: createCaptureActions(readers), resources: { [database.DATABASE_CAPTURE_RESOURCE_ID_V1]: {
-                source: 'dynamic', kind: 'config', contentType: 'application/json', scope: 'surface', execution: { target: 'daemon' },
-                runtime: createCaptureResourceRuntime({ subscribe: owner.subscribe }),
-            } } });
+        const plugin = definePlugin({ id: 'happier.telemetry', version: '0.0.0', displayName: 'Capture detail control',
+            actions: createCaptureActions(readers) });
         const host = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
-        const refusal = {
-            ok: false, errorCode: 'plugin_service_unavailable', error: 'Action transport unavailable',
-            details: { reason: 'collector_restarting' },
-            failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: 'ECONNREFUSED', httpStatus: null },
-        } as const;
-        let transportRefused = false;
-        const options: PluginDynamicResourceInvocationOptionsV1 = { signal: consumer.signal, requesterAccount: { accountId: 'account' },
-            context: { kind: 'surface', mountInstanceKey: 'selected', launchInput: { view: 'query', input: { source, id: 'older' } } },
-            resources: { describe: unavailable, read: unavailable, watch: unavailable, invokeDemand: unavailable, notifyDemands: unavailable },
-            observeAction: unavailable,
-            async readAction(ref, input, invocation) {
-                // The genuine public Action executor remains beneath this host transport adapter.
-                expect(ref.pluginId).toBe(plugin.manifest.id);
-                expect(ref.localId).toBe(databaseActionLocalIdV1(database.DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1));
-                // Remote refusal is a transport boundary; testkit surface selection does not authorize requests.
-                if (transportRefused) return refusal;
-                try { return { ok: true, result: await host.invokeAction(ref.localId, input, { signal: invocation?.signal, surface: 'plugin' }) }; }
-                catch (error: unknown) {
-                    if (!(error instanceof PluginError)) throw error;
-                    return { ok: false, errorCode: error.code, error: error.message };
-                }
-            },
-        };
-        const resource = host.registration('resources', database.DATABASE_CAPTURE_RESOURCE_ID_V1);
-        if (!resource?.createProducer) throw new Error('Public Resource registration missing');
         const selection = { id: 'older', worktree: partition, kind: 'query', source: 'wire', at: 1,
             shape: 'select ?', detail: { value: 'before' } } as const;
         const selectedQueries = Array.from({ length: 9_999 }, (_, index) => ({
@@ -731,38 +718,18 @@ describe('capture demanded Resource through real public Actions', () => {
         const neighborQueries = Array.from({ length: 1_000 }, (_, index) => ({
             ...selection, worktree: captureSourcePartition({ ...source, workspaceId: `neighbor-${index}` }, 'account'),
         }));
-        await runtime.store.write([selection, ...selectedQueries, ...neighborQueries]);
-        const producer = await resource.createProducer(options);
-        let invalidations = 0;
-        const observation = await producer.observe(() => { invalidations++; }, options);
         try {
-            expect(invalidations).toBe(0);
-            expect(JSON.parse(String(await producer.read(options)))).toEqual({ view: 'query', result: { ok: true, source, detail: { value: 'before' } } });
-            const changed = { ...selection, detail: { value: 'after' } };
-            await runtime.store.write([changed]);
-            expect(invalidations).toBe(1);
-            const after = database.DatabaseCaptureResourceSnapshotV1ProtocolSchema.parse(JSON.parse(String(await producer.read(options))));
-            expect(after).toEqual({ view: 'query', result: { ok: true, source, detail: { value: 'after' } } });
-            await runtime.store.write([changed]);
-            expect(invalidations).toBe(1);
-            await runtime.store.write([{ ...neighborQueries[0]!, detail: { value: 'neighbor changed' } }]);
-            expect(invalidations).toBe(1);
-            // A typed remote refusal closes this subscription. Source ACL proof awaits ACCESS.
-            transportRefused = true;
-            await expect(producer.read(options)).rejects.toMatchObject({ data: {
-                code: refusal.errorCode, message: refusal.error,
-                details: refusal.details, failureCause: refusal.failureCause,
-            } });
-            await runtime.store.write([{ id: 'older', worktree: partition, kind: 'query', source: 'wire', at: 1, detail: { value: 'refused' } }]);
-            expect(invalidations).toBe(1);
-            consumer.abort();
-            await observation.dispose();
-            await producer.dispose();
+            await runtime.store.write([selection, ...selectedQueries, ...neighborQueries]);
+            const read = () => host.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1),
+                { source, id: selection.id });
+            await expect(read()).resolves.toEqual({ ok: true, source, detail: { value: 'before' } });
+            await runtime.store.write([{ ...selection, detail: { value: 'after' } },
+                { ...neighborQueries[0]!, detail: { value: 'neighbor changed' } }]);
+            await expect(read()).resolves.toEqual({ ok: true, source, detail: { value: 'after' } });
             await runtime.clear(partition);
-            await runtime.store.write([selection]);
-            expect(invalidations).toBe(1);
+            await expect(read()).resolves.toEqual({ ok: true, source, detail: null });
         } finally {
-            consumer.abort(); await observation.dispose(); await producer.dispose(); await host.dispose();
+            await host.dispose();
             lifetime.abort(); await lease.release(); fixture.close();
         }
     });

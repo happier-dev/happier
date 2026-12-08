@@ -112,9 +112,9 @@ export async function createCaptureRuntime(input: {
    const events = observations.map((observation): CaptureEvent => {
     if (observation.kind === 'transaction') {
      return { id: observation.id, worktree: partition, kind: 'transaction', source: 'wire', connectionId: observation.connectionId,
-      physicalRootIdentity,
+      physicalRootIdentity, databaseMemberKey,
       at: observation.startedAt, durationMs: observation.durationMs, outcome: observation.outcome,
-      detail: { executionIds: observation.executionIds } };
+      detail: { executionIds: observation.executionIds, transactionOutcome: observation.outcome } };
     }
     const parameters = Object.fromEntries(observation.parameters.map(value => [String(value.ordinal), { ...value }]));
     const tagged: { identity?: SqlCommenterExecutionIdentity | null } | undefined =

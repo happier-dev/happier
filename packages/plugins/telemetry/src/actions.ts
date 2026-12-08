@@ -229,7 +229,7 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
         },
         async listCapturedQueries(input: database.DatabaseCaptureQueriesListInputV1) {
             return readSummaryPage({ ...input.page, since: input.since, until: input.until,
-                traceId: input.traceId, worktree: selected.partition, databaseMember: selected.databaseMember, kind: 'query' });
+                traceId: input.traceId, worktree: selected.partition, databaseMember: selected.databaseMember, kind: 'databaseActivity' });
         },
         async getCapturedQuery(input: database.DatabaseCaptureQueryGetInputV1) {
             const selection = selected.databaseMember ? { databaseMember: selected.databaseMember }
