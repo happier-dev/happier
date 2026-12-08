@@ -26,6 +26,8 @@ import { createScmHostingProviderRuntimeServicesForTest, runWithRealGitScmRuntim
 import { githubHostingProviderAdapter, GITHUB_SCM_HOSTING_PROVIDER_LOCAL_ID } from '../../../../../packages/plugins/scm-github/src/adapter';
 import { GITHUB_PLUGIN_ID } from '../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts';
 import { createAcceptedSessionWorkspaceRegistration } from './registerAcceptedSessionWorkspace';
+import { readManagedCheckoutAccountUse } from './readManagedCheckoutAccountUse';
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { SessionMetadataOwnerPatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { mergeSessionMetadataForStartup } from '@/agent/runtime/mergeSessionMetadataForStartup';
@@ -40,7 +42,9 @@ describe('accepted Session workspace registration', () => {
     { name: 'settles accepted-workspace status reads after in-flight registration', checkStatus: true },
     { name: 'registers true SCM roots and joins only a unique proven hosting anchor without resurrecting Hide', checkStatus: false },
     { name: 'links an accepted managed Git clone to its Project', checkStatus: false, managedCase: true },
-  ])('$name', async ({ checkStatus, managedCase }) => {
+    { name: 'publishes the accepted remote checkout for a controller Agent', checkStatus: false, controllerCase: 'exact' },
+    { name: 'leaves checkout occupancy unproved for a controller Agent whose accepted address changed', checkStatus: false, controllerCase: 'changed' },
+  ])('$name', async ({ checkStatus, managedCase, controllerCase }) => {
     const scratch = await mkdtemp(join(tmpdir(), 'happier-accepted-workspace-'));
     const root = await realpath(scratch);
     const directory = join(root, 'packages', 'app');
@@ -77,6 +81,7 @@ describe('accepted Session workspace registration', () => {
       getBoundSessionId: () => requesterSessionId, isCurrent: async () => requesterCurrent, release: async () => {} };
     let ownerProjection: 'owner' | 'recipient' | 'missing' = 'owner';
     let publishedProjectKey: string | null = null;
+    let publishedWorkspaceId: string | null = null;
     let publishedProjectKeyNone = false;
     let currentSessionMetadata = createTestMetadata({ path: directory, machineId: 'machine-a' });
     let currentSessionVersion = 0;
@@ -99,6 +104,7 @@ describe('accepted Session workspace registration', () => {
         publishedProjectKey = patch.projectKey;
         publishedProjectKeyNone = patch.projectKey === null;
       }
+      if (patch.workspaceId !== undefined) publishedWorkspaceId = patch.workspaceId;
       return { status: 200, data: { success: true, metadataLayoutVersion: 1,
         sharedMetadata: { version: patch.sharedMetadata.expectedVersion + 1 },
         agentState: { version: patch.agentState.expectedVersion + 1 } } };
@@ -120,6 +126,7 @@ describe('accepted Session workspace registration', () => {
           } : {}),
         } : {}),
         projectKey: publishedProjectKey,
+        workspaceId: publishedWorkspaceId,
         ...(publishedProjectKeyNone ? { projectKeyNone: true as const } : {}),
         ...(requesterRead || ownerProjection === 'owner' ? { share: null } : ownerProjection === 'recipient' ? {
           share: { accessLevel: 'edit', canApprovePermissions: false },
@@ -180,6 +187,9 @@ describe('accepted Session workspace registration', () => {
       credentials: { token: 'project-token', encryption: null }, serverId: profile.id, machineId: 'machine-a',
       inspectLocation,
       requesterSessionCustody: { resolve: async () => requesterAvailable ? requester : null },
+      ...(controllerCase ? { resolveServerFeaturesSnapshot: () => FeaturesResponseSchema.parse({
+        features: { sessions: { enabled: true, filteredListing: { enabled: true, checkoutWorkspaceSelectorVersion: 1 } } },
+      }) } : {}),
     });
     const register: typeof registrationOwner = async (metadata, sessionId) => {
       currentSessionMetadata = { ...metadata, machineId: 'machine-a' };
@@ -187,6 +197,49 @@ describe('accepted Session workspace registration', () => {
     };
     const metadata = createTestMetadata({ path: directory });
     try {
+      if (controllerCase) {
+        const remoteCheckout = { v: 2 as const, kind: 'managed' as const, id: 'guest-worktree', serverId: 'srv_rf10_home',
+          managedId: 'machine-b', controller: { machineId: 'machine-a', installationId: 'installation' },
+          rootPath: '/guest/archived-worktree', createdAtMs: 3 };
+        const { v, kind, id: workspaceId, serverId, managedId, controller, rootPath } = remoteCheckout;
+        const sibling = { ...remoteCheckout, id: 'guest-other-worktree', rootPath: '/guest/other-worktree' };
+        for (const checkout of [remoteCheckout, sibling]) {
+          const key = { kind: 'workspace-ref' as const, serverId, id: checkout.id };
+          rows.push({ key, revision: 0, content: { t: 'plain', v: { key, value: checkout } } });
+        }
+        const correspondence = buildSessionCreationCorrespondence({
+          identity: { callerCreationNamespace: 'owner', creationKey: 'controller-worktree' },
+          recipe: { execution: { machineId: 'machine-a', directory: { kind: 'managed' } },
+            organization: { folderId: null, tagIds: [] },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            inPlaceWorkspace: { v, kind, workspaceId, serverId, managedId, controller,
+              rootPath: controllerCase === 'exact' ? rootPath : sibling.rootPath, agent: 'controller' } },
+        });
+        await register(createTestMetadata({ path: directory, sessionDirectoryV1: { v: 1, kind: 'managed' },
+          sessionCreationCorrespondenceV1: correspondence }), 'accepted-session');
+
+        const active = { id: 'accepted-session', workspaceId: publishedWorkspaceId, computerMachineBinding: { machineId: controller.machineId } };
+        const fetchPage = vi.fn(async () => ({ sessions: [active], hasNext: false }));
+        const checkoutInUse = (id: string) => readManagedCheckoutAccountUse({
+          sessionId: `archived-${id}`, machineId: controller.machineId, managedId, workspaceId: id,
+          readManagedId: async () => managedId, fetchPage,
+          // The Home selector returns matching and unclassified active rows.
+          fetchExactPage: async () => ({ sessions: active.workspaceId === id || active.workspaceId === null ? [active] : [],
+            hasNext: false }),
+        });
+        await expect(checkoutInUse(remoteCheckout.id)).resolves.toBe(true);
+        if (controllerCase === 'exact') {
+          await expect(checkoutInUse(sibling.id)).resolves.toBe(false);
+          expect(fetchPage).not.toHaveBeenCalled();
+          expect(metadataPatches.at(-1)).toMatchObject({ workspaceId: remoteCheckout.id, projectKey: remoteCheckout.id,
+            ownerMetadata: { t: 'plain', v: { workspace: { workspaceId: remoteCheckout.id } } } });
+        } else {
+          await expect(checkoutInUse(sibling.id)).resolves.toBe(true);
+          expect(fetchPage).toHaveBeenCalled();
+          expect(metadataPatches.at(-1)).toMatchObject({ workspaceId: null, projectKey: null });
+        }
+        return;
+      }
       if (managedCase) {
         const managedCheckout = materializeWorkspaceRefForMachineRoot([], {
           serverId: 'srv_rf10_home', machineId: 'machine-a', rootPath: '/managed/repository',

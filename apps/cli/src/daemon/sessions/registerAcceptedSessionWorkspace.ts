@@ -54,7 +54,7 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
   resolveServerFeaturesSnapshot?: () => Pick<FeaturesResponse, 'features'> | null | undefined;
 }>): (metadata: Metadata, sessionId: string) => Promise<void> {
   const register = async (metadata: Metadata, sessionId: string): Promise<void> => {
-    // Managed folders stay private unless reviewed Project Open retained an exact Git checkout.
+    // Managed folders stay private unless the accepted recipe retained an exact Project checkout.
     const managed = readSessionDirectoryKind(metadata) === 'managed';
     const observedPlacement = { ...metadata, machineId: input.machineId };
     const serverId = await resolveServerProfileHomeIdentityId(input.serverId);
@@ -98,7 +98,23 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
           workspaceId: checkoutWorkspaceId, currentness,
         }));
       };
-      const checkout = managed ? readSessionCreationCorrespondence(metadata)?.recipe.managedGitCheckout : undefined;
+      const recipe = managed ? readSessionCreationCorrespondence(metadata)?.recipe : undefined;
+      const inPlaceWorkspace = recipe?.inPlaceWorkspace;
+      if (inPlaceWorkspace?.agent === 'controller' && inPlaceWorkspace.controller.machineId === input.machineId) {
+        const snapshot = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readProjectAccountRows({
+          ...authority, selection: { kinds: ['workspace-ref'], serverId },
+        }));
+        const accepted = resolveWorkspaceRefV1(snapshot.workspaceRefs, inPlaceWorkspace);
+        if (accepted.kind === 'resolved') {
+          await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => publishAcceptedSessionProject({
+            credentials, sessionId, rawSession: session, observedMetadata: observedPlacement,
+            serverId, workspaceRefs: snapshot.workspaceRefs, workspaceId: accepted.ref.id, currentness,
+            publishCheckoutWorkspaceId: checkoutSelectionSupported,
+          }));
+          return;
+        }
+      }
+      const checkout = recipe?.managedGitCheckout;
       if (checkout) {
         let checkoutWorkspaceId: string | null = null;
         const currentRoot = resolveSessionWorkspaceRootForMachine({ metadata, machineId: input.machineId,
