@@ -1,13 +1,12 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import type { HttpService } from '@happier-dev/cli-common/plugins/http';
-import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { PluginWebhookDiscordInstallationScopeV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
 import { subscribeHomeWorkerWake } from '@/app/workers/homeWorkerWake';
 import type { ServerRole } from '@/config/backends';
-import { acquireGlobalLock, MIN_GLOBAL_LOCK_TTL_MS, type GlobalLockLease } from '@/storage/globalLock';
+import { acquireGlobalLock, MIN_GLOBAL_LOCK_TTL_MS, startGlobalLockLeaseMaintenance } from '@/storage/globalLock';
 import { log } from '@/utils/logging/log';
 import { delay } from '@/utils/runtime/delay';
 
@@ -18,30 +17,7 @@ import { emitPluginWebhookDeliveryCommittedWakeV1 } from './wake';
 
 type DiscordHomeGatewayPlugin = typeof import('@happier-dev/plugins-channel-discord/home-gateway');
 
-// Renew halfway through the existing global-lock lifetime so the connection
-// can close on lease loss without relying on the database call to finish.
-const leaseRetryAndRenewMs = MIN_GLOBAL_LOCK_TTL_MS / 2;
-
-async function maintainGatewayLease(lease: GlobalLockLease, controller: AbortController, signal: AbortSignal): Promise<void> {
-    try {
-        while (!signal.aborted) {
-            const expiresAt = lease.expiresAtMs;
-            if (expiresAt <= Date.now()) return;
-            const disarmExpiry = armDeadlineTimer(expiresAt, () => controller.abort(), { unref: true });
-            try {
-                await delay(Math.max(0, expiresAt - Date.now() - leaseRetryAndRenewMs), signal);
-                if (!await lease.renew({ ttlMs: MIN_GLOBAL_LOCK_TTL_MS })) return;
-            } finally {
-                disarmExpiry();
-            }
-        }
-    } catch {
-        // Abort and release below. The caller reports the loss when it leaves
-        // the connection loop, including expiry during a stalled renewal.
-    } finally {
-        controller.abort();
-    }
-}
+const leaseRetryMs = MIN_GLOBAL_LOCK_TTL_MS / 2;
 
 async function runWithGatewayLease(
     applicationId: string,
@@ -57,23 +33,22 @@ async function runWithGatewayLease(
             return null;
         });
         if (lease) {
-            const connection = new AbortController();
-            const leaseSignal = AbortSignal.any([signal, connection.signal]);
-            void maintainGatewayLease(lease, connection, leaseSignal);
+            const maintenance = startGlobalLockLeaseMaintenance(lease);
+            const leaseSignal = AbortSignal.any([signal, maintenance.signal]);
             try {
                 await run(leaseSignal).catch(error => {
                     if (!leaseSignal.aborted) throw error;
                 });
-                if (!connection.signal.aborted || signal.aborted) return;
+                if (!maintenance.signal.aborted || signal.aborted) return;
                 log({ module: 'webhooks' }, 'Home Discord Gateway lease lost');
             } finally {
-                connection.abort();
+                maintenance.abort();
                 // The gateway's run has closed its socket. Release checks the
                 // owner token even if expiry let a standby take over meanwhile.
                 await lease.release();
             }
         }
-        await delay(leaseRetryAndRenewMs, signal);
+        await delay(leaseRetryMs, signal);
     }
 }
 

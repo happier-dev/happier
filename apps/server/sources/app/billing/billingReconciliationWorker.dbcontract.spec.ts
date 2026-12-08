@@ -5,6 +5,7 @@ import { markBackupVaultAttached, readBackupVaultLapsesInTx } from "@/app/backup
 import { readAccountBackupVaultInTx } from "@/app/plans/accountPlanAddOns";
 import { readBackupVaultConfig } from "@/app/plans/backupVaultConfig";
 import { db } from "@/storage/db";
+import { MIN_GLOBAL_LOCK_TTL_MS } from "@/storage/globalLock";
 import { inReadSnapshot } from "@/storage/inTx";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 
@@ -129,6 +130,9 @@ it("repairs overdue and unverified Accounts, Vault-only lapses, and Team seat dr
     const { startBillingReconciliationWorker } = await import("./billingReconciliationWorker");
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     vi.setSystemTime(new Date(now.getTime() + 1_000));
+    const scheduledTimer = vi.spyOn(globalThis, "setTimeout");
+    const dayEndsAt = now.getTime() + DAY_MS;
+    const dailyWakes = () => scheduledTimer.mock.calls.filter(([, delayMs]) => (delayMs ?? 0) > DAY_MS / 2).length;
     const worker = startBillingReconciliationWorker({ env, fetchImpl });
     const replica = startBillingReconciliationWorker({ env, fetchImpl });
     try {
@@ -143,23 +147,31 @@ it("repairs overdue and unverified Accounts, Vault-only lapses, and Team seat dr
         expect(await readVault()).toBeNull();
         expect(reads.slice().sort()).toEqual([failing.id, overdue.id, recovery.id, team.id, vaultOnly.id].sort());
 
+        // Wait until both workers schedule the next UTC day before jumping the test clock.
+        await vi.waitFor(() => expect(dailyWakes()).toBeGreaterThanOrEqual(1), { timeout: 5_000 });
+        await vi.advanceTimersByTimeAsync(MIN_GLOBAL_LOCK_TTL_MS);
+        await vi.waitFor(() => expect(dailyWakes()).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
         fail = false;
-        await vi.advanceTimersByTimeAsync(DAY_MS);
+        await vi.advanceTimersByTimeAsync(dayEndsAt - Date.now());
         await vi.waitFor(async () => {
             expect(await db.account.findUniqueOrThrow({ where: { id: failing.id } })).toMatchObject({ planEndsAt: renewed });
             expect(pendingUnits).toBe(1);
         });
         expect(await db.team.findUniqueOrThrow({ where: { id: team.id } })).toMatchObject({ paidSeats: 3, planEndsAt: renewed });
 
+        await vi.waitFor(() => expect(dailyWakes()).toBeGreaterThanOrEqual(3), { timeout: 5_000 });
+        await vi.advanceTimersByTimeAsync(MIN_GLOBAL_LOCK_TTL_MS);
+        await vi.waitFor(() => expect(dailyWakes()).toBeGreaterThanOrEqual(4), { timeout: 5_000 });
         teamUnits = 1;
         pendingUnits = null;
-        await vi.advanceTimersByTimeAsync(DAY_MS);
+        await vi.advanceTimersByTimeAsync(dayEndsAt + DAY_MS - Date.now());
         await vi.waitFor(async () => {
             expect(await db.team.findUniqueOrThrow({ where: { id: team.id } })).toMatchObject({ paidSeats: 1 });
         });
         expect(decreaseRequests).toHaveLength(2);
     } finally {
         await Promise.all([worker?.stop(), replica?.stop()]);
+        scheduledTimer.mockRestore();
         vi.useRealTimers();
     }
 });

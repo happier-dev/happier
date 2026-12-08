@@ -1,6 +1,6 @@
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { db } from "@/storage/db";
-import { acquireGlobalLock } from "@/storage/globalLock";
+import { acquireGlobalLock, MIN_GLOBAL_LOCK_TTL_MS, readGlobalLockExpiryMs, startGlobalLockLeaseMaintenance } from "@/storage/globalLock";
 import { log } from "@/utils/logging/log";
 
 import { createPolarClient } from "./polarClient";
@@ -32,16 +32,9 @@ export function startBillingReconciliationWorker(input: Readonly<{
     let timer: ReturnType<typeof setTimeout> | undefined;
     let active: Promise<void>;
 
-    const run = async () => {
+    const reconcile = async (now: Date, shouldStop: () => boolean): Promise<boolean> => {
         const env = await readHomeEffectiveEnv({ env: input.env });
-        if (stopped) return;
-        const now = new Date();
-        // Retain today's existing lock slot until the next UTC day. A restart
-        // or a second runtime replica must not repeat this provider sweep.
-        const dailySlot = await acquireGlobalLock({
-            key: BILLING_SWEEP_LOCK_KEY, now: new Date(utcDayStartMs(now.getTime())), ttlMs: UTC_DAY_MS,
-        });
-        if (!dailySlot) return;
+        if (shouldStop()) return false;
 
         const apply = async (kind: "account" | "team", id: string, reconcile: () => Promise<unknown>) => {
             try {
@@ -52,21 +45,24 @@ export function startBillingReconciliationWorker(input: Readonly<{
             }
         };
 
-        if (polar && !stopped) {
+        let cancellationDrainComplete = true;
+        if (polar) {
             try {
-                await drainTeamBillingCancellationOutbox(polar, () => stopped);
+                await drainTeamBillingCancellationOutbox(polar, shouldStop);
             } catch (error) {
+                cancellationDrainComplete = false;
                 log({ module: "billing", level: "warn" }, "Daily Team billing cancellation drain deferred",
                     error instanceof Error ? error.name : "Error");
             }
         }
 
         for await (const id of readDueAccountBillingIds(now, polar !== null)) {
-            if (stopped) return;
+            if (shouldStop()) return false;
             await apply("account", id, () => reconcileBillingForRef(id, { env, polar, revenueCat }));
         }
 
-        if (!polar || stopped) return;
+        if (!polar) return true;
+        if (shouldStop()) return false;
         let teamAfterId: string | undefined;
         do {
             const teams: { id: string }[] = await db.team.findMany({
@@ -76,21 +72,45 @@ export function startBillingReconciliationWorker(input: Readonly<{
                 take: BILLING_RECONCILE_PAGE_SIZE,
             });
             for (const { id } of teams) {
-                if (stopped) return;
+                if (shouldStop()) return false;
                 await apply("team", id, () => reconcileTeamBilling(id, { env, polar }));
             }
             teamAfterId = teams.length === BILLING_RECONCILE_PAGE_SIZE ? teams.at(-1)?.id : undefined;
-        } while (teamAfterId && !stopped);
+        } while (teamAfterId && !shouldStop());
+        return cancellationDrainComplete && !shouldStop();
+    };
+
+    const run = async (): Promise<number> => {
+        const now = new Date();
+        const dayEndsAtMs = utcDayStartMs(now.getTime()) + UTC_DAY_MS;
+        const lease = await acquireGlobalLock({ key: BILLING_SWEEP_LOCK_KEY, now, ttlMs: MIN_GLOBAL_LOCK_TTL_MS });
+        if (!lease) return await readGlobalLockExpiryMs(BILLING_SWEEP_LOCK_KEY) ?? Date.now();
+
+        const maintenance = startGlobalLockLeaseMaintenance(lease);
+        const shouldStop = () => stopped || maintenance.signal.aborted;
+        let sealed = false;
+        try {
+            if (!await reconcile(now, shouldStop) || shouldStop()) return lease.expiresAtMs;
+            if (Date.now() >= dayEndsAtMs) return dayEndsAtMs;
+            // A fully visited sweep holds today's slot without a live owner. If
+            // we stop or the process dies earlier, the short lease can be retried.
+            maintenance.abort();
+            sealed = await lease.sealUntil(new Date(dayEndsAtMs));
+            return sealed ? dayEndsAtMs : lease.expiresAtMs;
+        } finally {
+            maintenance.abort();
+            if (!sealed) await lease.release();
+        }
     };
 
     const tick = () => {
         active = run().catch((error: unknown) => {
             log({ module: "billing", level: "warn" },
                 "Daily billing sweep deferred", error instanceof Error ? error.name : "Error");
-        }).finally(() => {
+            return Date.now() + MIN_GLOBAL_LOCK_TTL_MS;
+        }).then((wakeAtMs) => {
             if (stopped) return;
-            const nowMs = Date.now();
-            timer = setTimeout(tick, utcDayStartMs(nowMs) + UTC_DAY_MS - nowMs);
+            timer = setTimeout(tick, Math.max(0, wakeAtMs - Date.now()));
             timer.unref();
         });
     };

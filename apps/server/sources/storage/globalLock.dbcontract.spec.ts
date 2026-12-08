@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { db, getDbProviderFromEnv, initDbMysql, initDbPostgres, isPrismaErrorCode } from "@/storage/db";
-import { acquireGlobalLock } from "./globalLock";
+import { acquireGlobalLock, readGlobalLockExpiryMs } from "./globalLock";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 describe("Global lock persistence contract", () => {
@@ -105,6 +105,24 @@ describe("Global lock persistence contract", () => {
         expect(replacement).not.toBeNull();
         await owner?.release();
         expect(await db.globalLock.count({ where: { key } })).toBe(1);
+        await replacement?.release();
+    });
+
+    it("keeps a completed slot held through its exact deadline after the executor leaves", async () => {
+        const key = lockKey();
+        const now = new Date();
+        const lease = await acquireGlobalLock({ key, ttlMs: 60_000, now });
+        expect(lease).not.toBeNull();
+        const doneUntil = new Date(now.getTime() + 10_000);
+
+        expect(await lease?.sealUntil(doneUntil)).toBe(true);
+        expect(await lease?.renew({ ttlMs: 60_000, now })).toBe(false);
+        await lease?.release();
+        expect(await readGlobalLockExpiryMs(key)).toBe(doneUntil.getTime());
+        expect(await acquireGlobalLock({ key, ttlMs: 60_000, now })).toBeNull();
+
+        const replacement = await acquireGlobalLock({ key, ttlMs: 60_000, now: doneUntil });
+        expect(replacement).not.toBeNull();
         await replacement?.release();
     });
 });
