@@ -56,7 +56,7 @@ export function readMemberAgentCliLaunchContext(context: HostAgentIsolationLaunc
 const resolvedRecord = z.object({ t: z.literal('resolved'), launch: z.object({
     source: z.enum(['override', 'system', 'managed']), resolvedPath: z.string(), command: z.string(),
     args: z.array(z.string()), providerExitOwnership: z.literal('direct').optional(),
-    memberExecutionPath: z.string().optional(),
+    memberGithubCliExecutable: z.string().optional(),
 }).strict().nullable() }).strict();
 
 const authRecord = z.object({ t: z.literal('auth'), installed: z.boolean(),

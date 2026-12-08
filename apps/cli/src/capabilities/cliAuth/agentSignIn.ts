@@ -39,20 +39,23 @@ export async function probeAgentSignInStatus(agentId: string, nativeExecution?: 
   const authMetadata = agent?.cliMetadata?.auth;
   let auth: Pick<CliAuthStatus, 'state' | 'accountLabel' | 'checkedAt'> | null = null;
   let installed: AgentSignInStatusResponse['installed'] = null;
-  if (nativeExecution && agent?.runtimeSpec && authMetadata && (authMetadata.nativeLoginRecord || authMetadata.githubCliFallback)) {
-    const memberLaunch = readMemberAgentCliLaunchContext(nativeExecution.agentIsolation, 'agent_sign_in_status');
-    if (memberLaunch) {
-      const checkedAt = Date.now();
-      const native = await probeMemberAgentCliAuth({ runtimeSpec: agent.runtimeSpec, auth: authMetadata,
-        processEnv: nativeExecution.processEnv, memberLaunch: { ...memberLaunch, signal: nativeExecution.signal } });
-      installed = native.installed;
-      auth = { state: native.state, checkedAt };
-    }
+  const isolatedMetadata = nativeExecution && (authMetadata?.nativeLoginRecord || authMetadata?.githubCliFallback)
+    ? { authMetadata, execution: nativeExecution } : null;
+  const memberLaunch = isolatedMetadata && readMemberAgentCliLaunchContext(isolatedMetadata.execution.agentIsolation, 'agent_sign_in_status');
+  if (memberLaunch && isolatedMetadata && agent?.runtimeSpec) {
+    const { authMetadata, execution } = isolatedMetadata;
+    const checkedAt = Date.now();
+    const native = await probeMemberAgentCliAuth({ runtimeSpec: agent.runtimeSpec, auth: authMetadata,
+      processEnv: execution.processEnv, memberLaunch: { ...memberLaunch, signal: execution.signal } });
+    installed = native.installed;
+    auth = { state: native.state, checkedAt };
   } else if (nativeExecution !== null) {
     const launch = agent?.runtimeSpec ? resolveAgentCliLaunchSpecForRuntime(agent.runtimeSpec,
       nativeExecution ? { processEnv: nativeExecution.processEnv, cwd: nativeExecution.cwd } : {}) : null;
     installed = Boolean(launch);
-    if (launch) auth = await detectNativeAgentCliAuthStatus({ agentId, resolvedPath: launch.resolvedPath,
+    // Shared-agent launches use the normal executable resolver. Its result says
+    // whether the tool is installed, while credential metadata needs that user's OS context.
+    if (launch && !isolatedMetadata) auth = await detectNativeAgentCliAuthStatus({ agentId, resolvedPath: launch.resolvedPath,
       ...(nativeExecution ? { nativeExecution, processEnv: nativeExecution.processEnv } : {}) });
   }
   const status = auth?.state === 'logged_in' ? 'signedIn' : auth?.state === 'logged_out' ? 'signedOut' : 'unknown';

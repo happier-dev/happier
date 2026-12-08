@@ -185,6 +185,31 @@ describe('host-issued Agent native launch qualifier', () => {
             } finally { await transport.retire(); }
         });
     });
+    it.skipIf(process.platform !== 'linux')('retains the selected GitHub CLI in the isolated Project child PATH', async () => {
+        await withTempDir('happier-isolated-project-gh-', async cwd => {
+            const projectPath = '/fixture/project/bin:/usr/bin';
+            const launch = await authorizeResolvedProjectExecLaunchForHost({
+                launch: { command: '/fixture/copilot', args: [], cwd, env: {},
+                    githubCliFallback: { memberExecutable: '/fixture/managed-gh/bin/gh' } },
+                agentIsolation: { read: () => ({ enabled: true,
+                    status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' }, workspaceRoots: [cwd],
+                    localTransport: { agentUid: process.getuid!() },
+                    launch: { managedHappierBinaryPath: '/opt/happier/cli/current/happier',
+                        runtimeHome: '/var/lib/happier-agent/project', selectedEnvironmentKeys: [], selectedMaterials: [] } }) },
+                projectLaunch: { status: 'ready', reviewedEffectDigest: 'fixture', launchEnvironment: { PATH: projectPath },
+                    toolchain: { selection: { kind: 'host' }, platform: process.platform, io: {
+                        resolveTool: async () => null,
+                        run: async () => { throw new Error('Host toolchain should not start a helper'); },
+                    } } },
+                signal: new AbortController().signal, assertCurrent() {},
+            });
+            try {
+                expect(launch.command).toBe('sudo');
+                const payload = await readAgentLaunchFrame(Readable.from([launch.stdinPreamble!], { objectMode: false }));
+                expect(payload.environment.PATH).toBe(`/fixture/managed-gh/bin:${projectPath}`);
+            } finally { await launch.release(); }
+        });
+    });
     it.skipIf(process.platform !== 'linux')('keeps the private native payload cwd out of the daemon-side RunAs wrapper', async () => {
         await withTempDir('happier-native-private-cwd-', async root => {
             const nativeHome = join(root, 'native-home');

@@ -10,12 +10,16 @@ export async function resolveGithubCliFallback(processEnv: NodeJS.ProcessEnv, cw
     if (system) return { executable: system, pathEnvironment: {} };
     const managed = await resolveManagedGhBinPath(managedEnv);
     if (!managed) return { executable: null, pathEnvironment: {} };
+    return { executable: managed, pathEnvironment: githubCliPathEnvironment(processEnv, managed) };
+}
+
+/** Put the admitted executable ahead of entries in the final child environment. */
+export function githubCliPathEnvironment(processEnv: NodeJS.ProcessEnv, executable: string): Readonly<Record<string, string>> {
     const pathKey = process.platform === 'win32'
         ? Object.keys(processEnv).find((key) => key.toLowerCase() === 'path') ?? 'PATH'
         : 'PATH';
     const originalPath = processEnv[pathKey];
-    return {
-        executable: managed,
-        pathEnvironment: { [pathKey]: originalPath ? [dirname(managed), originalPath].join(delimiter) : dirname(managed) },
-    };
+    const directory = dirname(executable);
+    if (originalPath?.split(delimiter, 1)[0] === directory) return {};
+    return { [pathKey]: originalPath ? [directory, originalPath].join(delimiter) : directory };
 }

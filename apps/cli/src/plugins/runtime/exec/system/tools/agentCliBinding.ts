@@ -154,8 +154,8 @@ function createBoundAgentCliSystemToolService(params: Readonly<{
                         detail: { source: launch.source },
                     }),
                 ]),
-                ...(params.usesGithubCliFallback || launch.memberExecutionPath !== undefined
-                    ? { githubCliFallback: Object.freeze({ memberExecutionPath: launch.memberExecutionPath }) } : {}),
+                ...(params.usesGithubCliFallback || launch.memberGithubCliExecutable
+                    ? { githubCliFallback: Object.freeze({ memberExecutable: launch.memberGithubCliExecutable }) } : {}),
                 ...(launch.providerExitOwnership === 'direct' ? { providerExitOwnership: 'direct' as const } : {}),
             });
         },

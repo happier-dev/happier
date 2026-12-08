@@ -58,7 +58,8 @@ import { createHappierLinuxScopeName } from '@/daemon/platform/linux/systemdUser
 import type { OwnerRemainderPort } from '@/daemon/processes/endOwnerRemainder';
 import { logger } from '@/ui/logger';
 import { admitAgentIsolationLaunchForHost, createMemberProjectAccess, assertHostRequesterExecutionAdmissionForHost, resolveHostRequesterExecutionIdentityForLaunch, resolveHostRequesterAgentExecutionIdentity, resolveHostRequesterAgentPlacementForHost, type HostAgentIsolationLaunchContext, type HostAgentIsolationLaunchKind, type HostRequesterExecutionIdentity, type HostRequesterLaunchAdmission } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
-import { resolveGithubCliFallback } from '@/capabilities/cliAuth/githubCliFallback';
+import { githubCliPathEnvironment, resolveGithubCliFallback } from '@/capabilities/cliAuth/githubCliFallback';
+import { buildMemberAgentExecutionPath } from '@/capabilities/installJobs/memberAgentExecutionPath';
 import { createUnixAgentIdentityLaunch } from '@/daemon/agentIsolation/unixAgentIdentityAdapter';
 import { selectRequiredAgentLaunchFiles } from '@/daemon/agentIsolation/requiredLaunchFiles';
 import type { SessionMcpLocalContext } from '@/mcp/runtime/sessionMcpLocalTransport';
@@ -1118,9 +1119,7 @@ async function finalizeHostExecLaunch(input: Readonly<{
         let cwd = input.launch.cwd;
         let launcherCwd: string | undefined;
         let stdinPreamble = input.launch.stdinPreamble;
-        if (githubCliFallback?.memberExecutionPath !== undefined) {
-            environment = { ...environment, PATH: githubCliFallback.memberExecutionPath };
-        }
+        const hasProjectNativeAdapter = input.projectLaunch?.status === 'ready' && Boolean(input.projectLaunch.nativeAdapter);
         if (input.projectLaunch?.status === 'ready') {
             const native = await produceHostProjectEnvironment({
                 cwd: cwd ?? '', env: environment, projectLaunch: input.projectLaunch,
@@ -1193,8 +1192,16 @@ async function finalizeHostExecLaunch(input: Readonly<{
                 selectedMaterials: material.selectedMaterials, requiredFiles: input.launch.requiredFiles, signal: input.signal,
             }) : { args, environment: { ...environment, ...material.environment }, selectedMaterials: material.selectedMaterials };
             assertCurrent();
+            let nativeEnvironment = withGitIdentity(selectedFiles.environment);
+            const memberIdentity = isolated.snapshot.memberIdentity;
+            if (githubCliFallback?.memberExecutable && !hasProjectNativeAdapter) {
+                if (nativeEnvironment.PATH === undefined && memberIdentity) {
+                    nativeEnvironment = { ...nativeEnvironment, PATH: buildMemberAgentExecutionPath({ HOME: memberIdentity.home }) };
+                }
+                nativeEnvironment = { ...nativeEnvironment, ...githubCliPathEnvironment(nativeEnvironment, githubCliFallback.memberExecutable) };
+            }
             const launch = createUnixAgentIdentityLaunch({ ...material, ...selectedFiles, executable: command, cwd: isolated.cwd,
-                environment: withHostProcessOwnerEnvironment(withGitIdentity(selectedFiles.environment),
+                environment: withHostProcessOwnerEnvironment(nativeEnvironment,
                     input.launch.processOwnerTag ?? readHostProcessOwnerTag(sessionProcessEnvironment())),
                 // The admitted Project result is a complete environment. The
                 // identity adapter still excludes source/control credentials.
@@ -1217,9 +1224,8 @@ async function finalizeHostExecLaunch(input: Readonly<{
             environment = withGitIdentity(environment);
             // Resolve host tools from the final local Project environment. A native
             // adapter supplies its own target environment and owns tool discovery there.
-            if (githubCliFallback && githubCliFallback.memberExecutionPath === undefined
-                && requesterIdentity?.kind !== 'isolated'
-                && !(input.projectLaunch?.status === 'ready' && input.projectLaunch.nativeAdapter)) {
+            if (githubCliFallback && !githubCliFallback.memberExecutable && requesterIdentity?.kind !== 'isolated'
+                && !hasProjectNativeAdapter) {
                 const gh = await resolveGithubCliFallback(environment, cwd ?? input.requestedCwd, sessionProcessEnvironment());
                 assertCurrent();
                 environment = { ...environment, ...gh.pathEnvironment };

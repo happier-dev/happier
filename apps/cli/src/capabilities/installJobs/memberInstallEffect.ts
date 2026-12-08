@@ -48,7 +48,7 @@ export async function runMemberAgentInstallEffect(input: Readable, output: Writa
             const { resolveGithubCliFallback } = await import('../cliAuth/githubCliFallback');
             const memberEnv = buildMemberAgentCliResolutionEnvironment({ ...environment }, operation.sharedManagedToolsRoot);
             const gh = await resolveGithubCliFallback(memberEnv, memberEnv.HOME);
-            write({ t: 'resolved', launch: { ...launch, memberExecutionPath: gh.pathEnvironment.PATH ?? memberEnv.PATH } });
+            write({ t: 'resolved', launch: gh.executable ? { ...launch, memberGithubCliExecutable: gh.executable } : launch });
           } else write({ t: 'resolved', launch });
         })();
         continue;
