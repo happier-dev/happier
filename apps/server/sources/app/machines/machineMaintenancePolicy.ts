@@ -1,4 +1,5 @@
-import { Prisma } from '@prisma/client';
+import type { Prisma } from '@prisma/client';
+import { getActivePrismaRuntime } from '@/storage/prisma';
 import {
     admitMachineMaintenanceJobV1,
     DEFAULT_MACHINE_MAINTENANCE_POLICY_V1,
@@ -202,7 +203,7 @@ export async function eraseMachineMaintenancePoliciesForAccountInTx(
 ): Promise<void> {
     await tx.machine.updateMany({
         where: { accountId },
-        data: { maintenancePolicyV1: Prisma.DbNull },
+        data: { maintenancePolicyV1: getActivePrismaRuntime().DbNull },
     });
     await tx.simpleCache.deleteMany({
         where: { key: { startsWith: consumedOccurrencePrefix(accountId) } },
