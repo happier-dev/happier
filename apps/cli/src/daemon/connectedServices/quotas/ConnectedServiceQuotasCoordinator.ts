@@ -1723,7 +1723,7 @@ export class ConnectedServiceQuotasCoordinator {
           return { ...unavailable('refresh_unavailable'), receipt };
         }
         await this.recordQualifiedPolledAccountUsageLocally({
-          profile: refreshed.profile, snapshot,
+          profile: refreshed.profile, snapshot, usageIdentity: refreshed.usageIdentity,
           sourceProviderAccountId: refreshed.profile.providerIdentity?.accountId?.trim() ?? '',
           groupContexts, qualifiedGroupTargets: [], switchEvaluationTargets: [], emitLiveLifecycle: true,
         });
@@ -3594,16 +3594,17 @@ export class ConnectedServiceQuotasCoordinator {
     if (!store || this.qualifiedConnectedAccountRuntime?.resolvePeerClass() !== 'advertised_v4') return;
     const serviceId = buildQualifiedPluginContributionKey(input.group.ref.service);
     const profilesById = new Map(input.profiles.map(profile => [profile.ref.accountId, profile]));
+    const resolveUsageIdentity = this.createQuotaUsageIdentityResolver(input.signal);
     await Promise.all(input.group.members.filter(member => member.enabled).map(async member => {
       const profile = profilesById.get(member.connectedAccountId);
       if (!profile || !isConnectedServiceCredentialHealthStatusUsable(profile.status)) return;
       try {
-        const usageIdentity = await this.qualifiedConnectedAccountRuntime?.resolveUsageIdentity?.(profile.ref.service, input.signal);
+        const usageIdentity = await resolveUsageIdentity(profile.ref.service);
         input.signal?.throwIfAborted();
         const { response, snapshot } = await this.readStoredQualifiedAccountQuota(profile, usageIdentity, input.signal);
         if (!response || !snapshot) return;
         await this.recordQualifiedPolledAccountUsageLocally({
-          signal: input.signal, profile, snapshot: buildProviderAccountUsageSnapshotFromQualifiedQuotaRow({ ref: profile.ref, quota: snapshot }),
+          signal: input.signal, profile, usageIdentity, snapshot: buildProviderAccountUsageSnapshotFromQualifiedQuotaRow({ ref: profile.ref, quota: snapshot }),
           sourceProviderAccountId: response.sourceResolution.providerAccountId,
           groupContexts: [{ groupId: input.group.ref.groupId, groupGeneration: input.group.generation }],
           qualifiedGroupTargets: [], switchEvaluationTargets: [], emitLiveLifecycle: false,
@@ -3679,6 +3680,7 @@ export class ConnectedServiceQuotasCoordinator {
       });
       signal.throwIfAborted();
       const targetsByAccountId = new Map(profiles.map((target) => [target.profile.ref.accountId, target]));
+      const resolveUsageIdentity = this.createQuotaUsageIdentityResolver(signal);
       let nextProfileIndex = 0;
       const worker = async (): Promise<void> => {
         while (!signal.aborted) {
@@ -3701,7 +3703,7 @@ export class ConnectedServiceQuotasCoordinator {
           }
           try {
             const invocation = await this.invokeQualifiedAccountQuota({
-              profile, accountMode,
+              profile, accountMode, resolveUsageIdentity,
               accountStatus,
               signal,
               cancellationSignal: input.signal,
@@ -3719,7 +3721,7 @@ export class ConnectedServiceQuotasCoordinator {
             }), { kind: 'acquired', acquiredAtMs: invocation.acquiredAtMs });
             await this.recordQualifiedPolledAccountUsageLocally({
               signal,
-              profile: invocation.profile, snapshot,
+              profile: invocation.profile, snapshot, usageIdentity: invocation.usageIdentity,
               sourceProviderAccountId: invocation.profile.providerIdentity?.accountId?.trim() ?? '',
               groupContexts: [{ groupId, groupGeneration: target.groupGeneration }],
               qualifiedGroupTargets: [], switchEvaluationTargets: [], emitLiveLifecycle: false,
@@ -4085,22 +4087,24 @@ export class ConnectedServiceQuotasCoordinator {
       && candidate.status === 'connected'
     ));
     if (!profile) return;
+    const usageIdentity = await runtime.resolveUsageIdentity?.(profile.ref.service) ?? undefined;
     if (!input.completionObservation) {
-      const existing = await this.readQualifiedAccountQuota(profile);
+      const existing = await this.readQualifiedAccountQuota(profile, usageIdentity);
       if (existing.response && existing.snapshot) return;
     }
-    await this.initializeQualifiedAccountQuotaSourceForProfile({ ...input, profile });
+    await this.initializeQualifiedAccountQuotaSourceForProfile({ ...input, profile, usageIdentity });
   }
 
   private async initializeQualifiedAccountQuotaSourceForProfile(input: Readonly<{
     profile: QualifiedConnectedAccountProfileV4;
+    usageIdentity: PluginConnectedAccountDescriptorContributionV2['usageIdentity'];
     accountMode: 'plain' | 'e2ee';
     completionObservation?: AcquiredConnectedAccountCompletionObservation;
     signal?: AbortSignal;
     stageDaySummaries?: (recordId: string, throughMs: number) => void;
   }>): Promise<ProviderAccountUsageSnapshotV1 | null> {
     const runtime = this.qualifiedConnectedAccountRuntime;
-    const { profile } = input;
+    const { profile, usageIdentity } = input;
     if (!runtime || !profile.credentialRevision
       || !this.shouldRunQualifiedQuotaOperation(profile, 'quota_read')
       || !this.shouldRunQualifiedQuotaOperation(profile, 'provider_account_usage_write')) return null;
@@ -4113,12 +4117,11 @@ export class ConnectedServiceQuotasCoordinator {
     });
     if (!basis || !await basis.isCurrent()) return null;
     if (input.completionObservation) {
-      const usageIdentity = await runtime.resolveUsageIdentity?.(profile.ref.service, input.signal);
       const owned = buildProviderAccountUsageSnapshotFromPluginConnectedAccountQuota({
         profile, quota: { observedAtMs: input.completionObservation.snapshot.observedAtMs, limits: [],
           ...(profile.providerIdentity?.organizationId ? { providerOrganizationId: profile.providerIdentity.organizationId } : {}) },
         staleAfterMs: this.polledQuotaStaleAfterMs,
-        usageIdentity: usageIdentity ?? undefined,
+        usageIdentity,
       });
       const snapshot = normalizeAcquiredProviderAccountUsageSnapshot({ ...owned, ...input.completionObservation.snapshot,
         providerId: owned.providerId, recordId: owned.recordId, recordKey: owned.recordKey,
@@ -4127,13 +4130,12 @@ export class ConnectedServiceQuotasCoordinator {
       if (!await this.persistQualifiedConnectedAccountQuota({ accountMode: input.accountMode, profile, snapshot, basis, signal: input.signal })) {
         throw new Error('Qualified completion observation could not be published');
       }
-      await this.recordQualifiedPolledAccountUsageLocally({ profile, snapshot,
+      await this.recordQualifiedPolledAccountUsageLocally({ profile, snapshot, usageIdentity,
         sourceProviderAccountId: profile.providerIdentity?.accountId?.trim() ?? '',
         groupContexts: [], qualifiedGroupTargets: [], switchEvaluationTargets: [], emitLiveLifecycle: true });
       return snapshot;
     }
-    const snapshot = this.buildUnloadedQualifiedAccountQuotaSnapshot(profile,
-      await runtime.resolveUsageIdentity?.(profile.ref.service, input.signal) ?? undefined);
+    const snapshot = this.buildUnloadedQualifiedAccountQuotaSnapshot(profile, usageIdentity);
     if (!await this.persistQualifiedConnectedAccountQuota({
       accountMode: input.accountMode, profile, snapshot, basis, signal: input.signal,
       stageDaySummaries: input.stageDaySummaries,
@@ -4156,11 +4158,25 @@ export class ConnectedServiceQuotasCoordinator {
     }
   }
 
-  private async prepareQualifiedAccountQuotaProfile(profile: QualifiedConnectedAccountProfileV4, signal?: AbortSignal): Promise<QualifiedConnectedAccountProfileV4> {
+  private createQuotaUsageIdentityResolver(signal?: AbortSignal): ProviderAccountUsageUsageIdentityResolver {
+    const runtime = this.qualifiedConnectedAccountRuntime;
+    const identities = new Map<string, ReturnType<ProviderAccountUsageUsageIdentityResolver>>();
+    return async service => {
+      const key = buildQualifiedPluginContributionKey(service);
+      let identity = identities.get(key);
+      if (!identity) {
+        identity = runtime?.resolveUsageIdentity?.(service, signal) ?? Promise.resolve(null);
+        identities.set(key, identity);
+      }
+      return identity;
+    };
+  }
+
+  private async prepareQualifiedAccountQuotaProfile(profile: QualifiedConnectedAccountProfileV4,
+    usageIdentity: PluginConnectedAccountDescriptorContributionV2['usageIdentity'], signal?: AbortSignal,
+  ): Promise<QualifiedConnectedAccountProfileV4> {
     signal?.throwIfAborted();
     const runtime = this.qualifiedConnectedAccountRuntime;
-    const usageIdentity = await runtime?.resolveUsageIdentity?.(profile.ref.service, signal);
-    signal?.throwIfAborted();
     if (!runtime || !usageIdentity) return profile;
     let current = profile;
     if (usageIdentity.requiredContext === 'organization' && !profile.providerIdentity?.organizationId?.trim() && profile.credentialRevision && runtime.enrichCredentialContext) {
@@ -4183,11 +4199,10 @@ export class ConnectedServiceQuotasCoordinator {
     return current;
   }
 
-  private async readQualifiedAccountQuota(profile: QualifiedConnectedAccountProfileV4, signal?: AbortSignal,
+  private async readQualifiedAccountQuota(profile: QualifiedConnectedAccountProfileV4,
+    usageIdentity: PluginConnectedAccountDescriptorContributionV2['usageIdentity'], signal?: AbortSignal,
     includeLocalObservation = true, readQuota?: typeof readQualifiedConnectedAccountQuotaV4,
   ) {
-    signal?.throwIfAborted();
-    const usageIdentity = await this.qualifiedConnectedAccountRuntime?.resolveUsageIdentity?.(profile.ref.service, signal);
     signal?.throwIfAborted();
     const context = this.qualifiedProfileOrganizationContext(profile);
     if (usageIdentity) this.retainQualifiedAccountUsageContext(profile, usageIdentity);
@@ -4280,6 +4295,7 @@ export class ConnectedServiceQuotasCoordinator {
     refreshAtResetForNotifications?: boolean;
     previousSnapshot?: ProviderAccountUsageSnapshotV1 | null;
     accountStatus?: Readonly<{ gated: boolean; consented: boolean }>;
+    resolveUsageIdentity?: ProviderAccountUsageUsageIdentityResolver;
     afterConfirmedReset?: boolean;
     refreshRequestedAt?: number;
     expectedCredentialRevision?: string;
@@ -4295,7 +4311,10 @@ export class ConnectedServiceQuotasCoordinator {
     // Every qualified quota producer (poll, refresh, reset and switch probes) asks for consent first.
     const accountStatus = input.accountStatus ?? await this.resolveQualifiedAccountStatusConsent(input.profile, input.signal);
     if (!accountStatus.consented) return null;
-    const profile = await this.prepareQualifiedAccountQuotaProfile(input.profile, input.signal);
+    const usageIdentity = await (input.resolveUsageIdentity
+      ? input.resolveUsageIdentity(input.profile.ref.service)
+      : runtime.resolveUsageIdentity?.(input.profile.ref.service, input.signal)) ?? undefined;
+    const profile = await this.prepareQualifiedAccountQuotaProfile(input.profile, usageIdentity, input.signal);
     input = { ...input, profile };
     const key = `qualified:${qualifiedAccountQuotaKey(input.profile.ref)}`;
     const isDeferredByBackoff = (): boolean => {
@@ -4306,12 +4325,11 @@ export class ConnectedServiceQuotasCoordinator {
     // Avoid source/runtime work when already deferred; provider admission happens at its leaf.
     if (isDeferredByBackoff() && input.refreshRequestedAt === undefined) return null;
     const previous = input.previousSnapshot === undefined
-      ? (await this.readQualifiedAccountQuota(input.profile, input.signal)).snapshot
+      ? (await this.readQualifiedAccountQuota(input.profile, usageIdentity, input.signal)).snapshot
       : null;
     const previousSnapshot = input.previousSnapshot === undefined
       ? previous && buildProviderAccountUsageSnapshotFromQualifiedQuotaRow({ ref: input.profile.ref, quota: previous })
       : input.previousSnapshot;
-    const usageIdentity = await runtime.resolveUsageIdentity?.(input.profile.ref.service, input.signal) ?? undefined;
     input.signal?.throwIfAborted();
     const empty = this.buildUnloadedQualifiedAccountQuotaSnapshot(input.profile, usageIdentity);
     const lastKnown = previousSnapshot?.recordId === empty.recordId ? previousSnapshot : empty;
@@ -4472,6 +4490,7 @@ export class ConnectedServiceQuotasCoordinator {
   private async recordQualifiedPolledAccountUsageLocally(input: Readonly<{
     signal?: AbortSignal;
     profile: QualifiedConnectedAccountProfileV4;
+    usageIdentity: PluginConnectedAccountDescriptorContributionV2['usageIdentity'] | null;
     snapshot: ProviderAccountUsageSnapshotV1;
     /**
      * Explicit proven provider-account identity feeding the source-link decision
@@ -4496,12 +4515,11 @@ export class ConnectedServiceQuotasCoordinator {
     const accountId = input.profile.ref.accountId.trim();
     // Same source-link algebra as the legacy fetch path: sources are recorded only when the
     // snapshot's account subject is the confirmed fetched identity.
-    const usageIdentity = await this.qualifiedConnectedAccountRuntime?.resolveUsageIdentity?.(input.profile.ref.service, input.signal);
     input.signal?.throwIfAborted();
     const canPersistSourceLinks = canPersistUsageSourceLinkWithProviderIdentity({
       sourceProviderAccountId: input.sourceProviderAccountId,
       recordKey: input.snapshot.recordKey,
-    }) && isProviderAccountUsageIdentityMatch(input.snapshot.recordKey, this.qualifiedProfileOrganizationContext(input.profile), usageIdentity);
+    }) && isProviderAccountUsageIdentityMatch(input.snapshot.recordKey, this.qualifiedProfileOrganizationContext(input.profile), input.usageIdentity);
     const sources: ConnectedServiceUsageSourceV1[] = [];
     if (canPersistSourceLinks && accountId) {
       sources.push({
@@ -4615,6 +4633,7 @@ export class ConnectedServiceQuotasCoordinator {
   }>): Promise<boolean> {
     const runtime = this.qualifiedConnectedAccountRuntime;
     if (!runtime || input.v4Support !== 'advertised') return false;
+    const resolveUsageIdentity = this.createQuotaUsageIdentityResolver(input.signal);
     const addressedByService = new Map<string, { service: QualifiedConnectedAccountServiceRef; profileKeys: Set<string> }>();
     const refreshRecordIds = input.refreshRecordIds;
     if (refreshRecordIds?.size) {
@@ -4911,15 +4930,15 @@ export class ConnectedServiceQuotasCoordinator {
       });
       try {
         const failureState = this.failureStateByBindingKey.get(key);
+        const usageIdentity = await resolveUsageIdentity(profile.ref.service) ?? undefined;
+        input.signal?.throwIfAborted();
         if (!canRead) {
-          const usageIdentity = await this.qualifiedConnectedAccountRuntime?.resolveUsageIdentity?.(profile.ref.service, input.signal);
-          input.signal?.throwIfAborted();
           if (usageIdentity) this.retainQualifiedAccountUsageContext(profile, usageIdentity);
           trace.reason = 'unavailable';
           return;
         }
         const { response: existing, snapshot: existingSnapshot, localSnapshot } = await this.readQualifiedAccountQuota(
-          profile, input.signal, accountStatus.consented, readQuota,
+          profile, usageIdentity, input.signal, accountStatus.consented, readQuota,
         );
         recordId = existing?.sourceResolution.recordId ?? recordId;
         const refreshRequestedAt = existing?.metadata.refreshRequestedAt;
@@ -4974,7 +4993,7 @@ export class ConnectedServiceQuotasCoordinator {
         // Register saved Accounts as well as newly settled ones. Home Refresh is
         // source-addressed, so this must not depend on provider acquisition succeeding.
         const initializedSource = !existingSnapshot
-          ? await this.initializeQualifiedAccountQuotaSourceForProfile({ profile, accountMode: input.accountMode, signal: input.signal, stageDaySummaries: stageProfileDaySummaries })
+          ? await this.initializeQualifiedAccountQuotaSourceForProfile({ profile, usageIdentity, accountMode: input.accountMode, signal: input.signal, stageDaySummaries: stageProfileDaySummaries })
           : null;
         initializedRecordId = initializedSource?.recordId;
         if (failureState?.nextAllowedAt != null && input.now < failureState.nextAllowedAt && !pendingRefresh) {
@@ -5023,6 +5042,7 @@ export class ConnectedServiceQuotasCoordinator {
           await this.recordQualifiedPolledAccountUsageLocally({
             signal: input.signal,
             profile,
+            usageIdentity,
             snapshot: buildProviderAccountUsageSnapshotFromQualifiedQuotaRow({
               ref: profile.ref,
               quota: existingSnapshot,
@@ -5050,6 +5070,7 @@ export class ConnectedServiceQuotasCoordinator {
         const invocation = await this.invokeQualifiedAccountQuota({
             trace,
             accountStatus,
+            resolveUsageIdentity,
             signal: input.signal,
             cancellationSignal: input.signal,
             fetchTimeoutMs: this.fetchTimeoutMs,
@@ -5114,6 +5135,7 @@ export class ConnectedServiceQuotasCoordinator {
         await this.recordQualifiedPolledAccountUsageLocally({
           signal: input.signal,
           profile,
+          usageIdentity: invocation.usageIdentity,
           snapshot,
           // Live observation proof: the polled profile's own provider identity.
           sourceProviderAccountId: profile.providerIdentity?.accountId?.trim() ?? '',

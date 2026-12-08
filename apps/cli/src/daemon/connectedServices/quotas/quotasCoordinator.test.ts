@@ -386,7 +386,8 @@ it.each(['covered-observation', 'exhausted-backoff'] as const)('bounds unchanged
     initial: { nextAutomaticRunAfterMs: failing ? retryMs : null },
     requests: { accounts: 1, quotas: 1, summaries: 1 },
   });
-  if (!failing) expect(identityReads).toBe(1);
+  // Reading retained evidence and acquiring a new observation share the tick's identity.
+  expect(identityReads).toBe(1);
   const providerInvocations = () => readFile(fixture.marker, 'utf8').catch(() => '');
 
   if (failing) {
