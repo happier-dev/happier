@@ -85,17 +85,3 @@ export async function readPluginHostProtocolReferences(packageRoot, { sdkRoots, 
   }
   return { specifiers: [...specifiers].sort(), files: [...manifests, ...Object.keys(result.metafile.inputs)] };
 }
-
-/** The artifact compiler records its actual retained externals in this manifest. */
-export async function readCompiledPluginProtocolReferences(pluginRoots) {
-  const specifiers = new Set();
-  await Promise.all(pluginRoots.map(async root => {
-    const manifest = await readOptionalJson(join(root, 'dist/happier-plugin-ui/ui-artifacts.json'));
-    for (const entry of manifest?.entries ?? []) {
-      for (const specifier of entry.executable?.hostModules ?? []) {
-        if (isProtocolReference(specifier)) specifiers.add(specifier);
-      }
-    }
-  }));
-  return specifiers;
-}

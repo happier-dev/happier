@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { build, version as esbuildVersion } from 'esbuild';
 import { withWorkspaceBundleLock } from '../../../scripts/workspaces/workspaceBundleLock.mjs';
 import { tmpdir } from 'node:os';
-import { readCompiledPluginProtocolReferences, readPluginHostInputManifests, readPluginHostProtocolReferences } from './pluginHostProtocolReferences.mjs';
+import { readPluginHostInputManifests, readPluginHostProtocolReferences } from './pluginHostProtocolReferences.mjs';
 
 /**
  * Host-provided Protocol modules for Plugin UI artifacts.
@@ -268,7 +268,7 @@ async function readText(path) {
 }
 
 /** Derives and validates the shared Plugin UI host ABI. */
-export async function deriveHostProvidedProtocolModules({ packageRoot, publicSources, exports, check, signal }) {
+export async function deriveHostProvidedProtocolModules({ packageRoot, publicSources, exports, signal }) {
   const candidates = readCandidates(publicSources, exports);
   const inputs = await readPluginHostInputManifests(packageRoot);
   const { provided, refused, requiredRefusals } = await analyze(packageRoot, candidates, inputs, signal);
@@ -282,16 +282,6 @@ export async function deriveHostProvidedProtocolModules({ packageRoot, publicSou
       'Required Protocol host modules cannot be provided:',
       ...[...requiredRefusals].map(([specifier, reason]) => `  ${specifier}: ${reason}`),
     ].join('\n'));
-  }
-  if (check) {
-    const providedSet = new Set(provided);
-    const missing = new Set();
-    for (const specifier of await readCompiledPluginProtocolReferences(inputs.pluginRoots)) {
-      if (!listed.has(specifier) || !providedSet.has(specifier)) missing.add(specifier);
-    }
-    if (missing.size > 0) {
-      throw new Error(`Plugin host ABI is missing required Protocol modules: ${[...missing].sort().join(', ')}`);
-    }
   }
   const currentModules = await readText(join(packageRoot, HOST_PROVIDED_MODULES_FILE));
   const currentModuleLoaders = await readText(join(packageRoot, HOST_PROVIDED_MODULE_LOADERS_FILE));

@@ -153,7 +153,7 @@ test('Vite and Node resolve the same public and private subpaths through the gen
   }
 });
 
-test('provides loadable exports and validates SDK and compiled plugin requirements', async () => {
+test('provides loadable exports and validates current SDK and plugin source requirements', async () => {
   const root = await mkdtemp(join(tmpdir(), 'protocol-host-provided-'));
   const packageRoot = join(root, 'packages/protocol');
   const sdkRoot = join(root, 'packages/plugin-sdk');
@@ -194,8 +194,13 @@ test('provides loadable exports and validates SDK and compiled plugin requiremen
 
     await write(artifactManifest, JSON.stringify({ entries: [{ executable: { hostModules: ['@happier-dev/protocol/unused'] } }] }));
     await generateProtocolExports({ packageRoot, check: true });
-    await write(artifactManifest, JSON.stringify({ entries: [{ executable: { hostModules: ['@happier-dev/protocol/missing'] } }] }));
+    // Worker mirrors retain ignored dist from an earlier source tree. Its
+    // compiled requirements cannot decide what the current source provides.
+    await write(artifactManifest, JSON.stringify({ entries: [{ executable: { hostModules: ['@happier-dev/protocol/voice/modelPacks/catalog'] } }] }));
+    await generateProtocolExports({ packageRoot, check: true });
+    await write(artifactEntry, "export { missing } from '@happier-dev/protocol/missing';\n");
     await expect(generateProtocolExports({ packageRoot, check: true })).rejects.toThrow('@happier-dev/protocol/missing');
+    await write(artifactEntry, "export { b } from '@happier-dev/protocol/browserMapped';\n");
     await rm(artifactManifest);
 
     // Any required module that becomes Node-only fails with the import chain.

@@ -90,7 +90,7 @@ export async function generateProtocolExports({ packageRoot = defaultPackageRoot
     const publicSources = await readProtocolPublicSources(packageRoot);
     const exports = await deriveProtocolExports(packageRoot, publicSources);
     // Resolve SDK and bundled plugin dependencies against the public source inventory.
-    const host = await deriveHostProvidedProtocolModules({ packageRoot, publicSources, exports, check, signal });
+    const host = await deriveHostProvidedProtocolModules({ packageRoot, publicSources, exports, signal });
     const hostCurrent = host.files.every(file => file.current === file.next);
     return { manifestPath, manifest, exports, hostFiles: host.files,
       current: JSON.stringify(manifest.exports) === JSON.stringify(exports) && hostCurrent };
