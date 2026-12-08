@@ -1,5 +1,5 @@
 import { ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1, ActionOperationRevisionEphemeralV1Schema, ActionOperationSnapshotPushV1Schema, type ActionOperationRevisionEphemeralV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { isAccountScopedBlobCiphertextForKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
+import { isAccountScopedActionOperationSnapshotCiphertextForIngress } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 
 export function projectActionOperationSnapshotPush(
     raw: unknown,
@@ -22,9 +22,11 @@ export function projectActionOperationSnapshotPush(
     if (content.t === 'plain') {
         if (account.encryptionMode !== 'plain' || content.v.scope.accountId !== account.accountId
             || content.v.scope.machineId !== authenticatedMachineId) return null;
-    } else if (account.encryptionMode !== 'e2ee' || !isAccountScopedBlobCiphertextForKind({
-        kind: 'action_operation_snapshot', ciphertext: content.c,
-    })) return null;
+    } else if (account.encryptionMode !== 'e2ee'
+        || !isAccountScopedActionOperationSnapshotCiphertextForIngress({
+            ciphertext: content.c,
+            allowReleasedV1KindByte: released?.success === true,
+        })) return null;
     return {
         type: ACTION_OPERATION_REVISION_EPHEMERAL_EVENT_V1,
         machineId: authenticatedMachineId,

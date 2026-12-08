@@ -26,6 +26,23 @@ describe('Action operation snapshot push ingress', () => {
         payload: { operationId: 'operation-1' },
         randomBytes: (length) => new Uint8Array(length).fill(3),
     });
+    const wrongKindCiphertext = sealAccountScopedBlobCiphertext({
+        writeRule: 'predecessor',
+        kind: 'account_settings',
+        material: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
+        payload: { operationId: 'operation-1' },
+        randomBytes: (length) => new Uint8Array(length).fill(3),
+    });
+    const currentV2ConfigurationCiphertext = sealAccountScopedBlobCiphertext({
+        writeRule: 'current',
+        kind: 'qualified_connected_account_configuration',
+        material: { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(7) },
+        payload: { operationId: 'operation-1' },
+        randomBytes: (length) => new Uint8Array(length).fill(3),
+    });
+    // Frozen from the Action writer at 59cc5917, tagged cli-v0.2.26 and
+    // server-v0.2.27: released Action purpose and byte 9. Current is byte 23.
+    const releasedActionCiphertext = 'oQkAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcxwrLzCUja6yOamXE3ADapM0LslY3VWIehebr9ZSnWkw==';
 
     it('forwards only the authenticated machine-bound encrypted domain', () => {
         expect(projectActionOperationSnapshotPush({
@@ -41,22 +58,31 @@ describe('Action operation snapshot push ingress', () => {
         expect(projectActionOperationSnapshotPush({
             v: 1, machineId: 'machine-1', ciphertext: 'not-an-envelope',
         }, 'machine-1', { accountId: 'account-1', encryptionMode: 'e2ee' })).toBeNull();
+        expect(projectActionOperationSnapshotPush({
+            v: 1, machineId: 'machine-1', ciphertext: wrongKindCiphertext,
+        }, 'machine-1', { accountId: 'account-1', encryptionMode: 'e2ee' })).toBeNull();
+        expect(projectActionOperationSnapshotPush({
+            v: 1, machineId: 'machine-1', ciphertext: currentV2ConfigurationCiphertext,
+        }, 'machine-1', { accountId: 'account-1', encryptionMode: 'e2ee' })).toBeNull();
+        expect(projectActionOperationSnapshotPush({
+            v: 1, machineId: 'machine-1', ciphertext: releasedActionCiphertext,
+        }, 'machine-1', { accountId: 'account-1', encryptionMode: 'e2ee' })).toBeNull();
     });
 
-    it('preserves the immutable released 0.2.11 producer and outward envelope', () => {
+    it('preserves the immutable cli-v0.2.26 producer and outward envelope', () => {
         expect(projectActionOperationSnapshotPush({
             type: 'action-operation-updated',
             machineId: 'machine-1',
-            content: { t: 'encrypted', c: ciphertext },
+            content: { t: 'encrypted', c: releasedActionCiphertext },
         }, 'machine-1', { accountId: 'account-1', encryptionMode: 'e2ee' })).toEqual({
             type: 'action-operation-updated',
             machineId: 'machine-1',
-            content: { t: 'encrypted', c: ciphertext },
+            content: { t: 'encrypted', c: releasedActionCiphertext },
         });
         expect(projectActionOperationSnapshotPush({
             type: 'action-operation-updated',
             machineId: 'machine-2',
-            content: { t: 'encrypted', c: ciphertext },
+            content: { t: 'encrypted', c: releasedActionCiphertext },
         }, 'machine-1', { accountId: 'account-1', encryptionMode: 'e2ee' })).toBeNull();
         expect(projectActionOperationSnapshotPush({
             type: 'action-operation-updated',

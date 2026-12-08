@@ -221,3 +221,23 @@ export function isAccountScopedBlobCiphertextForKind(params: Readonly<{
   return readAccountScopedCiphertextKindByte(params.ciphertext)
     === getAccountScopedBlobKindByte(params.kind);
 }
+
+/**
+ * Structural admission for the Action snapshot ingress only. Released 0.2
+ * producers used v1 byte 9; current writers use byte 23. The caller must prove
+ * the released outer wire shape before enabling byte 9. That byte is
+ * deliberately unavailable to the general kind predicate and to v2 frames;
+ * the Account reader still authenticates the Action purpose before opening.
+ */
+export function isAccountScopedActionOperationSnapshotCiphertextForIngress(
+  params: Readonly<{
+    ciphertext: string;
+    allowReleasedV1KindByte: boolean;
+  }>,
+): boolean {
+  const kindByte = readAccountScopedCiphertextKindByte(params.ciphertext);
+  return kindByte === ACCOUNT_SCOPED_KIND_BYTE.action_operation_snapshot
+    || (params.allowReleasedV1KindByte
+      && !params.ciphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)
+      && kindByte === RELEASED_ACCOUNT_SCOPED_V1_KIND_BYTE.action_operation_snapshot);
+}
