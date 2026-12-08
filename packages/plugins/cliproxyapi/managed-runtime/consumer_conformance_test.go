@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -258,39 +259,50 @@ func writeConsumerAccess(t testing.TB, path string, consumers ...map[string]any)
 func TestPinnedSDKSharedConsumersUseExactSubjectAndRejectUnboundOrRevokedAuthority(t *testing.T) {
 	runtimeDir := t.TempDir()
 	accessPath := filepath.Join(runtimeDir, "consumers.json")
+	openAI := testPurpose("openai-upstream")
+	anthropic := testPurpose("anthropic-upstream")
+	type brokerLookup struct {
+		member  string
+		purpose QualifiedPurpose
+	}
+	first := brokerLookup{member: "member-one", purpose: openAI}
+	second := brokerLookup{member: "member-two", purpose: openAI}
+	third := brokerLookup{member: "member-three", purpose: anthropic}
+	capabilities := map[string]brokerLookup{
+		testCapability(51): first,
+		testCapability(52): second,
+		testCapability(53): third,
+	}
 	var mu sync.Mutex
-	var lookups []string
-	capabilities := map[string]string{testCapability(51): "member-one", testCapability(52): "member-two"}
+	var lookups []brokerLookup
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		capability := r.Header.Get(ConnectedAccountCapabilityHeader)
-		member, ok := capabilities[capability]
-		if !ok || r.URL.Path != ConnectedAccountRequestAuthLookupPath {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
+		want, ok := capabilities[r.Header.Get(ConnectedAccountCapabilityHeader)]
 		var input struct {
 			Purpose QualifiedPurpose `json:"purpose"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.Purpose != testPurpose("openai-upstream") {
-			t.Errorf("wrong consumer purpose: %#v, %v", input, err)
+		err := json.NewDecoder(r.Body).Decode(&input)
+		mu.Lock()
+		lookups = append(lookups, brokerLookup{member: want.member, purpose: input.Purpose})
+		mu.Unlock()
+		if !ok || r.URL.Path != ConnectedAccountRequestAuthLookupPath || err != nil || input.Purpose != want.purpose {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		mu.Lock()
-		lookups = append(lookups, member)
-		mu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "value": validLease(member, nil)})
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "value": validLease(want.member, nil)})
 	}))
 	defer daemon.Close()
 	daemonURL, _ := url.Parse(daemon.URL)
 	daemonPort, _ := strconv.Atoi(daemonURL.Port())
-	onePath, twoPath := filepath.Join(runtimeDir, "one.json"), filepath.Join(runtimeDir, "two.json")
+	onePath := filepath.Join(runtimeDir, "one.json")
+	twoPath := filepath.Join(runtimeDir, "two.json")
+	threePath := filepath.Join(runtimeDir, "three.json")
 	writeCapabilityV2(t, onePath, testCapability(51), daemonPort)
 	writeCapabilityV2(t, twoPath, testCapability(52), daemonPort)
-	one := map[string]any{"token": testCapability(61), "capabilityPath": onePath, "purposes": []QualifiedPurpose{testPurpose("openai-upstream")}}
-	two := map[string]any{"token": testCapability(62), "capabilityPath": twoPath, "purposes": []QualifiedPurpose{testPurpose("openai-upstream")}}
-	all := map[string]any{"token": testCapability(63), "capabilityPath": onePath, "purposes": []QualifiedPurpose{testPurpose("openai-upstream"), testPurpose("anthropic-upstream")}}
-	writeConsumerAccess(t, accessPath, one, two, all)
+	writeCapabilityV2(t, threePath, testCapability(53), daemonPort)
+	one := map[string]any{"token": testCapability(61), "capabilityPath": onePath, "purposes": []QualifiedPurpose{openAI}}
+	two := map[string]any{"token": testCapability(62), "capabilityPath": twoPath, "purposes": []QualifiedPurpose{openAI}}
+	all := map[string]any{"token": testCapability(63), "capabilityPath": onePath, "purposes": []QualifiedPurpose{openAI, anthropic}}
+	writeConsumerAccess(t, accessPath, one, two)
 	cfg := Config{
 		Host: "127.0.0.1", Port: reserveLoopbackPort(t), RuntimeDir: runtimeDir,
 		DownstreamBearer: "physical-health-secret", ConsumerAccessPath: accessPath,
@@ -341,6 +353,32 @@ func TestPinnedSDKSharedConsumersUseExactSubjectAndRejectUnboundOrRevokedAuthori
 			}
 		}
 	}
+	// Publish the first Anthropic-authorized consumers through the same file
+	// replacement used by the daemon while the gateway keeps serving.
+	threeToken := testCapability(64)
+	consumerConfig.DownstreamBearer = threeToken
+	const claudeTurn = `{"model":"claude-sonnet-4-6","input":"hello","stream":true}`
+	response := postJSON(t, consumerConfig, "/v1/responses", claudeTurn)
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("consumer admitted before publication: %d", response.StatusCode)
+	}
+	three := map[string]any{"token": threeToken, "capabilityPath": threePath, "purposes": []QualifiedPurpose{anthropic}}
+	nextAccessPath := accessPath + ".next"
+	writeConsumerAccess(t, nextAccessPath, one, two, all, three)
+	if err := os.Rename(nextAccessPath, accessPath); err != nil {
+		t.Fatal(err)
+	}
+	response = postJSON(t, consumerConfig, "/v1/responses", claudeTurn)
+	body := readResponse(t, response)
+	if response.StatusCode != http.StatusOK || !strings.Contains(body, `"type":"response.completed"`) {
+		t.Fatalf("Anthropic upstream through Responses: %d: %s", response.StatusCode, body)
+	}
+	response = postJSON(t, consumerConfig, "/v1/responses", `{"model":"gpt-6.1-sol","input":"unbound"}`)
+	_ = response.Body.Close()
+	if response.StatusCode < 400 {
+		t.Fatalf("Anthropic-only consumer reached OpenAI: %d", response.StatusCode)
+	}
 	consumerConfig.DownstreamBearer = all["token"].(string)
 	mixedModels := getStrictOpenAIModelCatalog(t, consumerConfig)
 	for _, expected := range []struct{ id, purpose string }{{"gpt-6.1-sol", "openai-upstream"}, {"claude-sonnet-4-6", "anthropic-upstream"}} {
@@ -360,10 +398,6 @@ func TestPinnedSDKSharedConsumersUseExactSubjectAndRejectUnboundOrRevokedAuthori
 		if !found {
 			t.Fatalf("mixed consumer catalog omitted %s", expected.id)
 		}
-	}
-	requests := upstream.requests()
-	if len(requests) != 2 || requests[0].Header.Get("Authorization") != "Bearer member-one" || requests[1].Header.Get("Authorization") != "Bearer member-two" {
-		t.Fatalf("consumer credentials crossed: %#v", requests)
 	}
 	for _, token := range []string{one["token"].(string), "wrong", cfg.DownstreamBearer} {
 		consumerConfig.DownstreamBearer = token
@@ -401,7 +435,7 @@ func TestPinnedSDKSharedConsumersUseExactSubjectAndRejectUnboundOrRevokedAuthori
 	foreign.Consumer.PluginID = "foreign.provider.gateway"
 	writeConsumerAccess(t, accessPath, map[string]any{"token": one["token"], "capabilityPath": onePath, "purposes": []QualifiedPurpose{foreign}})
 	consumerConfig.DownstreamBearer = one["token"].(string)
-	response := postJSON(t, consumerConfig, "/v1/responses", `{"model":"gpt-6.1-sol","input":"wrong qualified consumer"}`)
+	response = postJSON(t, consumerConfig, "/v1/responses", `{"model":"gpt-6.1-sol","input":"wrong qualified consumer"}`)
 	_ = response.Body.Close()
 	if response.StatusCode < 400 {
 		t.Fatalf("unqualified purpose name granted access: %d", response.StatusCode)
@@ -423,8 +457,22 @@ func TestPinnedSDKSharedConsumersUseExactSubjectAndRejectUnboundOrRevokedAuthori
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(lookups) != 2 || lookups[0] != "member-one" || lookups[1] != "member-two" || len(upstream.requests()) != 2 {
-		t.Fatalf("rejected authority caused credential/upstream effects: %#v", lookups)
+	if want := []brokerLookup{first, second, third}; !slices.Equal(lookups, want) {
+		t.Fatalf("broker lookups = %#v, want exactly one per admitted turn: %#v", lookups, want)
+	}
+	requests := upstream.requests()
+	if len(requests) != 3 {
+		t.Fatalf("upstream effects = %d, want exactly one per admitted turn", len(requests))
+	}
+	for index, want := range []struct{ host, member string }{
+		{host: "chatgpt.com", member: first.member},
+		{host: "chatgpt.com", member: second.member},
+		{host: "api.anthropic.com", member: third.member},
+	} {
+		got := requests[index]
+		if got.URL.Host != want.host || got.Header.Get("Authorization") != "Bearer "+want.member {
+			t.Fatalf("upstream effect %d = %s with %q, want %s and exact consumer member", index, got.URL.Host, got.Header.Get("Authorization"), want.host)
+		}
 	}
 }
 
