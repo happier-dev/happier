@@ -3,7 +3,7 @@ import { z } from 'zod/mini';
 import { db, isPrismaErrorCode } from '@/storage/db';
 
 /** Affonso's script stores an opaque referral ID in this browser cookie. */
-export const accountReferralCodeSchema = z.string().check(z.minLength(1), z.maxLength(191));
+const accountReferralCodeSchema = z.string().check(z.minLength(1), z.maxLength(191));
 const AFFILIATE_ATTRIBUTION_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
 
 export function readAffonsoReferralCookie(headers: Readonly<{ cookie?: unknown }>): string | null {
@@ -22,7 +22,7 @@ export function readAffonsoReferralCookie(headers: Readonly<{ cookie?: unknown }
 }
 
 /** The Account owns one immutable first touch; a concurrent later claim cannot replace it. */
-export async function claimAccountReferral(accountId: string, referralCode: string): Promise<void> {
+async function claimAccountReferral(accountId: string, referralCode: string): Promise<void> {
     try {
         await db.accountReferralAttribution.create({ data: { accountId, referralCode } });
     } catch (error) {

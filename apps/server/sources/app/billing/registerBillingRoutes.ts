@@ -5,7 +5,6 @@ import { z } from "zod/mini";
 import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
-import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { registerSupporterDiscordLinks, registerSupporterGitHubStart } from "@/app/supporter/supporterLinks";
 import { registerSupporterPerkRoutes } from "@/app/supporter/supporterPerks";
 import { registerStarAskRoutes } from "@/app/supporter/starAsk";
@@ -22,7 +21,6 @@ import { registerTeamBillingRoutes } from "./registerTeamBillingRoutes";
 import { registerPolarSessions } from "./registerPolarSessions";
 import { registerAlwaysOnAddOnRoutes } from "./registerAlwaysOnAddOnRoutes";
 import { recordRevenueCatEvent, recordVerifiedPolarDispute, recordVerifiedPolarRefund } from './revenueLedger';
-import { accountReferralCodeSchema, claimAccountReferral } from './accountReferralAttribution';
 
 const PolarWebhookEnvelopeSchema = z.object({
     type: z.string(),
@@ -53,23 +51,6 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
     registerSupporterRoutes(app, { billingConfigured: config.billingReference === "account" });
     registerSupporterDiscordLinks(app, env);
     if (config.billingReference !== "account") return;
-    app.post('/v1/account/referral-attribution', {
-        preHandler: app.authenticate,
-        schema: {
-            body: z.strictObject({ referralCode: accountReferralCodeSchema }),
-            response: {
-                200: z.strictObject({ ok: z.literal(true) }),
-                404: z.strictObject({ error: z.literal('plans_unavailable') }),
-            },
-        },
-    }, async (request, reply) => {
-        const requestEnv = deps.env ?? await readRequestHomeEnv(request);
-        if (!isServerFeatureEnabledForRequest('plans', requestEnv)) {
-            return reply.code(404).send({ error: 'plans_unavailable' });
-        }
-        await claimAccountReferral(request.userId, request.body.referralCode);
-        return reply.send({ ok: true });
-    });
     registerSupporterPerkRoutes(app, env);
     registerSupporterGitHubStart(app, env);
 
