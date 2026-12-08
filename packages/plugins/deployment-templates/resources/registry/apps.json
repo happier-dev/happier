@@ -826,6 +826,45 @@
       }
     },
     {
+      "itemId": "uptime-kuma",
+      "app": {
+        "schemaVersion": 1,
+        "title": "Uptime Kuma",
+        "description": "Happier manages the app's deployment from its Environment. Create the first administrator on a trusted address, then manage monitors and access in Uptime Kuma. Happier health checks stay separate.",
+        "category": "observability",
+        "documentationUrl": "https://github.com/louislam/uptime-kuma#installation",
+        "compose": {
+          "document": "{\"services\":{\"uptime-kuma\":{\"image\":\"louislam/uptime-kuma:2.5.13@sha256:d4cc60d8f4f2b103425ae4206ddbb2f2cc8f01b3280c7b9f9b4f1a5dc9eb279e\",\"restart\":\"unless-stopped\",\"volumes\":[\"kuma-data:/app/data\"]}},\"volumes\":{\"kuma-data\":{}}}",
+          "profiles": [],
+          "services": [
+            "uptime-kuma"
+          ],
+          "primaryService": "uptime-kuma"
+        },
+        "variables": [],
+        "generatedSecrets": [],
+        "domains": [
+          {
+            "key": "UPTIME_KUMA",
+            "service": "uptime-kuma",
+            "containerPort": 3001,
+            "protocol": "http",
+            "required": true
+          }
+        ],
+        "volumes": [
+          {
+            "id": "kuma-data",
+            "service": "uptime-kuma",
+            "target": "/app/data",
+            "persistent": true,
+            "backup": false
+          }
+        ],
+        "firstRunSetup": true
+      }
+    },
+    {
       "itemId": "coder",
       "app": {
         "schemaVersion": 1,

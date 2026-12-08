@@ -3,6 +3,7 @@ import { MachineSetupPresetContributionV1Schema } from '@happier-dev/protocol/pl
 import { normalizePluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { seedInputByFieldHints } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { compilePluginJsonSchema, describePluginJsonSchemaValueIssues, isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
+import { mergeMachineSetupsV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { MACHINE_RECIPES_PLUGIN } from './manifest.js';
 import { securityPresets } from './securityPresets.js';
 
@@ -43,4 +44,14 @@ it('starts every security recipe from decided defaults, so a web host asks only 
   expect(questionsLeft('secure-web-host-v1')).toEqual(['ssh-hardening/administrator']);
   // A private box also needs the machine's distribution and a saved Tailscale key, which only the person can name.
   expect(questionsLeft('private-box-v1')).toEqual(['ssh-hardening/administrator', 'tailscale-server/distribution', 'tailscale-server/joinCredential']);
+});
+
+it('offers Production web server as setup only and resolves its shared Secure web host selections once', () => {
+  const presets = MACHINE_RECIPES_PLUGIN.manifest.contributes.machineSetupPresets ?? [];
+  const production = presets.find(preset => preset.id === 'production-web-server-v1');
+  expect(production).toBeDefined();
+  if (!production) return;
+  const secure = presets.find(preset => preset.id === 'secure-web-host-v1')!;
+  expect(mergeMachineSetupsV1([secure.setup, production.setup])).toEqual({ ok: true, setup: secure.setup });
+  expect(production.setup.items).toEqual(secure.setup.items);
 });

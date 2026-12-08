@@ -6,9 +6,39 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DeploymentTemplateV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTemplates';
 import { parseDeploymentComposeSourceV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { createPluginRegistrySourceDescriptorV1, createRegistryHostV1 } from '@happier-dev/protocol/registries';
 import { resolveRemoteInstalledFirstPartyBinaryPath } from '@happier-dev/cli-common/systemTasks/kinds/remoteFirstPartyPayloadInstaller';
 
 describe('bundled data-service registry source', () => {
+  it('resolves Uptime Kuma from the packaged catalog as an immutable app with first-admin setup', async () => {
+    const definition = PLUGIN_MANIFEST.contributes.registrySources?.find(entry => entry.id === 'data-services');
+    if (!definition || !('packageContent' in definition)) throw new Error('Missing packaged data-service source');
+    const source = createPluginRegistrySourceDescriptorV1({ pluginId: PLUGIN_MANIFEST.id, pluginVersion: PLUGIN_MANIFEST.version,
+      occurrenceId: 'bundled-data-services', definition, suppliers: [] });
+    const unexpectedHttp = async () => { throw new Error('Packaged source uses no HTTP'); };
+    const registry = createRegistryHostV1({ host: 'node', readSources: async () => [source],
+      http: { getJson: unexpectedHttp, getText: unexpectedHttp, getBytes: unexpectedHttp },
+      packageContent: { read: async ({ packageContent }) => ({
+        text: await readFile(new URL(`../${packageContent.path}`, import.meta.url), 'utf8'), fetchedAt: 1,
+      }) },
+    });
+    const selected = await registry.fetchRequest({ op: 'read', sourceId: source.id, kind: 'app', itemId: 'uptime-kuma' });
+    expect(selected).toMatchObject({ op: 'read', item: { payload: { kind: 'app', state: 'ready' } } });
+    if (selected.op !== 'read' || selected.item.payload.kind !== 'app' || selected.item.payload.state !== 'ready') return;
+    const { app, ref } = selected.item.payload;
+    expect(ref).toMatchObject({ kind: 'packageContent', path: definition.packageContent.path });
+    expect(app).toMatchObject({ firstRunSetup: true, variables: [], generatedSecrets: [],
+      domains: [{ key: 'UPTIME_KUMA', service: 'uptime-kuma', containerPort: 3001, protocol: 'http', required: true }],
+      volumes: [{ id: 'kuma-data', service: 'uptime-kuma', target: '/app/data', persistent: true }],
+    });
+    expect(app.loginFields).toBeUndefined();
+    const compose = await parseDeploymentComposeSourceV1(app.compose.document);
+    expect(compose.services).toEqual({ 'uptime-kuma': {
+      image: 'louislam/uptime-kuma:2.5.13@sha256:d4cc60d8f4f2b103425ae4206ddbb2f2cc8f01b3280c7b9f9b4f1a5dc9eb279e',
+      restart: 'unless-stopped', volumes: ['kuma-data:/app/data'],
+    } });
+  });
+
   it.each(['mysql', 'mariadb'])('declares the scoped %s backup database', async itemId => {
     const catalog = JSON.parse(await readFile(new URL('../resources/registry/apps.json', import.meta.url), 'utf8')) as {
       apps: { itemId: string; app: unknown }[];
