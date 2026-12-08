@@ -3640,6 +3640,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     },
 
 		    settingsDesktop: {
+		        windowControlsLoadFailed: '無法載入視窗控制項設定。',
 		        nativeTitleBarTitle: '使用 Windows 標題列',
 		        nativeTitleBarSubtitle: '顯示 Windows 標準視窗邊框和控制按鈕。',
 		        nativeTitleBarChangeFailed: '無法變更標題列。請再試一次。',

@@ -3737,6 +3737,7 @@ export const ca: TranslationStructure = {
     },
 
     settingsDesktop: {
+        windowControlsLoadFailed: 'No s’ha pogut carregar la configuració dels controls de la finestra.',
         nativeTitleBarTitle: 'Utilitza la barra de títol del Windows',
         nativeTitleBarSubtitle: 'Mostra el marc i els controls de finestra estàndard del Windows.',
         nativeTitleBarChangeFailed: 'No s’ha pogut canviar la barra de títol. Torna-ho a provar.',

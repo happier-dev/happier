@@ -3961,6 +3961,7 @@ export const pl: TranslationStructure = {
   },
 
   settingsDesktop: {
+    windowControlsLoadFailed: 'Nie udało się wczytać ustawień przycisków okna.',
     nativeTitleBarTitle: 'Używaj paska tytułu systemu Windows',
     nativeTitleBarSubtitle: 'Pokaż standardową ramkę i przyciski sterowania oknem systemu Windows.',
     nativeTitleBarChangeFailed: 'Nie udało się zmienić paska tytułu. Spróbuj ponownie.',

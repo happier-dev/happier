@@ -4049,6 +4049,7 @@ export const pt: TranslationStructure = {
   },
 
   settingsDesktop: {
+    windowControlsLoadFailed: 'Não foi possível carregar as configurações dos controles da janela.',
     nativeTitleBarTitle: 'Usar a barra de título do Windows',
     nativeTitleBarSubtitle: 'Mostrar a moldura e os controles de janela padrão do Windows.',
     nativeTitleBarChangeFailed: 'Não foi possível alterar a barra de título. Tente novamente.',

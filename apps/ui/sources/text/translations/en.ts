@@ -3651,6 +3651,7 @@ export const en = {
     },
 
     settingsDesktop: {
+        windowControlsLoadFailed: 'Couldn’t load the window controls settings.',
         nativeTitleBarTitle: 'Use Windows title bar',
         nativeTitleBarSubtitle: 'Show the standard Windows frame and window controls.',
         nativeTitleBarChangeFailed: 'The title bar could not be changed. Try again.',

@@ -3651,6 +3651,7 @@ export const fr: TranslationStructure = {
     },
 
     settingsDesktop: {
+        windowControlsLoadFailed: 'Impossible de charger les réglages des commandes de fenêtre.',
         nativeTitleBarTitle: 'Utiliser la barre de titre Windows',
         nativeTitleBarSubtitle: 'Afficher le cadre et les commandes de fenêtre standard de Windows.',
         nativeTitleBarChangeFailed: 'Impossible de modifier la barre de titre. Réessayez.',

@@ -96,11 +96,34 @@ describe('desktopWindowBridge', () => {
         });
 
         const { closeDesktopWindow, getDesktopWindowChromePolicy } = await import('./desktopWindowBridge');
-        await expect(getDesktopWindowChromePolicy()).resolves.toEqual({ strategy: 'none' });
+        await expect(getDesktopWindowChromePolicy()).resolves.toEqual({ strategy: 'none', readFailed: true });
         await expect(closeDesktopWindow()).resolves.toBeUndefined();
 
         expect(warn).toHaveBeenCalledWith(expect.any(String), 'desktop_get_window_chrome_policy', policyError);
         expect(warn).toHaveBeenCalledWith(expect.any(String), 'desktop_close_window', actionError);
+    });
+
+    it('publishes the recovered policy to existing observers after an invalid native response', async () => {
+        tauriState.isDesktop = true;
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const recoveredPolicy = { strategy: 'custom-controls', canSetNativeTitleBar: true };
+        tauriState.invoke.mockResolvedValueOnce(null).mockResolvedValueOnce(recoveredPolicy);
+        const bridge = await import('./desktopWindowBridge');
+        const controls = vi.fn();
+        const settings = vi.fn();
+        const stopControls = bridge.subscribeDesktopWindowChromePolicy(controls);
+        const stopSettings = bridge.subscribeDesktopWindowChromePolicy(settings);
+
+        try {
+            await expect(bridge.getDesktopWindowChromePolicy()).resolves.toEqual({ strategy: 'none', readFailed: true });
+            await expect(bridge.getDesktopWindowChromePolicy()).resolves.toEqual(recoveredPolicy);
+            expect(bridge.getDesktopWindowChromePolicySnapshot()).toEqual(recoveredPolicy);
+            expect(controls).toHaveBeenLastCalledWith(recoveredPolicy);
+            expect(settings).toHaveBeenLastCalledWith(recoveredPolicy);
+        } finally {
+            stopControls();
+            stopSettings();
+        }
     });
 
     it('delivers window actions and reads the native presentation state', async () => {

@@ -3883,6 +3883,7 @@ export const ru: TranslationStructure = {
   },
 
   settingsDesktop: {
+    windowControlsLoadFailed: 'Не удалось загрузить настройки управления окном.',
     nativeTitleBarTitle: 'Использовать строку заголовка Windows',
     nativeTitleBarSubtitle: 'Показывать стандартную рамку и кнопки управления окном Windows.',
     nativeTitleBarChangeFailed: 'Не удалось изменить строку заголовка. Попробуйте ещё раз.',
