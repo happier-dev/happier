@@ -145,13 +145,15 @@ async function resolvePublicProfileInTx(tx: Tx, handle: string, env: NodeJS.Proc
 }
 
 /** Captured Account consumers cannot follow a recycled handle to another Account. */
-export async function readPublicProfileForAccount(accountId: string, env: NodeJS.ProcessEnv, deps: PublicProfileServerDependencies): Promise<PublicProfileReadResultV1> {
+export async function readPublicProfileForAccount(accountId: string, env: NodeJS.ProcessEnv, deps: PublicProfileServerDependencies,
+    existingTx?: Tx): Promise<PublicProfileReadResultV1> {
     if (!isServerFeatureEnabledForRequest('account.publicProfiles', env)) return { kind: 'unavailable' };
-    return inReadSnapshot(async tx => {
+    const read = async (tx: Tx): Promise<PublicProfileReadResultV1> => {
         const account = await tx.account.findUnique({ where: { id: accountId }, select: { username: true } });
         if (!account?.username) return { kind: 'unavailable' };
         return readAdmittedPublicProfileInTx(tx, accountId, account.username, env, deps);
-    });
+    };
+    return existingTx ? read(existingTx) : inReadSnapshot(read);
 }
 
 async function readAdmittedPublicProfileInTx(tx: Tx, accountId: string, handle: string,

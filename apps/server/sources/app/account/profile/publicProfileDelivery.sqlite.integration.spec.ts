@@ -10,6 +10,7 @@ import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '@happier-dev/protocol/account/
 import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfilePublishBodyV1Schema, PublicProfileReadResultV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { registerAccountPublicProfileRoutes } from '@/app/api/routes/account/registerAccountPublicProfileRoutes';
+import { readPublicProfileForAccount } from './publicProfileRead';
 import * as svgRenderer from './render/publicProfileSvg';
 import * as htmlRenderer from './render/publicProfileHtml';
 import * as pngRenderer from './render/publicProfileOg';
@@ -112,6 +113,12 @@ describe('anonymous public-profile delivery', () => {
             const published = await app.inject({ method: 'POST', url: '/v1/account/public-profile/publish', headers, payload: candidate });
             expect(published.statusCode).toBe(200);
             expect(published.json()).toMatchObject({ kind: 'updated', record: { state: 'published' } });
+            await inTx(async tx => {
+                await tx.accountPublicProfile.update({ where: { accountId: account.id }, data: { state: 'paused' } });
+                const profile = await readPublicProfileForAccount(account.id, process.env, publicProfileServerDependencies, tx);
+                expect(profile.kind).toBe('paused');
+                await tx.accountPublicProfile.update({ where: { accountId: account.id }, data: { state: 'published' } });
+            });
             const paths = ['/v1/public/profiles/delivery_owner', '/@delivery_owner', '/@delivery_owner/badge/tokens.svg',
                 '/@delivery_owner/card.svg', '/@delivery_owner/card.png?theme=dark', '/@delivery_owner/og.png?v=old',
                 '/@delivery_owner/background?theme=light&viewport=phone&density=1'];

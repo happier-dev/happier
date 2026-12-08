@@ -39,7 +39,7 @@ import {
   DESIGN_SYSTEM_ARTIFACT_KIND_V1,
   DESIGN_WORK_ARTIFACT_KIND_V1,
 } from '@happier-dev/plugin-sdk/resources';
-import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiHostApi, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 
 import { listDesignArtifacts } from '../designArtifactReads.js';
 import { designHandoffOutcome } from '../designMessages.js';
@@ -948,7 +948,7 @@ export function DesignHomePage({
   );
 }
 
-export const renderSurface = defineUiSurface(function DesignHomeSurface({
+export const renderSurface: RenderSurface = defineUiSurface(function DesignHomeSurface({
   hostApi,
   launchInput,
 }) {

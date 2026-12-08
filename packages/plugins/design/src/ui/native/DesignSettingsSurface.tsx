@@ -15,7 +15,7 @@ import {
   Toggle,
   defineUiSurface,
 } from '@happier-dev/plugin-ui';
-import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiHostApi, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DesignPreferencesSchema } from '../../actions/designWorkBreakpoints.js';
@@ -166,7 +166,7 @@ export function DesignSettingsPage({
   );
 }
 
-export const renderSurface = defineUiSurface(function DesignSettingsSurface({
+export const renderSurface: RenderSurface = defineUiSurface(function DesignSettingsSurface({
   hostApi,
 }) {
   return <DesignSettingsPage hostApi={hostApi} />;

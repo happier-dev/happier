@@ -32,6 +32,7 @@ import {
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import type {
   PluginUiHostApi,
+  RenderSurface,
   SurfaceContext,
 } from '@happier-dev/plugin-sdk/ui';
 
@@ -820,7 +821,7 @@ export function ProjectDesignPage({
   );
 }
 
-export const renderSurface = defineUiSurface(function ProjectDesignSurface({
+export const renderSurface: RenderSurface = defineUiSurface(function ProjectDesignSurface({
   hostApi,
   surface,
 }) {
