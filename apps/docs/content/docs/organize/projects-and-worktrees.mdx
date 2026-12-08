@@ -62,8 +62,10 @@ become unavailable.
 
 Remote workspace attachment is unreleased 0.3 development behavior.
 You need an online Happier machine to reach the workspace. This machine is
-the **controller**. The Project folder stays on the remote workspace, and
-Happier uses a small helper there while it needs access.
+the **controller**. The Project folder stays in the remote workspace.
+Happier places two versioned helpers there, `happier-session-holder` and
+`happier-process-custody`, under `~/.happier/holder/<version>/`. The
+helpers run on demand. The remote workspace runs without a Happier daemon.
 
 To attach an existing Coder workspace, make sure the controller has the Coder
 Machines plugin available and connect your Coder account through **Connected
@@ -111,7 +113,7 @@ controller goes offline, the Project keeps previously loaded content when
 available. Bring the controller back online to resume access to the folder.
 
 To remove the remote Project from Happier, choose **Remove**, then **Forget**.
-The remote workspace and its files stay where they are.
+The remote workspace, its files and both helpers stay on disk.
 
 ## Shared setup (0.3 development)
 

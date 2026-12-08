@@ -119,10 +119,10 @@ const D = {
       { title: 'Attach', items: [
         { t: 'Coder workspaces', d: 'List them from your connected account and attach a folder.', icon: 'cube', lights: ['coder', 'nl3'] },
         { t: 'Any SSH host', d: 'Use a saved Remote host, trusted the first time you connect.', icon: 'terminal', lights: ['ssh', 'nl3'] },
-        { t: 'Nothing to install there', d: 'A helper runs on demand. Happier itself stays on your Machine.', icon: 'lock', lights: ['nl3', 'coder', 'ssh'] },
+        { t: 'Two on-demand helpers', d: 'Happier copies two versioned helpers to ~/.happier/holder/<version>/ on the workspace. They stay on disk after Forget. The Happier daemon runs on your Machine.', icon: 'lock', lights: ['nl3', 'coder', 'ssh'] },
         { t: 'Other platforms', d: 'Where a host cannot run the helper, such as Windows, set it up as a Machine.', icon: 'machines', lights: ['ssh'] },
       ] },
-      { title: 'Work there', proof: { pic: { lab: 'remote-workspaces/browse-tree', size: [2880, 1880], crop: '800,190,1280,1000', alt: 'Choosing a folder on api-dev via nl3: /home/coder/api, with a note that Happier copies a 1.4 MB helper and nothing runs while unused.' } }, items: [
+      { title: 'Work there', proof: { pic: { lab: 'remote-workspaces/browse-tree', size: [2880, 1880], crop: '800,190,1280,1000', alt: 'Choosing a folder on api-dev via nl3: /home/coder/api, before choosing Use to open that folder.' } }, items: [
         { t: 'Files and search', d: 'Open, preview and search files, with changes as they land.', icon: 'file', lights: ['proj', 'coder'] },
         { t: 'Git built in', d: 'Status, diff, commit and push, before or after an Agent runs.', icon: 'branch', lights: ['proj'] },
         { t: 'Project Terminal', d: 'A shell at the workspace root whenever the Project is open.', icon: 'terminal', lights: ['proj', 'coder'] },
