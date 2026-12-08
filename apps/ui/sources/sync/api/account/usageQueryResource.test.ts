@@ -106,7 +106,9 @@ import * as usageWorkEvidence from '@happier-dev/protocol/usage/usageWorkEvidenc
 import { projectUsageSessionInput } from '@/sync/domains/usage/usageWorkEvidence';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema, UsageSessionStateEvidenceSchema,
   type UsageSessionEvidenceResponse } from '@happier-dev/protocol/usage/usageSessionEvidence';
-import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { buildUsageBreakdownList } from '@happier-dev/protocol/usage/usageLeaderProjection';
@@ -178,7 +180,8 @@ let quotaFixtureReads: { path: string; url: URL }[] = [];
 async function context(respond: Parameters<typeof serveAccountHomes>[0]['route'],
   profile?: Parameters<typeof serveAccountHomes>[0]['homes'][number]['profile'],
   settings?: Parameters<typeof serveAccountHomes>[0]['homes'][number]['settings'],
-  homeOptions: Pick<Parameters<typeof serveAccountHomes>[0]['homes'][number], 'accountMode' | 'credentials' | 'encryptionCurrentness'> = {}) {
+  homeOptions: Pick<Parameters<typeof serveAccountHomes>[0]['homes'][number], 'accountMode' | 'credentials' | 'encryptionCurrentness'> = {},
+  awaitForeground = true) {
   // HTTP persistence boundary; the real B producer, protection, Resource and
   // Plans projection remain in-process. Server admission has its SQLite suite.
   quotaFixtureReads = [];
@@ -322,10 +325,12 @@ async function context(respond: Parameters<typeof serveAccountHomes>[0]['route']
       return createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method, headers: request.headers }) ?? undefined;
     } });
   const { sync } = await import('@/sync/sync');
-  await sync.awaitBootstrapForegroundAcquisition();
-  await sync.refreshSessions();
-  await sync.refreshMachines();
-  publishAppliedActiveServerSnapshot({ serverId: home.homes.a!.id, serverUrl: home.homes.a!.serverUrl, generation: 0 });
+  if (awaitForeground) {
+    await sync.awaitBootstrapForegroundAcquisition();
+    await sync.refreshSessions();
+    await sync.refreshMachines();
+  }
+  if (awaitForeground) publishAppliedActiveServerSnapshot({ serverId: home.homes.a!.id, serverUrl: home.homes.a!.serverUrl, generation: 0 });
   const { TokenStorage } = await import('@/auth/storage/tokenStorage');
   const credentials = (await TokenStorage.getCredentialsForServerUrl(home.homes.a!.serverUrl))!;
   const captured = captureUiUsageQueryAccountContext(credentials);
@@ -334,11 +339,11 @@ async function context(respond: Parameters<typeof serveAccountHomes>[0]['route']
   // carry that same scope before an Account-owned Usage read can use it.
   storage.setState({ profileScope: captured.accountLifetime.scope,
     profile: AccountProfileSchema.parse({ ...profile, id: captured.accountLifetime.scope.accountId }) });
-  await getServerFeaturesSnapshot({ serverId: captured.accountLifetime.scope.serverId, force: true });
+  if (awaitForeground) await getServerFeaturesSnapshot({ serverId: captured.accountLifetime.scope.serverId, force: true });
   // Foreground bootstrap does not await the endpoint-online recovery queued
   // by these HTTP reads. Settle that real Home catch-up before measuring Usage
   // demand; its empty changes/metadata reads are not work caused by a reopen.
-  await sync.resumeSync('server-reachable');
+  if (awaitForeground) await sync.resumeSync('server-reachable');
   return captured;
 }
 
@@ -2560,6 +2565,79 @@ describe('usage query captured Resource adapter', () => {
     }
     expect(countCoachReads() - beforeKv).toBe(2);
     expect(count('/v1/account/encryption/currentness') - before, 'Coach should reuse admitted Home currentness').toBe(0);
+  });
+
+  it('issues allowance and Coach reads while the initial Account cursor holds Accounting', async () => {
+    const release = createDeferred<void>();
+    const ref = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'work' };
+    let cursorRequests = 0;
+    let allowances = 0;
+    let preferences = 0;
+    let accounting = 0;
+    const controller = new AbortController();
+    // The Home can admit Account encryption on its connected socket before the
+    // HTTP change cursor settles. Keep that real admission in the exercised path.
+    const currentness = createPlainAccountEncryptionCurrentnessFixture({ version: 0, updatedAt: 0 });
+    installDisconnectedServerSocketBoundary(socket => {
+      configureConnectedServerSocketBoundary(socket);
+      const connect = socket.connect.bind(socket);
+      socket.connect = () => {
+        const connected = connect();
+        queueMicrotask(() => {
+          if (!socket.connected) return;
+          const update = UpdateContainerSchema.parse({ id: 'usage-currentness', seq: 1, createdAt: 1,
+            body: { t: 'update-account', id: 'account-a', encryptionCurrentness: currentness } });
+          for (const receive of socket.listeners('update')) receive(update);
+          for (const receive of socket.listenersAny()) receive('update', update);
+        });
+        return connected;
+      };
+    });
+    try {
+      let captured: Awaited<ReturnType<typeof context>> | undefined;
+      let setupError: unknown;
+      const opening = context(async request => {
+        if (request.path === '/v2/cursor') {
+          cursorRequests++;
+          await release.promise;
+          return Response.json({ cursor: 1, changesFloor: 0 });
+        }
+        if (request.path === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH) {
+          allowances++;
+        }
+        if (request.path === quotaSourceRoute) return Response.json({ error: 'not_found' }, { status: 404 });
+        if (request.path === '/v1/kv/bulk'
+          && (request.body as { keys?: string[] } | undefined)?.keys?.includes(USAGE_COACH_SUPPRESSIONS_KV_KEY)) preferences++;
+        if (request.path === '/v2/usage/query-batch') {
+          accounting++;
+          const { queries } = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
+          return Response.json({ v: 1, results: queries.map(query => ({ query, value })) });
+        }
+        return undefined;
+      }, { connectedAccountsV4: [{ ref, status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+        credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationReady: true, configurationRevision: null, displayName: 'Work', scopes: [] }] },
+      undefined, { encryptionCurrentness: () => currentness }, false).then(value => { captured = value; }, error => { setupError = error; });
+      await vi.waitFor(() => {
+        if (setupError) throw setupError;
+        expect({ captured: Boolean(captured), cursorIssued: cursorRequests > 0 }).toEqual({ captured: true, cursorIssued: true });
+      }, { timeout: 10_000 });
+      await opening;
+      const read = readUiUsageQueryBatch(captured!, { queries: [normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 },
+        includeQuota: true, includeComparison: false, includeWorkEvidence: false, includeSessionEvidence: true, includeCoach: true })] }, controller.signal);
+      void read.catch(() => {});
+      try {
+        await vi.waitFor(() => expect({ allowances, preferences, accounting },
+          home!.httpRequests.map(request => request.path).join(', ')).toEqual({ allowances: 1, preferences: 1, accounting: 0 }), { timeout: 6_000 });
+      } finally {
+        release.resolve();
+      }
+      await read;
+      expect(accounting).toBe(1);
+    } finally {
+      release.resolve();
+      controller.abort();
+      installDisconnectedServerSocketBoundary();
+    }
   });
 
   it('issues one Coach preference read while cold accounting issuance is held', async () => {

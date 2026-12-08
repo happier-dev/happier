@@ -1742,11 +1742,7 @@ export async function readUiUsageQueryBatch(
         ? new Map<string, UsageCompactInputBatchCandidate>() : undefined;
     requireCurrent(context, signal);
     const { queries } = normalizeUsageQueryBatchInput(input);
-    if (queries.some(query => query.includeAccounting)) {
-        const { sync } = await import('@/sync/sync');
-        await sync?.awaitInitialAccountRead(context.accountLifetime.scope, signal);
-        requireCurrent(context, signal);
-    }
+    const readsAccounting = queries.some(query => query.includeAccounting);
     const calendarQueryKeys = new Set(queries.filter(query => query.includeAccounting && (query.includeActivity || hasUsageTimelineDemand(query)))
         .map(query => getUsageQueryKey(query)));
     getUsageQueryResourceStore(context);
@@ -1818,7 +1814,6 @@ export async function readUiUsageQueryBatch(
         ? new Set(quotaFailures.map(source => source.source)) : undefined;
     const accountingAnswers = new Map<string, UsageAccountingAnswer>();
     const accountingReads = new Map<string, UsageAccountingAnswer | Promise<UsageAccountingAnswer>>();
-    const accountingAdmissions: Promise<void>[] = [];
     const snapshotForAnswer = (query: UsageQuery, answer: UsageAccountingAnswer): UsageAccountingSourceSnapshot => {
         const asOfMs = resolveUsageAccountingAsOfMs(answer.value);
         return { query, period: periods.get(getUsageQueryKey(query)), value: answer.value, status: 'available',
@@ -1831,24 +1826,6 @@ export async function readUiUsageQueryBatch(
             skippedAccounting.add(key);
             const { source: _source, ...state } = disposition;
             return [key, { ...state, query, period: periods.get(key) }] as const;
-        }
-        const { request, includeContributions: needsRows, includeSessionIds: needsMembership, workOnly }
-            = resolveUsageAccountingDemand(context, query, periods.get(key)!);
-        let issued!: () => void;
-        const admission = new Promise<void>(resolve => { issued = resolve; });
-        const read = accountOwner.readAccounting(request, query, signal, needsRows, needsMembership, workOnly, issued);
-        if (read instanceof Promise) {
-            accountingAdmissions.push(admission);
-            // A pre-dispatch refusal also settles acquisition; its typed failure
-            // follows the ordinary accounting task below, never a new timeout.
-            void read.then(issued, issued);
-        }
-        accountingReads.set(key, read);
-        // The Account owner already admitted this exact answer. Only actual
-        // acquisition starts pending when unrelated sources need another read.
-        if (!(read instanceof Promise)) {
-            accountingAnswers.set(key, read);
-            return [key, snapshotForAnswer(query, read)] as const;
         }
         const retained = priorAccounting.get(key);
         return [key, { query, period: periods.get(key), status: 'pending' as const,
@@ -1987,7 +1964,7 @@ export async function readUiUsageQueryBatch(
         return projecting;
     };
     const projectCurrent = () => projectionPending ? reproject(signal) : projecting ?? admittedPrevious ?? reproject(signal);
-    let accountingIssued = accountingAdmissions.length === 0;
+    let accountingIssued = !readsAccounting;
     const publish = (): void => {
         projectionPending = true;
         if (!accountingIssued || !readOptions?.onProgress) return;
@@ -2036,6 +2013,34 @@ export async function readUiUsageQueryBatch(
                 || !sameStrictJsonValue(priorSuppressions, accountOwner.coachSuppressions)) publish();
         };
         const readAccountingAndEvidence = async () => {
+        if (readsAccounting) {
+            const { sync } = await import('@/sync/sync');
+            await sync?.awaitInitialAccountRead(context.accountLifetime.scope, signal);
+            requireCurrent(context, signal);
+        }
+        const accountingAdmissions: Promise<void>[] = [];
+        for (const query of requests) {
+            const key = getUsageQueryKey(query);
+            if (skippedAccounting.has(key)) continue;
+            const { request, includeContributions: needsRows, includeSessionIds: needsMembership, workOnly }
+                = resolveUsageAccountingDemand(context, query, periods.get(key)!);
+            let issued!: () => void;
+            const admission = new Promise<void>(resolve => { issued = resolve; });
+            const read = accountOwner.readAccounting(request, query, signal, needsRows, needsMembership, workOnly, issued);
+            if (read instanceof Promise) {
+                accountingAdmissions.push(admission);
+                // A pre-dispatch refusal also settles acquisition; its typed failure
+                // follows the ordinary accounting task below, never a new timeout.
+                void read.then(issued, issued);
+            }
+            accountingReads.set(key, read);
+            // The Account owner already admitted this exact answer. Only actual
+            // acquisition starts pending when unrelated sources need another read.
+            if (!(read instanceof Promise)) {
+                accountingAnswers.set(key, read);
+                accounting.set(key, snapshotForAnswer(query, read));
+            }
+        }
         // Issue accounting before its projection and dependent evidence.
         if (accountingAdmissions.length) await Promise.all(accountingAdmissions);
         accountingIssued = true;
