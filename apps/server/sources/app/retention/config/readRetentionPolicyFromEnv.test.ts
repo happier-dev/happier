@@ -58,24 +58,20 @@ describe('retention/readRetentionPolicyFromEnv', () => {
             .not.toHaveProperty('default');
     });
 
-    it('defaults provider history to 90 days and accepts the operator override', () => {
-        // Owner ruling 2026-11-12: covered detail expires; sealed daily summaries remain.
+    it('keeps provider history by default and requires an explicit mode and duration for deletion', () => {
         expect(readRetentionPolicyFromEnv({}).domains).toMatchObject({
-            providerAccountUsageHistory: { mode: 'delete_older_than', days: 90 },
+            providerAccountUsageHistory: { mode: 'keep_forever' },
         });
         expect(readRetentionPolicyFromEnv({
             HAPPIER_SERVER_RETENTION__PROVIDER_ACCOUNT_USAGE_HISTORY__DAYS: '180',
-        }).domains).toMatchObject({
-            providerAccountUsageHistory: { mode: 'delete_older_than', days: 180 },
-        });
-        expect(readRetentionPolicyFromEnv({
-            HAPPIER_SERVER_RETENTION__PROVIDER_ACCOUNT_USAGE_HISTORY__MODE: 'keep_forever',
         }).domains).toMatchObject({ providerAccountUsageHistory: { mode: 'keep_forever' } });
+        expect(() => readRetentionPolicyFromEnv({
+            HAPPIER_SERVER_RETENTION__PROVIDER_ACCOUNT_USAGE_HISTORY__MODE: 'delete_older_than',
+        })).toThrow('HAPPIER_SERVER_RETENTION__PROVIDER_ACCOUNT_USAGE_HISTORY__DAYS');
         expect(RETENTION_DOMAIN_SERVER_CONFIG.find((entry) => entry.key === 'HAPPIER_SERVER_RETENTION__PROVIDER_ACCOUNT_USAGE_HISTORY__MODE'))
-            .toMatchObject({ default: 'delete_older_than', editable: 'home', apply: 'live' });
+            .toMatchObject({ default: 'keep_forever', editable: 'home', apply: 'live' });
         expect(RETENTION_DOMAIN_SERVER_CONFIG.find((entry) => entry.key === 'HAPPIER_SERVER_RETENTION__PROVIDER_ACCOUNT_USAGE_HISTORY__DAYS'))
-            .toMatchObject({ default: 90, editable: 'home', apply: 'live' });
-        expect(readRetentionPolicyFromEnv({}).enabled).toBe(false);
+            .not.toHaveProperty('default');
     });
 
     it('defaults public share access logs to 90 days, running even when automatic deletion is off', () => {

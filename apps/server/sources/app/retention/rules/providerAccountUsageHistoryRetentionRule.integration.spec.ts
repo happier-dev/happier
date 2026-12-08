@@ -24,8 +24,10 @@ describe('providerAccountUsageHistory retention', () => {
 
     it('keeps summarized detail with automatic deletion off and prunes it when enabled', async () => {
         const now = new Date('2026-11-15T12:00:00.000Z');
-        const policy = readRetentionPolicyFromEnv({});
-        expect(policy.enabled).toBe(false);
+        const detailRetention = {
+            HAPPIER_SERVER_RETENTION__PROVIDER_ACCOUNT_USAGE_HISTORY__MODE: 'delete_older_than',
+            HAPPIER_SERVER_RETENTION__PROVIDER_ACCOUNT_USAGE_HISTORY__DAYS: '90',
+        };
         const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         const oldDay = Date.UTC(2026, 7, 16); // 91 days before `now`'s day
         const recentDay = Date.UTC(2026, 10, 5);
@@ -55,13 +57,14 @@ describe('providerAccountUsageHistory retention', () => {
             orderBy: { observedAt: 'asc' },
         })).map((row) => row.id);
 
-        const disabled = await runRetentionSweep({ policy, now });
+        const disabled = await runRetentionSweep({ policy: readRetentionPolicyFromEnv(detailRetention), now });
 
         expect(disabled.byRule.providerAccountUsageHistory).toBe(0);
         expect(await readHistoryIds()).toEqual(rows.map((row) => row.id));
 
         const enabled = await runRetentionSweep({
             policy: readRetentionPolicyFromEnv({
+                ...detailRetention,
                 HAPPIER_SERVER_RETENTION__ENABLED: 'true',
                 HAPPIER_SERVER_RETENTION__DRY_RUN: 'false',
             }),

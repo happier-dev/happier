@@ -48,10 +48,9 @@ const RETENTION_DOMAIN_DEFINITIONS = Object.freeze({
     toolOutputs: { id: 'toolOutputs', policyConfig: ageConfig('TOOL_OUTPUTS') },
     accountChanges: { id: 'accountChanges', policyConfig: ageConfig('ACCOUNT_CHANGES') },
     usageEvents: { id: 'usageEvents', policyConfig: ageConfig('USAGE_EVENTS') },
-    // Owner ruling 2026-11-12: 90 days of detail, then daily summaries, with automatic deletion off too.
     providerAccountUsageHistory: {
         id: 'providerAccountUsageHistory',
-        policyConfig: ageConfig('PROVIDER_ACCOUNT_USAGE_HISTORY', { mode: 'delete_older_than', days: 90 }),
+        policyConfig: ageConfig('PROVIDER_ACCOUNT_USAGE_HISTORY'),
     },
     voiceSessionLeases: { id: 'voiceSessionLeases', policyConfig: ageConfig('VOICE_SESSION_LEASES') },
     userFeedItems: { id: 'userFeedItems', policyConfig: ageConfig('USER_FEED_ITEMS') },

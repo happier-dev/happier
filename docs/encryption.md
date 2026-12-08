@@ -1752,8 +1752,8 @@ the recent exact-history NDJSON wire and pace semantics are unchanged.
 
 The existing server retention registry owns `providerAccountUsageHistory` and
 the `HAPPIER_SERVER_RETENTION__PROVIDER_ACCOUNT_USAGE_HISTORY__MODE` / `__DAYS`
-keys. Their configured defaults are `delete_older_than` and 90 days; the global
-`HAPPIER_SERVER_RETENTION__ENABLED` switch remains off by default. The existing
+keys. The default mode is `keep_forever`. To prune detail, the operator enables
+automatic deletion and selects `delete_older_than` with an explicit duration. The existing
 sweeper deletes expired detail only for days whose summaries match accepted
 coverage. Unsummarized detail stays available, and the next ordinary key-holding
 usage write backfills
