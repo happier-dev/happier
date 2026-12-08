@@ -79,6 +79,15 @@ const RUNTIME_ENTRY_LANE = 'entryloads';
 const GATE_PREPARATION_LANE = 'gate-preparation';
 const CHANGED_TESTS_LANE = 'changed-tests';
 const COHERENCE_LANE = 'coherence';
+const EXACT_TURN_LANES = new Set([GATE_PREPARATION_LANE, RUNTIME_ENTRY_LANE, COHERENCE_LANE]);
+
+function exactWorkerTurnRef(ref, lane) {
+  const match = /^rolling-([a-z-]+)-turn\/([a-f0-9-]{36})$/u.exec(ref ?? '');
+  return Boolean(match && EXACT_TURN_LANES.has(match[1]) && (lane === undefined || match[1] === lane));
+}
+
+const acceptsExactWorkerRef = (ref, lane) => ref === `rolling-${lane}` || exactWorkerTurnRef(ref, lane);
+
 const EXACT_GATE_WORKTREE_SLOTS = 4;
 const COHERENCE_CHECKER = 'scripts/workspaces/checkCommitTypeCoherence.mjs';
 export const COMMIT_COHERENCE_RESULT = 'HAPPIER_COMMIT_COHERENCE ';
@@ -1946,11 +1955,14 @@ export async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, e
   const pidFile = `${ssh.cliHomeDir}/remote-exec/${execution}.pid`;
   const gateArrival = env.HAPPIER_COMMIT_GATE_ARRIVED_AT;
   const compiler = env.HAPPIER_TYPESCRIPT_COMPILER;
+  const ref = args.find(arg => arg.startsWith('--ref='))?.slice('--ref='.length);
+  const cleanupRef = exactWorkerTurnRef(ref) ? `git --git-dir "$repository" update-ref -d ${posixQuote(`refs/heads/${ref}`)}; ` : '';
   const command = wrapRemoteScript(target, [
     'set -euo pipefail',
     `repository="$HOME/"${posixQuote(remoteRepo)}`,
+    'runner=',
+    `trap ${posixQuote(`${cleanupRef}rm -rf -- "$runner"`)} EXIT`,
     'runner=$(mktemp -d "${repository%/*}/git-worker.XXXXXXXX")',
-    `trap 'rm -rf -- "$runner"' EXIT`,
     `git --git-dir "$repository" archive ${posixQuote(controllerTree)} -- ${toolPaths.map(posixQuote).join(' ')} | tar -xf - -C "$runner"`,
     'cd "$runner"',
     // Consume the request frame before custody starts reading the lifetime pipe.
@@ -2053,7 +2065,19 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
     // A worker whose system git sets core.sharedRepository makes init write receive.denyNonFastForwards=true, which
     // rejected every push after the first (nl3, 2026-11-17 14:18Z onward: ~60 s lost per tree before falling back to nl1).
     push: (ssh, commit, target) => {
-      const init = spawnSync('sh', ['-c', `${sshCommandOf(ssh)} "$1" "git init --quiet --bare -b rolling '${remoteRepo}' >/dev/null && git -C '${remoteRepo}' config receive.denyNonFastForwards false"`, 'sh', ssh.alias], { encoding: 'utf8' });
+      const initialize = [
+        'set -eu',
+        `repository='${remoteRepo}'`,
+        'ready() { [ -f "$repository/HEAD" ] && [ "$(git --git-dir "$repository" config --get receive.denyNonFastForwards)" = false ]; }',
+        'if ready; then exit 0; fi',
+        'mkdir -p "${repository%/*}"',
+        'exec 9>"$repository.init.lock"',
+        'flock -x 9',
+        'if ready; then exit 0; fi',
+        'if [ ! -f "$repository/HEAD" ]; then git init --quiet --bare -b rolling "$repository"; fi',
+        'git --git-dir "$repository" config receive.denyNonFastForwards false',
+      ].join('\n');
+      const init = spawnSync('ssh', ['-F', ssh.config, '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=20', ssh.alias, initialize], { encoding: 'utf8' });
       if (init.status !== 0) return init;
       return spawnSync('git', ['push', '--quiet', '--force', `${ssh.alias}:${remoteRepo}`, `${commit}:${target}`],
         { cwd: repo, encoding: 'utf8', env: { ...gitEnv(), GIT_SSH_COMMAND: sshCommandOf(ssh) } });
@@ -2082,6 +2106,12 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
       const ssh = transport ? io.ssh(worker) : connections.get(worker);
       if (!ssh) continue;
       const controllerTree = transport ? undefined : toolingTree ?? git(['rev-parse', 'HEAD^{tree}']).trim();
+      // In-flight packets may still archive a runner from before turn refs.
+      const isolated = controllerTree && EXACT_TURN_LANES.has(lane) && spawnSync('git', [
+        'grep', '-q', '-F', 'function exactWorkerTurnRef(', controllerTree, '--', 'scripts/workspaces/commitPackageTypecheck.mjs',
+      ], { cwd: repo, env: gitEnv() }).status === 0;
+      // Use a sibling namespace because deployed workers already have refs/heads/rolling-<lane>.
+      const turnRef = isolated ? `${ref}-turn/${randomUUID()}` : ref;
       // Each candidate tree, and the Git-only runner, must be reachable from the
       // one published tip. Append the runner first so the tip remains a judged tree.
       const publishedTrees = controllerTree && !treeIds.includes(controllerTree) ? [controllerTree, ...treeIds] : treeIds;
@@ -2104,16 +2134,22 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
           : typecheckTreeCommit(git, id, commit);
       }
       // A push may replace the ref with an unrelated chain (another controller state).
-      const push = io.push(ssh, commit, `refs/heads/${ref}`);
+      let push = io.push(ssh, commit, `refs/heads/${turnRef}`);
+      if (push.status !== 0 && /(?:could not lock config file|cannot lock ref)[^\n]*(?:File exists|reference already exists)/iu.test(push.stderr ?? '')) {
+        log(`[rolling-head-typecheck] worker ${worker}: retrying a Git lock collision for ${label}`);
+        push = io.push(ssh, commit, `refs/heads/${turnRef}`);
+      }
       if (push.status !== 0) {
         log(`[rolling-head-typecheck] worker ${worker} unreachable for ${label}: ${(push.stderr || '').trim().split('\n').at(-1) ?? ''}`);
         lastFailure = unavailable('worker-git-push-failed', worker);
         if (retry) continue;
         return lastFailure;
       }
-      writeFileSync(`${tipPath}.${process.pid}`, commit);
-      renameSync(`${tipPath}.${process.pid}`, tipPath);
-      const dispatchTurn = turn => io.dispatch(worker, [...args, `--slug=${slug}`, `--ref=${ref}`,
+      if (!isolated) {
+        writeFileSync(`${tipPath}.${process.pid}`, commit);
+        renameSync(`${tipPath}.${process.pid}`, tipPath);
+      }
+      const dispatchTurn = turn => io.dispatch(worker, [...args, `--slug=${slug}`, `--ref=${turnRef}`,
         ...(controllerTree ? [`--tooling-tree=${controllerTree}`] : [])], ssh, controllerTree, turn, { request, onStdoutLine });
       const result = !lane && publicationScope
         ? await dispatchAppWorker({ state, worker, app: publicationScope, pinned, signal, log, dispatch: dispatchTurn })
@@ -2508,7 +2544,7 @@ export async function workerPrepareCommitGate(argv, entry) {
   const slug = option('slug');
   const ref = option('ref');
   const toolingTree = option('tooling-tree');
-  if (!slug || !/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..' || ref !== `rolling-${GATE_PREPARATION_LANE}`
+  if (!slug || !/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..' || !acceptsExactWorkerRef(ref, GATE_PREPARATION_LANE)
     || !/^[a-f0-9]{40,64}$/u.test(toolingTree ?? '') || !process.env.HAPPIER_GIT_WORKER_REQUEST) return 75;
   const slugState = join(homedir(), WORKER_STATE, slug);
   const repo = join(slugState, 'repo.git');
@@ -2587,7 +2623,7 @@ async function workerRuntimeEntryLoads(argv, entry) {
   const controllerTree = option('tooling-tree');
   const graphs = option('graphs');
   const phase = option('phase') ?? 'commit';
-  if (!['commit', 'deferred', 'report'].includes(phase) || !slug || !/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..' || ref !== `rolling-${RUNTIME_ENTRY_LANE}`
+  if (!['commit', 'deferred', 'report'].includes(phase) || !slug || !/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..' || !acceptsExactWorkerRef(ref, RUNTIME_ENTRY_LANE)
     || !graphs || ![base, tree, controllerTree].every(value => /^[a-f0-9]{40,64}$/u.test(value ?? ''))) return 75;
   const slugState = join(homedir(), WORKER_STATE, slug);
   const repo = join(slugState, 'repo.git');
@@ -2636,7 +2672,7 @@ async function workerCoherence(argv, entry) {
   const roots = option('diagnostic-roots');
   const bundledPluginSources = argv.includes('--bundled-plugin-sources');
   const projects = option('projects') ?? '';
-  if (!slug || !/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..' || ref !== `rolling-${COHERENCE_LANE}`
+  if (!slug || !/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..' || !acceptsExactWorkerRef(ref, COHERENCE_LANE)
     || ![base, tree].every(value => /^[a-f0-9]{40,64}$/u.test(value ?? ''))) return 75;
   if (roots !== undefined) {
     const paths = JSON.parse(roots);

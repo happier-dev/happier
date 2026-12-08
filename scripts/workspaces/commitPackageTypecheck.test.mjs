@@ -1813,6 +1813,10 @@ exec /bin/bash -c "$2"
     await write('scripts/workspaces/rollingChangedTestsRunner.mjs', readFileSync(join(source, 'scripts/workspaces/rollingChangedTestsRunner.mjs')));
   }
   await write('apps/stack/bin/hstack-exec', `#!/bin/sh
+if [ "$1" = --execution-workers-with-memory-floor=gate-entry-loads ]; then
+  printf '%s\\0' nl3 configured-worker ${JSON.stringify(config)} ${JSON.stringify(workerHome)} '' 31457280
+  exit 0
+fi
 if [ "$1" = --execution-workers-with-memory-floor=gate-package-typecheck ] || [ "$1" = --execution-workers-with-memory-floor=compilation ] || [ "$1" = --execution-workers-with-memory-floor=focused-validation ]; then
   printf '%s\\0' test-worker configured-worker ${JSON.stringify(config)} ${JSON.stringify(workerHome)} '' 31457280
   exit 0
@@ -1962,6 +1966,52 @@ else {
     await watched.return();
     await done;
   }
+});
+
+test('concurrent exact packet workers read their own tree from the shared bare repository', { skip: process.platform !== 'linux' }, async t => {
+  const { repo, state, bin, workerHome, write, git, source } = await exactTreeWorkerFixture(t, { verifyCompiler: false });
+  await write('apps/ui/scripts/uiTypedRoutesDeclaration.mjs', readFileSync(join(source, 'apps/ui/scripts/uiTypedRoutesDeclaration.mjs')));
+  await write('scripts/workspaces/commitPreparationWorker.mjs', `
+import { execFileSync } from 'node:child_process';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+const value = key => process.argv.find(arg => arg.startsWith('--' + key + '='))?.split('=')[1];
+const ref = value('ref');
+const repo = join(homedir(), '.happier-stack/cache/commit-typecheck-worker', value('slug'), 'repo.git');
+const tree = execFileSync('git', ['--git-dir=' + repo, 'rev-parse', ref + '^{tree}'], { encoding: 'utf8' }).trim();
+console.log(JSON.stringify({ ref, tree }));
+`);
+  git('add', '--', 'scripts/workspaces/commitPreparationWorker.mjs', 'apps/ui/scripts/uiTypedRoutesDeclaration.mjs');
+  git('commit', '-qm', 'Fixture exact worker');
+  const toolingTree = git('rev-parse', 'HEAD^{tree}');
+  const trees = [];
+  for (let index = 0; index < 8; index++) {
+    await write('candidate.txt', String(index));
+    git('add', '--', 'candidate.txt');
+    trees.push(git('write-tree'));
+  }
+  const launcher = `import { workerCommitPreparation } from ${JSON.stringify(new URL('./commitPackageTypecheck.mjs', import.meta.url).href)};
+    const tree = process.argv[1];
+    const result = await workerCommitPreparation({ repo: process.cwd(), trees: [tree], toolingTree: ${JSON.stringify(toolingTree)}, request: {} });
+    process.stdout.write(result.stdout ?? '');
+    if (!result.stdout) console.error(JSON.stringify(result.failure));
+    process.exitCode = result.status ?? 75;`;
+  const env = { ...process.env, GIT_SSH_VARIANT: 'ssh', PATH: `${bin}:${process.env.PATH}`, HAPPIER_COMMIT_TYPECHECK_DIR: state,
+    HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3' };
+  const outcomes = await Promise.all(trees.map(async tree => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', launcher, tree], { cwd: repo, env });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    const [status] = await once(child, 'close');
+    return { status, stdout, stderr };
+  }));
+  assert.deepEqual(outcomes.map(result => result.status), trees.map(() => 0), outcomes.map(result => result.stderr).join('\n'));
+  const delivered = outcomes.map(result => JSON.parse(result.stdout));
+  assert.deepEqual(delivered.map(row => row.tree), trees);
+  assert.equal(new Set(delivered.map(row => row.ref)).size, trees.length);
+  const remote = join(workerHome, '.happier-stack/cache/commit-typecheck-worker/typecheck-state/repo.git');
+  assert.equal(execFileSync('git', ['--git-dir=' + remote, 'for-each-ref', '--format=%(refname)', 'refs/heads/rolling-gate-preparation-turn/'], { encoding: 'utf8' }), '');
 });
 
 test('rolling changed tests judge committed source even when the dirty checkout passes', { skip: process.platform === 'win32' }, async t => {
