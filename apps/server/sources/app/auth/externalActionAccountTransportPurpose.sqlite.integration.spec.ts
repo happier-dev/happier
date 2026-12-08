@@ -89,6 +89,9 @@ import { registerAccountSessionsSignOutEverywhereRoute } from '@/app/api/routes/
 import { inTx } from '@/storage/inTx';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
+import { registerAccountPlanRoute } from '@/app/plans/registerAccountPlanRoute';
+import { writeAccountPlanStateInTx } from '@/app/plans/accountPlanState';
+import { AccountPlanResponseV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
 
 // An installed Machine executes an admitted Account-placement root over that
 // Action's declared server transport. The signed proof must spend exactly that
@@ -1063,6 +1066,93 @@ describe('signed Account Action transport purpose', () => {
       }
     } finally {
       await app.close();
+    }
+  });
+
+  it('serves a signed Account plan read to the Session requester only, never the Machine custodian', async () => {
+    const plans = { v: 1, graceDays: 90, teams: null, supporter: null, plans: [{ id: 'plus', name: 'Happier Plus',
+      limits: { sessionRetentionDays: 365, subagentRetentionDays: 30, toolOutputRetentionDays: null, pinnedSessions: 500, artifactStorageBytes: null },
+      prices: [{ interval: 'month', amountMinor: 699, currency: 'usd', checkoutUrl: 'https://buy.example/plus' }] }] };
+    const previousPlans = process.env.HAPPIER_PLANS__CONFIG;
+    process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(plans);
+    const requester = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+    const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+    await inTx(tx => writeAccountPlanStateInTx(tx, custodian.id, { plan: 'plus', planSource: 'polar',
+      planEndsAt: new Date(Date.now() + 30 * 86_400_000), planRenews: true }));
+    const keys = tweetnacl.sign.keyPair();
+    const installationId = crypto.randomUUID();
+    const machine = await db.machine.create({ data: {
+      id: crypto.randomUUID(), accountId: custodian.id,
+      metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
+        homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
+      dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+      installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+    } });
+    expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
+      principal: { kind: 'account', accountId: requester.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
+    const session = await db.session.create({ data: { accountId: requester.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+    await db.accessKey.create({ data: { accountId: requester.id, machineId: machine.id, sessionId: session.id, data: 'source' } });
+    const resolveCurrentSessionMachine = async () => machine.id;
+    const actionId = 'account.plan.get';
+    const target = { kind: 'machine', machineId: machine.id } as const;
+    const requestId = crypto.randomUUID();
+    const root = await auth.mintExternalActionExecutionAuthorization({
+      accountId: requester.id, serverIdentityId: await getOrCreateServerIdentityId(),
+      authentication: { kind: 'account', tokenEpoch: requester.tokenEpoch }, actionId,
+      machineId: machine.id, target, requestId, requestEnvelopeDigest: 'a'.repeat(43),
+      sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
+        sourceTurnId: 'turn', callerPermissionMode: null, requestId },
+      sessionActionSource: { machineId: machine.id, installationId },
+    }, { resolveCurrentSessionMachine });
+    const signedHeaders = (path: string, effectActionId: string = actionId) => ({
+      [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: root.token,
+      [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: effectActionId,
+      [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+      [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: root.token,
+        effectActionId, target, installationId, requestId, method: 'GET', path, body: undefined, privateKey: keys.secretKey }),
+    });
+    const verify = (path: string, effectActionId: string = actionId, signed = true) => verifyExternalActionDomainExecutionRequest({
+      authorizationToken: root.token, effectActionId, encodedTarget: encodeExternalActionResolvedTargetV1(target),
+      method: 'GET', path, body: undefined, resolveCurrentSessionMachine,
+      // The authentication hook carries the parsed query as route input.
+      routeInput: Object.fromEntries(new URL(path, 'http://home').searchParams),
+      machineSignature: signed ? signedHeaders(path, effectActionId)[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] : '',
+    });
+    expect(await verify('/v1/account/plan')).not.toBeNull();
+    for (const [label, refused] of [
+      ['unadmitted quota operand', verify('/v1/account/plan?includeQuota=1')],
+      ['different effect', verify('/v1/account/plan', 'usage.query')],
+      ['different route', verify('/v1/account/plan/resets/redeem')],
+      ['unsigned', verify('/v1/account/plan', actionId, false)],
+    ] as const) expect(await refused, label).toBeNull();
+
+    const app = Fastify().withTypeProvider<ZodTypeProvider>() as AppFastify;
+    app.setValidatorCompiler(validatorCompiler);
+    app.setSerializerCompiler(serializerCompiler);
+    app.decorate('resolveCurrentSessionMachine', resolveCurrentSessionMachine);
+    enableAuthentication(app);
+    registerAccountPlanRoute(app);
+    try {
+      const read = (headers: Record<string, string>) => app.inject({ method: 'GET', url: '/v1/account/plan', headers });
+      const bearer = async (accountId: string) => ({ authorization: `Bearer ${await auth.createToken(accountId, undefined,
+        { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' })}` });
+      const signed = await read(signedHeaders('/v1/account/plan'));
+      expect(signed.statusCode, signed.body).toBe(200);
+      const own = await read(await bearer(requester.id));
+      expect(own.statusCode, own.body).toBe(200);
+      // The same typed result the requester's own App reads, and nothing of the custodian's plan.
+      expect(AccountPlanResponseV1Schema.parse(signed.json())).toEqual(AccountPlanResponseV1Schema.parse(own.json()));
+      expect(AccountPlanResponseV1Schema.parse(signed.json()).plan).toBeNull();
+      expect(signed.body).not.toContain('polar');
+      const custodianRead = await read(await bearer(custodian.id));
+      expect(AccountPlanResponseV1Schema.parse(custodianRead.json()).plan).toMatchObject({ id: 'plus', source: 'polar' });
+      const wrongEffect = await read(signedHeaders('/v1/account/plan', 'usage.query'));
+      expect(wrongEffect.statusCode, wrongEffect.body).toBeGreaterThanOrEqual(400);
+      expect(wrongEffect.body).not.toContain('polar');
+    } finally {
+      await app.close();
+      if (previousPlans === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
+      else process.env.HAPPIER_PLANS__CONFIG = previousPlans;
     }
   });
 });

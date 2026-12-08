@@ -2,7 +2,7 @@ import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/teams';
 
-import { fetchAccountPlan, fetchAccountSupporter, patchSupporterProfile, PlanSurfaceRequestError, postSupporterAskClose, postSupporterLookup, postTeamBillingCheckout, putSupporterRing } from '@/sync/api/account/apiAccountPlan';
+import { fetchAccountSupporter, patchSupporterProfile, PlanSurfaceRequestError, postSupporterAskClose, postSupporterLookup, postTeamBillingCheckout, putSupporterRing } from '@/sync/api/account/apiAccountPlan';
 import { fetchSessionRetentionSummary } from '@/sync/api/session/apiRetentionSummary';
 import { listLeavingSessions } from '@/sync/api/session/apiSessionLeaving';
 import { fetchSupportersWall } from '@/sync/api/supporters/fetchSupportersWall';
@@ -75,20 +75,6 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
                 if (error instanceof PlanSurfaceRequestError && error.code) return refusal(error.code);
                 throw error;
             }
-        }),
-        'account.plan.get': ({ context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
-            const active = captureFocusedAccount();
-            if (active) {
-                await refreshAccountPlan();
-                account.assertCurrent();
-                if (!active.isCurrent()) return refusal('action_account_scope_changed');
-                const entry = getAccountPlanEntry();
-                if (entry.status === 'ready' && entry.data) return entry.data;
-                return refusal(entry.status === 'unavailable' ? 'plans_unavailable' : 'plan_read_failed');
-            }
-            const result = await fetchAccountPlan(signal, account.request);
-            account.assertCurrent();
-            return result.kind === 'ok' ? result.plan : refusal('plans_unavailable');
         }),
         'billing.checkout.open': async ({ input: { offerId, interval, amountMinor } }) => {
             const plan = await readFocusedPlan();

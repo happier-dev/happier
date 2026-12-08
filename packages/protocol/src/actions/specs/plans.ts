@@ -4,7 +4,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { AccountPlanResponseV1Schema, AlwaysOnAddOnSetInputV1Schema, AlwaysOnAddOnSetResultV1Schema,
   AlwaysOnServerEnrollmentSetInputV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema,
   PlanResetRedeemByGrantInputV1Schema, PlanResetRedeemResultV1Schema } from '../../plans/accountPlanV1.js';
-import { ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1,
+import { ACCOUNT_PLAN_GET_ACTION_ID, ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1,
   HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1, MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
   MACHINE_MAINTENANCE_SET_ACTION_ID_V1, PLANS_RESET_REDEEM_ACTION_ID } from '../actionIds.js';
 import {
@@ -162,20 +162,24 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     outputSchema: OpenedSchema,
     inputHints: { fields: [{ path: 'teamId', title: 'Team', widget: 'text', required: true }] },
   },
-  {
-    id: 'account.plan.get',
+  // A read of the requester's own Account: the Home answers for the
+  // authenticated requester, so every surface shares the one Home transport.
+  homeDomainActionRow({
+    id: ACCOUNT_PLAN_GET_ACTION_ID,
     title: 'Get account plan',
     description: 'Read the account plan, its limits and the offers available on this server.',
     safety: 'safe',
     sideEffectClass: 'read',
     approval: { result: 'required' },
-    placements: [],
-    executionPlacement: 'client',
-    surfaces: UI_SURFACES,
+    mcp: true,
+    cliPath: ['plans', 'get'],
+    method: 'GET',
+    path: '/v1/account/plan',
     outputSchema: AccountPlanResponseV1Schema,
     inputSchema: EmptyObjectSchema,
     inputHints: { title: 'Get account plan', fields: [] },
-  },
+  }),
+
   homeDomainActionRow({
     id: PLANS_RESET_REDEEM_ACTION_ID,
     title: 'Use a plan reset',

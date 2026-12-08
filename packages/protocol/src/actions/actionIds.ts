@@ -71,6 +71,7 @@ export function isContributedActionRoot(actionId: string): boolean {
 export const PROJECT_SERVICE_RELOCATE_ACTION_ID_V1 = 'projects.service.relocate' as const;
 export const LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1 = 'localServices.publicPreview.revoke' as const;
 export const SESSION_SUBAGENTS_LIST_ACTION_ID = 'sessions.subagents.list' as const;
+export const ACCOUNT_PLAN_GET_ACTION_ID = 'account.plan.get' as const;
 export const PLANS_RESET_REDEEM_ACTION_ID = 'plans.reset.redeem' as const;
 export const SIDE_QUESTION_PROMOTE_ACTION_ID = 'side_question.promote' as const;
 export const SIDE_QUESTION_START_ACTION_ID = 'subagents.side_question.start' as const;
@@ -523,7 +524,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   session_agent_transition: SESSION_AGENT_TRANSITION_ACTION_IDS,
   workspace_layout: WORKSPACE_ACTION_IDS,
   plans: [
-    'account.plan.get',
+    ACCOUNT_PLAN_GET_ACTION_ID,
     PLANS_RESET_REDEEM_ACTION_ID,
     ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1,
     ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1,

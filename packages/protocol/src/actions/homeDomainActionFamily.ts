@@ -56,7 +56,7 @@ import { SHARED_SAVED_SECRET_ACTION_IDS_V1, isSharedSavedSecretHomeActionIdV1, t
 import { HOSTED_DATA_VIEW_ACTION_IDS_V1 } from '../dataViews/hostedDataViewActionIdsV1.js';
 import { HostedDataViewActionFailureV1Schema } from '../dataViews/hostedDataViewActionsV1.js';
 import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '../usage/usageActionIdsV1.js';
-import { PLANS_RESET_REDEEM_ACTION_ID } from './actionIds.js';
+import { ACCOUNT_PLAN_GET_ACTION_ID, PLANS_RESET_REDEEM_ACTION_ID } from './actionIds.js';
 import { CommunityIndexActionErrorV1Schema } from '../registries/communityIndexV1.js';
 import { ArtifactQuotaExceededV1Schema } from '../artifacts/artifactActionsV1.js';
 
@@ -80,6 +80,7 @@ export const HOME_DOMAIN_ACTION_IDS_V1 = [
   HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1,
   USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1,
+  ACCOUNT_PLAN_GET_ACTION_ID,
   PLANS_RESET_REDEEM_ACTION_ID,
   ...ACTION_ID_FAMILIES_V1.account_profile.filter((id): id is AccountProfileHomeDomainActionIdV1 => id !== 'account.public_profile.preview'),
   ...ACTION_ID_FAMILIES_V1.friends,
@@ -110,6 +111,7 @@ export type HomeDomainActionIdV1 =
   | typeof HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1
   | typeof USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1
   | typeof DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1
+  | typeof ACCOUNT_PLAN_GET_ACTION_ID
   | typeof PLANS_RESET_REDEEM_ACTION_ID
   | AccountProfileHomeDomainActionIdV1
   | typeof ACTION_ID_FAMILIES_V1.friends[number]
