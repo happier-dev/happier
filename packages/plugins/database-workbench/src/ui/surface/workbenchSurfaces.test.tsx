@@ -2500,6 +2500,54 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it.each([false, true])('loads the initial catalogue before Overview size and statements (catalogue failure: %s)', async failCatalogue => {
+    const schemas = databaseActionLocalIdV1(DATABASE_SCHEMAS_LIST_ACTION_ID_V1);
+    const relations = databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1);
+    const stats = databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1);
+    const answers = daemonAnswers([descriptor]);
+    let releaseRelations!: () => void;
+    const pendingRelations = new Promise<void>(resolve => { releaseRelations = resolve; });
+    const executeAction = vi.fn(async (request: PluginUiTestkitExecuteActionInput) => {
+      if (request.action === relations) {
+        await pendingRelations;
+        if (failCatalogue) throw new PluginError({ code: 'database_connection_unavailable' });
+      }
+      if (request.action === stats) {
+        const { request: read } = request.input as { request: { group: string } };
+        return { ok: true, operation: 'stats.read',
+          observation: { v: 1, status: 'unavailable', group: read.group, engineId: 'postgresql',
+            observedAtMs: 1, scope: { database: 'billing_dev' }, reason: 'unsupported_transport' } };
+      }
+      return answers(request);
+    });
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1280);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'overview-catalogue-first', mountNonce: String(failCatalogue) },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage, subPath: savedDatabasePath,
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction },
+    });
+    const relationReads = () => executeAction.mock.calls.filter(([request]) => request.action === relations);
+    const overviewReads = () => executeAction.mock.calls.flatMap(([request]) => {
+      if (request.action !== stats) return [];
+      const { request: { group } } = request.input as { request: { group: string } };
+      return group === 'size' || group === 'statements' ? [group] : [];
+    });
+    try {
+      await settle(20);
+      expect(executeAction.mock.calls.filter(([request]) => request.action === schemas)).toHaveLength(1);
+      expect(relationReads()).toHaveLength(1);
+      expect(overviewReads()).toHaveLength(0);
+      releaseRelations();
+      await settle(20);
+      expect(overviewReads().sort()).toEqual(['size', 'statements']);
+      expect(relationReads()).toHaveLength(1);
+    } finally { releaseRelations(); await fixture.dispose(); width.mockRestore(); }
+  });
+
   it.each(['postgresql', 'sqlite'] as const)('starts the selected %s schema page before the schemas have settled', async engine => {
     const selected = { ...descriptor, engine };
     const schemas = databaseActionLocalIdV1(DATABASE_SCHEMAS_LIST_ACTION_ID_V1);

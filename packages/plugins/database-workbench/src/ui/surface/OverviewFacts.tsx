@@ -3,6 +3,7 @@ import type { DatabaseStatsObservationV1, DatabaseStatsReadV1 } from '@happier-d
 import { ContentInset, Metric, Row, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
 import { useDatabaseActivitySnapshot, useDatabaseInsights, useWorkbenchInstance } from '../hooks.js';
+import { useResource } from '../resourceHooks.js';
 import { ACTIVITY_READ, ConnectionsMetric } from './insights/ActivityView.js';
 import { isStatsSetupReason } from './insights/InsightsSetup.js';
 import { STATEMENTS_BY_TOTAL_TIME } from './insights/statements.js';
@@ -32,16 +33,21 @@ type Activity = Extract<
  */
 export function OverviewFacts(props: Readonly<{ targetKey: string }>) {
   const translate = usePluginTranslation();
-  const size = useDatabaseInsights(props.targetKey, SIZE_READ).observation as
-    | DatabaseStatsObservationV1
-    | undefined;
   const instance = useWorkbenchInstance();
   const { targetKey } = props;
+  // The directory and rail demand these pages. Let the first page settle before
+  // enqueuing Size and Statements on the same connection. Activity has its own demand.
+  const observeCatalogue = { demand: false, observeWithoutDemand: true } as const;
+  const schemas = useResource(instance.relations(targetKey), observeCatalogue);
+  const schema = schemas.data?.schemas[0]?.name;
+  const firstPage = useResource(schema === undefined ? null : instance.schemaRelations(targetKey, schema), observeCatalogue);
+  const catalogueSettled = schema === undefined ? schemas.status !== 'loading' : firstPage.status !== 'loading';
+  const size = useDatabaseInsights(targetKey, SIZE_READ, catalogueSettled).observation;
   // Reuse a settled Insights sample when Overview opens. A cold Overview reads just one row.
   const statementsRequest = React.useMemo(() =>
     instance.stats(targetKey, STATEMENTS_BY_TOTAL_TIME).get().status === 'ready'
       ? STATEMENTS_BY_TOTAL_TIME : STATEMENT_AVAILABILITY_READ, [instance, targetKey]);
-  const statements = useDatabaseInsights(targetKey, statementsRequest).observation;
+  const statements = useDatabaseInsights(targetKey, statementsRequest, catalogueSettled).observation;
   const activity = useDatabaseActivitySnapshot(props.targetKey, ACTIVITY_READ, usePluginSurfaceActivity().active);
   const sessions =
     (activity.observation as DatabaseStatsObservationV1 | undefined)?.status ===
