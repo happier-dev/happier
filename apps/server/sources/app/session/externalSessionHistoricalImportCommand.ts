@@ -1780,31 +1780,18 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
                 job.insertedSequenceSpans !== null
                 && job.insertedSequenceSpans.length > 0
             ) {
-                const rowsToDelete = await tx.sessionMessage.findMany({
-                    where: {
+                for (const spans of portableQueryChunks({ values: job.insertedSequenceSpans, bindingsPerValue: 2, fixedBindings: 3 })) {
+                    const where = {
                         sessionId: session.id,
-                        OR: job.insertedSequenceSpans.map((span) => ({ seq: { gte: span.firstSeq, lte: span.lastSeq } })),
-                    },
-                    select: { id: true },
-                });
-                const deleted = await tx.sessionMessage.deleteMany({
-                    where: {
-                        sessionId: session.id,
-                        OR: job.insertedSequenceSpans.map((span) => ({
-                            seq: {
-                                gte: span.firstSeq,
-                                lte: span.lastSeq,
-                            },
-                        })),
-                    },
-                });
-                if (
-                    deleted.count
-                    !== insertedSequenceSpanRowCount(job.insertedSequenceSpans)
-                ) {
-                    throw new HistoricalImportDiscardConflictError();
+                        OR: spans.map(span => ({ seq: { gte: span.firstSeq, lte: span.lastSeq } })),
+                    };
+                    const rowsToDelete = await tx.sessionMessage.findMany({ where, select: { id: true } });
+                    const deleted = await tx.sessionMessage.deleteMany({ where });
+                    if (deleted.count !== insertedSequenceSpanRowCount(spans)) {
+                        throw new HistoricalImportDiscardConflictError();
+                    }
+                    discardedMessageIds.push(...rowsToDelete.map(row => row.id));
                 }
-                discardedMessageIds.push(...rowsToDelete.map((row) => row.id));
             }
             if (discardedMessageIds.length > 0) {
                 notifySessionTranscriptMutationAfterCommit(tx, {

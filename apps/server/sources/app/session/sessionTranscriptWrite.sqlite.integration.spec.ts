@@ -3017,6 +3017,49 @@ describe("canonical transcript sequence writer on SQLite", () => {
         }]);
     }, 120_000);
 
+    it("discards a large sparse import without deleting rows owned by other writers", async () => {
+        const account = await db.account.create({ data: { publicKey: `sparse-discard-${randomUUID()}` } });
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: `sparse-discard-${randomUUID()}`, metadata: "metadata",
+            encryptionMode: "plain", currentStorageState: "machine_only",
+        } });
+        const claim = { sessionId: session.id, operationId: "sparse-discard", operationClaimId: "sparse-discard-claim" };
+        const execute = (command: unknown) => executeExternalSessionHistoricalImportCommand({
+            actorUserId: account.id, transportMachineId: "sparse-discard-machine", command,
+        });
+        await expect(execute({
+            v: 1, kind: "begin", claim, expectedRevision: 0, expectedPriorStableStorage: { state: "machine_only" },
+        })).resolves.toMatchObject({ kind: "ready" });
+
+        const survivingLocalIds: string[] = [];
+        for (let index = 0; index < 500; index += 1) {
+            const localId = `history:${index}`;
+            await expect(execute({
+                v: 1, kind: "batch", claim, expectedRevision: 0,
+                batchId: makeExternalSessionHistoricalImportBatchIdV1([localId]),
+                items: [{ localId, sidechainId: null, messageRole: "user", content: { t: "plain", v: { index } } }],
+            })).resolves.toMatchObject({ kind: "batch_accepted", acceptedThroughServerSeq: index * 2 + 1 });
+            const survivingId = `other-history:${index}`;
+            survivingLocalIds.push(survivingId);
+            await expect(writeHistoricalSessionMessageBatch({ sessionId: session.id, storagePolicy: "optional", items: [{
+                localId: survivingId, sidechainId: null, messageRole: "agent", content: { t: "plain", v: { index } },
+            }] })).resolves.toMatchObject({ ok: true, didWrite: true, lastSeq: index * 2 + 2 });
+        }
+
+        const discard = { v: 1, kind: "discard", claim, expectedRevision: 0 };
+        const lastOwned = await db.sessionMessage.findFirstOrThrow({ where: { sessionId: session.id, seq: 999 }, select: { id: true } });
+        await db.sessionMessage.update({ where: { id: lastOwned.id }, data: { seq: 1_001 } });
+        await expect(execute(discard)).resolves.toMatchObject({ kind: "error", errorCode: "invalid_state" });
+        expect(await db.sessionMessage.count({ where: { sessionId: session.id } })).toBe(1_000);
+
+        await db.sessionMessage.update({ where: { id: lastOwned.id }, data: { seq: 999 } });
+        await expect(execute(discard)).resolves.toMatchObject({ kind: "discarded" });
+        const remaining = await db.sessionMessage.findMany({
+            where: { sessionId: session.id }, select: { localId: true }, orderBy: { seq: "asc" },
+        });
+        expect(remaining.map(row => row.localId)).toEqual(survivingLocalIds);
+    }, 120_000);
+
     it("discards only exact job rows and keeps every surviving stored tail unpublished", async () => {
         const account = await db.account.create({
             data: { publicKey: `c1-materialize-discard-${randomUUID()}` },
