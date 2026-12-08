@@ -2270,7 +2270,6 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           'build-mode': { type: 'string', default: '' },
           'local-runtime': { type: 'string', default: '' },
           'artifact-out': { type: 'string', default: '' },
-          'apk-artifact-out': { type: 'string', default: '' },
           interactive: { type: 'string', default: 'auto' },
           'eas-cli-version': { type: 'string', default: '' },
           'dump-view': { type: 'string', default: 'true' },
@@ -2348,7 +2347,6 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           ...(buildMode ? ['--build-mode', buildMode] : []),
           ...(localRuntime ? ['--local-runtime', localRuntime] : []),
           ...(artifactOut ? ['--artifact-out', artifactOut] : []),
-          ...(values['apk-artifact-out'] ? ['--apk-artifact-out', values['apk-artifact-out']] : []),
           ...(interactive ? ['--interactive', interactive] : []),
           ...(easCliVersion ? ['--eas-cli-version', easCliVersion] : []),
           ...(dumpView ? ['--dump-view', dumpView] : []),
@@ -2794,7 +2792,6 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
         'native-local-runtime': { type: 'string', default: 'host' },
         'build-json': { type: 'string', default: '/tmp/eas_build.json' },
         'out-dir': { type: 'string', default: 'dist/ui-mobile' },
-        'apk-artifact-out': { type: 'string', default: '' },
         interactive: { type: 'string', default: 'auto' },
         'eas-cli-version': { type: 'string', default: '' },
         'dump-view': { type: 'string', default: 'true' },
@@ -3084,8 +3081,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
       }
 
       const shouldHandleAndroid = platform === 'android' || platform === 'all';
-      const apkArtifactOut = String(values['apk-artifact-out'] ?? '').trim();
-      const shouldDownloadAndroidApk = shouldHandleAndroid && (profile.endsWith('-apk') || Boolean(apkArtifactOut));
+      const shouldDownloadAndroidApk = shouldHandleAndroid && profile.endsWith('-apk');
       const supportsApkReleasePublishing = supportsMobileApkReleasePublishing(environment);
       if (publishApkReleaseMode === 'true' && !supportsApkReleasePublishing) {
         fail(`--publish-apk-release true is supported only for --environment ${JSON.stringify(MOBILE_STORE_SUBMIT_ENVIRONMENT_CHOICES)}.`);
@@ -3097,7 +3093,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
             ? false
             : supportsApkReleasePublishing &&
               (nativeBuildMode === 'local'
-                ? shouldHandleAndroid && (Boolean(apkArtifactOut) || localArtifactOutForPlatform('android', appVersion || '0.0.0').endsWith('.apk'))
+                ? shouldHandleAndroid && localArtifactOutForPlatform('android', appVersion || '0.0.0').endsWith('.apk')
                 : shouldDownloadAndroidApk);
 
       const skippedLocalPlatforms = new Set();
@@ -3130,7 +3126,6 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
               ...(nativeLocalRuntime !== 'host' ? ['--local-runtime', nativeLocalRuntime] : []),
               '--artifact-out',
               localArtifactOutForPlatform(p, appVersion || '0.0.0'),
-              ...(p === 'android' && apkArtifactOut ? ['--apk-artifact-out', apkArtifactOut] : []),
               ...(interactive ? ['--interactive', interactive] : []),
               ...(easCliVersion ? ['--eas-cli-version', easCliVersion] : []),
               ...(dumpView ? ['--dump-view', dumpView] : []),
@@ -3211,7 +3206,7 @@ function runJsonScript({ repoRoot, env, scriptRel, args }) {
           console.log('[pipeline] ui-mobile release: skipping APK download (no Android build was scheduled).');
         } else {
         if (nativeBuildMode === 'local') {
-          apkPath = apkArtifactOut || localArtifactOutForPlatform('android', appVersion || '0.0.0');
+          apkPath = localArtifactOutForPlatform('android', appVersion || '0.0.0');
           if (!apkPath.endsWith('.apk')) {
             fail('Android APK workflows require an *-apk EAS profile (internalpreview-apk, dev-apk, preview-apk, or production-apk).');
           }

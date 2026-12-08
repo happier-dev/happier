@@ -94,7 +94,7 @@ test('one trusted reusable workflow resolves prior release candidates by exact r
   const complete = { ...fresh, ui_ota_complete: true, ui_native_ios_complete: true, ui_native_android_complete: true, ui_apk_complete: true };
   assert.equal(evaluate(ui.jobs.mobile_native.if, fresh), true);
   assert.equal(evaluate(ui.jobs.mobile_native.if, complete), false);
-  assert.equal(evaluate(ui.jobs.mobile_apk_release.if, fresh), false);
+  assert.equal(evaluate(ui.jobs.mobile_apk_release.if, fresh), true);
   assert.equal(evaluate(ui.jobs.mobile_apk_release.if, { ...fresh, ui_native_android_complete: true }), true);
   assert.equal(evaluate(ui.jobs.mobile_apk_release.if, complete), false);
   assert.equal(evaluate(ui.jobs.mobile_native.with.platform, fresh), 'all');

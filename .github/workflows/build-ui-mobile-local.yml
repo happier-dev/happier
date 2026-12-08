@@ -154,11 +154,6 @@ on:
         required: false
         default: build_only
         type: string
-      build_android_apk:
-        description: "Build a companion APK in the same Android store build"
-        required: false
-        default: false
-        type: boolean
       publish_apk_release:
         required: false
         default: "false"
@@ -201,11 +196,6 @@ on:
         required: false
         default: false
         type: boolean
-      apk_release_message:
-        description: "APK GitHub release notes when store submission uses different notes"
-        required: false
-        default: ""
-        type: string
       release_message:
         required: false
         default: ""
@@ -419,7 +409,6 @@ jobs:
             android-native-v1-${{ runner.os }}-${{ hashFiles('apps/ui/eas.json', 'yarn.lock', 'patches/**') }}-
       - name: EAS build (pipeline)
         env:
-          BUILD_ANDROID_APK: ${{ inputs.build_android_apk }}
           GH_TOKEN: ${{ github.token }}
           FINGERPRINT_MODE: ${{ inputs.fingerprint_mode }}
           RELEASE_MESSAGE: ${{ inputs.release_message }}
@@ -427,10 +416,6 @@ jobs:
           HAPPIER_PIPELINE_REPO_ROOT: ${{ github.workspace }}
         run: |
           set -euo pipefail
-          apk_args=()
-          if [ "$BUILD_ANDROID_APK" = true ]; then
-            apk_args=(--apk-artifact-out "dist/ui-mobile/happier-android.apk")
-          fi
           store_args=()
           if [ "${{ inputs.environment }}" = production ] && [ "${{ inputs.action }}" = build_and_submit ]; then
             node .mobile-control/scripts/pipeline/release/release-notes/project-release-notes.mjs \
@@ -451,7 +436,6 @@ jobs:
             --out-dir "dist/ui-mobile" \
             --publish-apk-release false \
             --release-message="$RELEASE_MESSAGE" \
-            ${apk_args[@]+"${apk_args[@]}"} \
             ${store_args[@]+"${store_args[@]}"} \
             --secrets-source env
       - name: Persist Android candidate identity for recovery
@@ -547,7 +531,7 @@ jobs:
           MINISIGN_PASSPHRASE: ${{ secrets.MINISIGN_PASSPHRASE }}
           APP_VERSION: ${{ needs.build_android.outputs.app_version }}
           AUTHORIZED_SHA: ${{ needs.build_android.outputs.candidate_sha }}
-          RELEASE_MESSAGE: ${{ inputs.apk_release_message != '' && inputs.apk_release_message || inputs.release_message }}
+          RELEASE_MESSAGE: ${{ inputs.release_message }}
         run: |
           set -euo pipefail
           mapfile -t apks < <(find dist/ui-mobile -type f -name '*.apk' -print)

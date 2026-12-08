@@ -33,31 +33,20 @@ test('APK ABI splits select arm64 without changing the AAB native architecture p
   assert.equal(await applyMod(source, ''), source);
 });
 
-test('fresh store releases build AAB and APK once; APK-only resume keeps its standalone path', () => {
+test('store releases build and publish APKs independently from APK profiles', () => {
   const ui = workflow('promote-ui.yml').jobs;
   const evaluate = (expression, inputs) => Function('inputs', 'needs', 'cancelled', `return ${expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '')};`)(inputs, {validate_candidate:{result:'success'}}, () => false);
   const fresh = {expo_action:'native_submit', ui_native_ios_complete:false, ui_native_android_complete:false, ui_apk_complete:false};
-  assert.equal(evaluate(ui.mobile_native.with.build_android_apk, fresh), true);
-  assert.equal(evaluate(ui.mobile_apk_release.if, fresh), false);
+  assert.equal(evaluate(ui.mobile_apk_release.if, fresh), true);
   assert.equal(evaluate(ui.mobile_apk_release.if, {...fresh, ui_native_android_complete:true}), true);
-  assert.equal(evaluate(ui.mobile_native.with.build_android_apk, {...fresh, ui_apk_complete:true}), false);
-  assert.equal(evaluate(ui.mobile_native.with.build_android_apk, {...fresh, ui_native_android_complete:true}), false);
-  assert.equal(ui.mobile_native.with.apk_release_message, '${{ needs.validate_candidate.outputs.release_notes_github_markdown }}');
+  assert.equal(evaluate(ui.mobile_apk_release.if, {...fresh, ui_apk_complete:true}), false);
+  assert.match(ui.mobile_apk_release.with.profile, /-apk/);
+  assert.equal(ui.mobile_native.with.build_android_apk, undefined);
+  assert.equal(ui.mobile_native.with.publish_apk_release, 'false');
   const channel = workflow('release-channel.yml').jobs;
-  assert.match(channel.publish_ui_native.with.build_android_apk, /resume_ui_native_android_complete != 'true'/);
-  assert.match(channel.publish_ui_native.with.build_android_apk, /resume_ui_apk_complete != 'true'/);
-  assert.match(channel.publish_ui_apk.if, /resume_ui_native_android_complete == 'true'/);
-});
-
-
-test('mobile release CLI forwards the secondary APK output through the real native build wrapper', () => {
-  const output = execFileSync(process.execPath, [new URL('../pipeline/run.mjs', import.meta.url).pathname,
-    'ui-mobile-release', '--environment', 'production', '--action', 'native', '--platform', 'android',
-    '--profile', 'production', '--native-build-mode', 'local', '--apk-artifact-out', '/tmp/happier-combined.apk',
-    '--publish-apk-release', 'false', '--dry-run', '--secrets-source', 'env'], {
-    cwd: new URL('../..', import.meta.url).pathname, env: { ...process.env, EXPO_TOKEN: 'test-token' }, encoding: 'utf8',
-  });
-  assert.match(output, /native-build\.mjs.*--apk-artifact-out.*happier-combined\.apk/);
+  assert.equal(channel.publish_ui_native.with.build_android_apk, undefined);
+  assert.doesNotMatch(channel.publish_ui_apk.if, /resume_ui_native_android_complete == 'true'/);
+  assert.match(channel.publish_ui_apk.with.profile, /-apk/);
 });
 
 test('store profile cloud builds preserve cloud artifact handling', () => {
