@@ -1403,6 +1403,43 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
     replacement.dispose();
   });
 
+  it.each([
+    ['happier.machine.ssh', 'check'],
+    ['happier.devcontainer', 'options'],
+  ])('keeps concurrent provisioner check leases independent within one root operation (%s/%s)', (pluginId, localId) => {
+    const { owner } = createOwner();
+    const activate = (pluginId: string, providerLocalId: string) => owner.activatePurposeBindings({
+      subject: {
+        kind: 'managed_provider_operation',
+        operationId: 'batched-provisioner-check',
+        pluginId,
+        providerLocalId,
+        isCurrent: () => true,
+      },
+      purposes: [],
+      bindings: [],
+    });
+    const docker = activate('happier.devcontainer', 'check');
+    try {
+      const sibling = activate(pluginId, localId);
+      try {
+        expect(docker.isCurrent()).toBe(true);
+        expect(sibling.isCurrent()).toBe(true);
+        expect(() => activate(pluginId, localId)).toThrow(
+          'connected_account_managed_provider_operation_binding_already_active');
+      } finally {
+        sibling.dispose();
+      }
+      expect(sibling.isCurrent()).toBe(false);
+      expect(docker.isCurrent()).toBe(true);
+      const replacement = activate(pluginId, localId);
+      expect(replacement.isCurrent()).toBe(true);
+      replacement.dispose();
+    } finally {
+      docker.dispose();
+    }
+  });
+
   it.each(['configuration-1', null, undefined])('reads one managed Provider operation from its immutable subject and retains configuration basis %s', async revision => {
     const store = memoryStore();
     await store.update(() => ({

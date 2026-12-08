@@ -1051,6 +1051,8 @@ export function createConnectedAccountPurposeBindingOwner(
         subjectKey: JSON.stringify([
           'managed_provider_operation',
           operationId,
+          pluginId,
+          providerLocalId,
         ]),
         subjectId:
           `managed-provider-operation:${operationId}/provider:${pluginId}/${providerLocalId}`,
