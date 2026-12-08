@@ -1658,6 +1658,8 @@ model AccountDailyCostRollup {
     accountId             String
     dayKey                String
     voiceCents            Int      @default(0)
+    /// Number of immutable Voice settlements included in the observed daily subtotal.
+    voiceConversationCount Int?
     analyticsCents        Int      @default(0)
     growthCents           Int      @default(0)
     alwaysOnCents         Int      @default(0)

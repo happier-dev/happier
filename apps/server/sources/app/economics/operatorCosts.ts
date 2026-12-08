@@ -110,6 +110,12 @@ export function dayBounds(dayKey: string): { start: Date; end: Date } {
     return { start, end: new Date(start.getTime() + 86_400_000) };
 }
 
+const erasedAccountIdPrefix = 'erased:';
+
+export function isErasedEconomicsAccountId(accountId: string): boolean {
+    return accountId.startsWith(erasedAccountIdPrefix);
+}
+
 const measuredVoice = 1;
 const measuredArtifactBytes = 2;
 export const measuredVaultBytes = 4;
@@ -144,24 +150,30 @@ async function materializeAccountCosts(
         storageFetch ? db.simpleCache.findMany({ where: { key: { startsWith: 'backup-vault.b2-attached.v1:' } }, select: { key: true } }) : [],
         db.accountDailyCostRollup.findMany({ where: { dayKey }, select: {
             accountId: true, voiceCents: true, storageCents: true, totalCents: true, measuredMask: true,
+            artifactBytes: true, vaultBytes: true,
         } }),
     ]);
     const vaults = new Set(vaultMarkers.map(marker => marker.key.slice('backup-vault.b2-attached.v1:'.length)));
     const existingByAccount = new Map(existing.map(row => [row.accountId, row]));
     const accountIds = new Set([...artifacts.keys(), ...vaults]);
     const voiceByAccount = new Map<string, number>();
+    const voiceCounts = new Map<string, number>();
     const incompleteVoiceAccounts = new Set<string>();
-    let cursor: string | undefined;
+    let cursor: { id: string; createdAt: Date } | undefined;
     for (;;) {
         const conversations = await db.voiceConversation.findMany({
-            where: { createdAt: { gte: start, lt: end }, ...(cursor ? { id: { gt: cursor } } : {}) },
-            orderBy: { id: 'asc' }, take: scanPageSize,
+            where: { createdAt: { gte: start, lt: end }, ...(cursor ? { OR: [
+                { createdAt: { gt: cursor.createdAt } },
+                { createdAt: cursor.createdAt, id: { gt: cursor.id } },
+            ] } : {}) },
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: scanPageSize,
             select: { id: true, accountId: true, createdAt: true, providerUsage: true },
         });
         if (conversations.length === 0) break;
-        cursor = conversations.at(-1)?.id;
+        cursor = conversations.at(-1);
         for (const conversation of conversations) {
             accountIds.add(conversation.accountId);
+            voiceCounts.set(conversation.accountId, (voiceCounts.get(conversation.accountId) ?? 0) + 1);
             const usage = hostedVoiceProviderUsageSchema.safeParse(conversation.providerUsage);
             if (!usage.success) {
                 incompleteVoiceAccounts.add(conversation.accountId);
@@ -172,6 +184,21 @@ async function materializeAccountCosts(
             voiceByAccount.set(conversation.accountId,
                 (voiceByAccount.get(conversation.accountId) ?? 0)
                 + calculateHostedVoiceProviderCost(usage.data, rates.voice));
+        }
+    }
+    if (storageFetch) {
+        for (const row of existing) {
+            if (accountIds.has(row.accountId) || isErasedEconomicsAccountId(row.accountId)) continue;
+            if (row.artifactBytes === 0n && row.vaultBytes === 0n && row.storageCents === 0) continue;
+            // Clear an existing day's measurement without recreating a row after Account erasure.
+            const cleared = await db.accountDailyCostRollup.updateMany({
+                where: { accountId: row.accountId, dayKey, artifactBytes: row.artifactBytes,
+                    vaultBytes: row.vaultBytes, storageCents: row.storageCents, measuredMask: row.measuredMask },
+                data: { artifactBytes: 0n, vaultBytes: 0n, storageCents: 0,
+                    totalCents: { decrement: row.storageCents },
+                    measuredMask: (row.measuredMask & ~measuredVaultBytes) | measuredArtifactBytes },
+            });
+            count += cleared.count;
         }
     }
     for (const accountId of accountIds) {
@@ -185,7 +212,7 @@ async function materializeAccountCosts(
             vaultBytes = await b2.usageBytes(backupVaultPrefix(accountId));
             vaultMeasured = true;
         }
-        if (!previous && voiceUsd === 0 && artifactBytes === 0 && !vaults.has(accountId)) continue;
+        if (!previous && !voiceByAccount.has(accountId) && artifactBytes === 0 && !vaults.has(accountId)) continue;
         const voiceCents = Math.round(voiceUsd * 100);
         const storageCents = storageFetch ? Math.round((artifactBytes + vaultBytes) / 2 ** 30
             * storageRates.storageUsdPerGiBMonth / 30 * 100) : previous?.storageCents ?? 0;
@@ -196,10 +223,11 @@ async function materializeAccountCosts(
         const measuredMask = voiceMask | storageMask | preservedMask;
         const totalCents = voiceCents + storageCents
             + (previous ? previous.totalCents - previous.voiceCents - previous.storageCents : 0);
+        const voiceConversationCount = voiceCounts.get(accountId) ?? 0;
         await db.accountDailyCostRollup.upsert({ where: { accountId_dayKey: { accountId, dayKey } },
-            create: { accountId, dayKey, voiceCents, storageCents, totalCents,
+            create: { accountId, dayKey, voiceCents, voiceConversationCount, storageCents, totalCents,
                 artifactBytes: BigInt(artifactBytes), vaultBytes: BigInt(vaultBytes), measuredMask },
-            update: { voiceCents, storageCents, totalCents, measuredMask,
+            update: { voiceCents, voiceConversationCount, storageCents, totalCents, measuredMask,
                 ...(storageFetch ? { artifactBytes: BigInt(artifactBytes), vaultBytes: BigInt(vaultBytes) } : {}) },
         });
         count++;
@@ -252,5 +280,5 @@ export async function anonymizeAccountDailyCostsInTx(tx: Tx, accountId: string):
         }
     }
     await tx.accountDailyCostRollup.updateMany({ where: { accountId },
-        data: { accountId: `erased:${randomUUID()}` } });
+        data: { accountId: `${erasedAccountIdPrefix}${randomUUID()}` } });
 }

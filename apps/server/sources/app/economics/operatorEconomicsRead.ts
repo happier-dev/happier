@@ -1,12 +1,11 @@
-import { calculateHostedVoiceProviderCost } from '@happier-dev/protocol/voice/hostedVoiceCost';
-import { hostedVoiceProviderUsageSchema } from '@happier-dev/protocol/voice/hostedVoice';
 import type { HomeEconomicsOverviewV1 } from '@happier-dev/protocol/home/economics';
 
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { storageSql } from '@/storage/storageSql';
 
-import { dayBounds, rateCardEffectiveAt, readOperatorCostRateVersions } from './operatorCosts';
+import { dayBounds, isErasedEconomicsAccountId, readOperatorCostRateVersions } from './operatorCosts';
+import { readVoiceDayCorrections } from './operatorEconomicsVoice';
 
 type RevenueTotal = { accountId: string | null; currency: string; grossCents: number;
     feeCents: number; netCents: number; feeEstimated: boolean };
@@ -27,7 +26,7 @@ const costAmounts = { voiceCents: true, analyticsCents: true, growthCents: true,
     relayCents: true, resetsEstimatedCents: true, totalCents: true } as const;
 
 function visibleAccountId(accountId: string | null): string | null {
-    return accountId?.startsWith('erased:') ? null : accountId;
+    return accountId !== null && isErasedEconomicsAccountId(accountId) ? null : accountId;
 }
 
 /** Complete indexed period projection for an Account, ranking or export. */
@@ -117,63 +116,24 @@ async function readPeriodInTx(
         });
     }
     if (rateVersions.length > 0) {
-        const voiceDays = new Map<string, { accountId: string; dayKey: string; dollars: number }>();
-        const incompleteVoiceAccounts = new Set<string>();
-        let cursor: { id: string; createdAt: Date } | undefined;
-        for (;;) {
-            const conversations = await tx.voiceConversation.findMany({
-                where: { createdAt: { gte: start, lt: end }, ...accountWhere,
-                    ...(cursor ? { OR: [
-                        { createdAt: { gt: cursor.createdAt } },
-                        { createdAt: cursor.createdAt, id: { gt: cursor.id } },
-                    ] } : {}) },
-                orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: 900,
-                select: { id: true, accountId: true, createdAt: true, providerUsage: true },
-            });
-            if (conversations.length === 0) break;
-            cursor = conversations.at(-1);
-            for (const conversation of conversations) {
-                const dayKey = conversation.createdAt.toISOString().slice(0, 10);
-                const key = `${conversation.accountId}\0${dayKey}`;
-                const usage = hostedVoiceProviderUsageSchema.safeParse(conversation.providerUsage);
-                if (!usage.success) {
-                    incompleteVoiceAccounts.add(conversation.accountId);
-                    continue;
-                }
-                if (usage.data.llmUsageIncomplete) incompleteVoiceAccounts.add(conversation.accountId);
-                const rates = rateCardEffectiveAt(rateVersions, conversation.createdAt)!;
-                const previous = voiceDays.get(key);
-                voiceDays.set(key, { accountId: conversation.accountId, dayKey,
-                    dollars: (previous?.dollars ?? 0) + calculateHostedVoiceProviderCost(usage.data, rates.voice) });
-            }
-        }
-        const voiceDayRows = [...voiceDays.values()];
-        const materializedVoice = new Map<string, number>();
-        const lookupBatchSize = 400; // Two bound values per key stay below SQLite's 999 parameter limit.
-        for (let offset = 0; offset < voiceDayRows.length; offset += lookupBatchSize) {
-            const batch = voiceDayRows.slice(offset, offset + lookupBatchSize);
-            const rows = await tx.accountDailyCostRollup.findMany({
-                where: { OR: batch.map(day => ({ accountId: day.accountId, dayKey: day.dayKey })) },
-                select: { accountId: true, dayKey: true, voiceCents: true },
-            });
-            for (const row of rows) materializedVoice.set(`${row.accountId}\0${row.dayKey}`, row.voiceCents);
-        }
-        for (const day of voiceDayRows) {
+        for (const day of await readVoiceDayCorrections(tx, start, end, rateVersions, accountId ?? undefined)) {
             const key = overview ? '' : day.accountId;
-            const previous = costs.get(key) ?? {
+            const existing = costs.get(key);
+            if (day.dollars === null) {
+                if (day.incomplete && existing) existing.measuredMask &= ~1;
+                continue;
+            }
+            const previous = existing ?? {
                 accountId: overview ? null : day.accountId, voiceCents: 0, analyticsCents: 0, growthCents: 0,
                 alwaysOnCents: 0, sandboxCents: 0, storageCents: 0, relayCents: 0,
                 resetsEstimatedCents: 0, totalCents: 0, measuredMask: 0,
             };
-            // Replace the known daily subtotal so late settlements appear without double-counting or writing.
-            const snapshotVoice = materializedVoice.get(`${day.accountId}\0${day.dayKey}`);
-            const voiceCents = Math.round(day.dollars * 100) - (snapshotVoice ?? 0);
+            // Replace the known daily subtotal without double-counting or writing.
+            const voiceCents = Math.round(day.dollars * 100) - (day.snapshotVoiceCents ?? 0);
+            const measuredMask = day.snapshotVoiceCents === null ? 0
+                : day.incomplete ? previous.measuredMask & ~1 : previous.measuredMask;
             costs.set(key, { ...previous, voiceCents: previous.voiceCents + voiceCents,
-                totalCents: previous.totalCents + voiceCents, measuredMask: snapshotVoice === undefined ? 0 : previous.measuredMask });
-        }
-        for (const id of incompleteVoiceAccounts) {
-            const cost = costs.get(overview ? '' : id);
-            if (cost) cost.measuredMask &= ~1;
+                totalCents: previous.totalCents + voiceCents, measuredMask });
         }
     }
     const periodDays = (end.getTime() - start.getTime()) / 86_400_000;

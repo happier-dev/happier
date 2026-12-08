@@ -111,6 +111,44 @@ describe('operator cost sources on SQLite', () => {
         expect(row.vaultBytes).toBe(BigInt(2 ** 30));
         expect(row.storageCents).toBe(3);
         expect(row.measuredMask & 6).toBe(6);
+
+        const historyDay = '2026-02-04';
+        const erasedId = `erased:${randomUUID()}`;
+        await db.accountDailyCostRollup.createMany({ data: [
+            { ...row, dayKey: historyDay },
+            { ...row, accountId: erasedId },
+        ] });
+        await db.artifact.deleteMany({ where: { accountId: account.id } });
+        await db.simpleCache.delete({ where: { key: `backup-vault.b2-attached.v1:${account.id}` } });
+        await materializeDailyAccountCosts(env, dayKey, () => { throw new Error('Detached Vault must not be listed'); });
+        expect(await db.accountDailyCostRollup.findUniqueOrThrow({
+            where: { accountId_dayKey: { accountId: account.id, dayKey } },
+        })).toMatchObject({ artifactBytes: 0n, vaultBytes: 0n, storageCents: 0, totalCents: 0 });
+        expect(await db.accountDailyCostRollup.findUniqueOrThrow({
+            where: { accountId_dayKey: { accountId: account.id, dayKey: historyDay } },
+        })).toMatchObject({ artifactBytes: 24n, vaultBytes: BigInt(2 ** 30), storageCents: 3 });
+        expect(await db.accountDailyCostRollup.findUniqueOrThrow({
+            where: { accountId_dayKey: { accountId: erasedId, dayKey } },
+        })).toMatchObject({ artifactBytes: 24n, vaultBytes: BigInt(2 ** 30), storageCents: 3 });
+        await db.accountDailyCostRollup.deleteMany({ where: { accountId: { in: [account.id, erasedId] } } });
+    });
+
+    it('materializes a Voice-only day with valid zero-cost usage', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const zeroDay = '2026-02-02';
+        await db.voiceConversation.create({ data: {
+            accountId: account.id, providerId: 'fixture', providerConversationId: randomUUID(), durationSeconds: 0,
+            createdAt: new Date(`${zeroDay}T13:00:00.000Z`), providerUsage: {
+                inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, sttAudioBytes: 0, ttsCharacters: 0,
+                llmUsageIncomplete: false,
+            },
+        } });
+        await seedOperatorCostRateV1(cloudEnv);
+        await materializeDailyAccountCosts(cloudEnv, zeroDay);
+        const where = { accountId_dayKey: { accountId: account.id, dayKey: zeroDay } };
+        expect(await db.accountDailyCostRollup.findUnique({ where })).toMatchObject({
+            voiceCents: 0, totalCents: 0, measuredMask: 3,
+        });
     });
 
     it('does not label incomplete provider usage as measured Voice cost', async () => {

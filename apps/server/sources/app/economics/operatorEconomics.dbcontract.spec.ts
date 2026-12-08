@@ -2,16 +2,22 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { db, initDbMysql, initDbPostgres } from '@/storage/db';
-import { readOperatorEconomicsPeriod } from './operatorEconomicsRead';
+import { recordDriverStatements } from '@/testkit/driverStatements';
+import { materializeDailyAccountCosts } from './operatorCosts';
+import { buildOperatorEconomicsCsv } from './operatorEconomicsCsv';
+import { readOperatorEconomicsOverview, readOperatorEconomicsPeriod } from './operatorEconomicsRead';
 
 const provider = String(process.env.HAPPIER_DB_PROVIDER ?? process.env.HAPPY_DB_PROVIDER ?? '').toLowerCase();
 
 describe.skipIf(provider !== 'postgres' && provider !== 'postgresql' && provider !== 'mysql')(
     'operator Economics portability', () => {
+        const voicePayloadQueries: string[] = [];
         beforeAll(async () => {
             if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is required');
             if (provider === 'mysql') await initDbMysql();
-            else initDbPostgres();
+            else initDbPostgres({ onDriverStatement: recordDriverStatements(({ query }) => {
+                if (query.includes('"VoiceConversation"') && query.includes('"providerUsage"')) voicePayloadQueries.push(query);
+            }) });
             await db.$connect();
         });
         afterAll(async () => { await db.$disconnect(); });
@@ -44,7 +50,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'postgresql' && provider
             }
         });
 
-        it('includes an unmaterialized Voice day in a global period read', async () => {
+        it('reads Voice payloads for cold or changed days and keeps costs aligned across reads', async () => {
             const account = await db.account.create({ data: { publicKey: `cold-voice-${randomUUID()}` } });
             await db.operatorCostRateVersion.upsert({ where: { version: 1 }, create: {
                 version: 1, rates: { v: 1, voice: {
@@ -52,19 +58,55 @@ describe.skipIf(provider !== 'postgres' && provider !== 'postgresql' && provider
                     outputPerMillionTokens: 8, sttPerMinute: 0.2, ttsPerMillionCharacters: 10,
                 }, storageUsdPerGiBMonth: 1 },
             }, update: {} });
-            await db.voiceConversation.create({ data: {
-                accountId: account.id, providerId: 'fixture', providerConversationId: randomUUID(),
-                durationSeconds: 60, createdAt: new Date('2026-02-06T12:00:00.000Z'),
-                providerUsage: { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0,
-                    sttAudioBytes: 48_000 * 60, ttsCharacters: 0, llmUsageIncomplete: false },
-            } });
+            const env = { HAPPIER_PLANS__CONFIG: 'cloud' };
+            const first = '2026-02-06';
+            const next = '2026-02-07';
+            const zeroCostAccount = await db.account.create({ data: { publicKey: `zero-voice-${randomUUID()}` } });
+            const ids = [account.id, zeroCostAccount.id];
+            const usage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0,
+                sttAudioBytes: 48_000 * 60, ttsCharacters: 0, llmUsageIncomplete: false };
+            function settle(accountId: string, createdAt: string, sttAudioBytes: number | null) {
+                return db.voiceConversation.create({ data: {
+                    accountId, providerId: 'fixture', providerConversationId: randomUUID(), durationSeconds: 60,
+                    createdAt: new Date(`${first}T${createdAt}Z`),
+                    ...(sttAudioBytes === null ? {} : { providerUsage: { ...usage, sttAudioBytes } }),
+                } });
+            }
             try {
-                const period = await readOperatorEconomicsPeriod({ HAPPIER_PLANS__CONFIG: 'cloud' },
-                    '2026-02-06', '2026-02-07');
-                expect(period.costs.find(cost => cost.accountId === account.id)?.voiceCents).toBeGreaterThan(0);
+                await settle(account.id, '12:00:00.000', usage.sttAudioBytes);
+                await settle(zeroCostAccount.id, '12:00:00.000', 0);
+                await settle(zeroCostAccount.id, '13:00:00.000', null);
+                // Legacy rollups have unknown Voice coverage and must be corrected.
+                await db.accountDailyCostRollup.create({ data: {
+                    accountId: account.id, dayKey: first, voiceCents: 7, totalCents: 7, measuredMask: 1,
+                } });
+                expect((await readOperatorEconomicsOverview(env, first, next)).costs?.voiceCents).toBe(20);
+                if (provider !== 'mysql') expect(voicePayloadQueries.length).toBeGreaterThan(0);
+
+                const zeroDay = { accountId_dayKey: { accountId: zeroCostAccount.id, dayKey: first } };
+                expect(await db.accountDailyCostRollup.findUnique({ where: zeroDay })).toBeNull();
+                await materializeDailyAccountCosts(env, first);
+                expect(await db.accountDailyCostRollup.findUnique({ where: zeroDay })).toMatchObject({
+                    voiceCents: 0, voiceConversationCount: 2, totalCents: 0, measuredMask: 2,
+                });
+                voicePayloadQueries.length = 0;
+                expect((await readOperatorEconomicsOverview(env, first, next)).costs?.voiceCents).toBe(20);
+                if (provider !== 'mysql') expect(voicePayloadQueries).toHaveLength(0);
+
+                // A commit after the scan can carry an earlier date than its previous snapshot.
+                await settle(account.id, '11:59:00.000', usage.sttAudioBytes);
+                expect((await readOperatorEconomicsOverview(env, first, next)).costs?.voiceCents).toBe(40);
+                if (provider !== 'mysql') expect(voicePayloadQueries.length).toBeGreaterThan(0);
+                expect((await readOperatorEconomicsPeriod(env, first, next, account.id)).costs)
+                    .toMatchObject([{ accountId: account.id, voiceCents: 40 }]);
+                expect((await readOperatorEconomicsPeriod(env, first, next, zeroCostAccount.id)).costs)
+                    .toMatchObject([{ accountId: zeroCostAccount.id, voiceCents: 0, measuredMask: 2 }]);
+                const csv = buildOperatorEconomicsCsv(await readOperatorEconomicsPeriod(env, first, next));
+                expect(csv.split(/\r?\n/).find(row => row.startsWith(`${account.id},`))?.split(',')[6]).toBe('40');
+                expect(csv.split(/\r?\n/).find(row => row.startsWith(`${zeroCostAccount.id},`))?.split(',')[6]).toBe('0');
             } finally {
-                await db.voiceConversation.deleteMany({ where: { accountId: account.id } });
-                await db.account.delete({ where: { id: account.id } });
+                await db.accountDailyCostRollup.deleteMany({ where: { accountId: { in: ids } } });
+                await db.account.deleteMany({ where: { id: { in: ids } } });
             }
         });
     },
