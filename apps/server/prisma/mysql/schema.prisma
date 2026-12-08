@@ -2925,7 +2925,7 @@ model RepeatKey {
 
 model SimpleCache {
     key       String   @id
-    value     String
+    value     String @db.LongText
     createdAt DateTime @default(now())
     updatedAt DateTime @updatedAt
 }

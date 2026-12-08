@@ -181,7 +181,7 @@ function generateProviderSchemaFromPostgres(
 	        body = body.replace(/^(\s*contentEnvelope\s+String\b)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
 	        body = body.replace(/^(\s*accountRefreshEnvelope\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
 
-        body = annotateMySqlRepeatKeyFields(body);
+        body = annotateMySqlCacheValueFields(body);
 
         body = annotateMySqlSessionSubagentCustodyFields(body);
 
@@ -393,9 +393,9 @@ function annotateMySqlMachineCollectionFields(schemaBody: string): string {
     );
 }
 
-function annotateMySqlRepeatKeyFields(schemaBody: string): string {
+function annotateMySqlCacheValueFields(schemaBody: string): string {
     return schemaBody.replace(
-        /^model\s+RepeatKey\s+\{[\s\S]*?^\}\s*$/gm,
+        /^model\s+(?:RepeatKey|SimpleCache)\s+\{[\s\S]*?^\}\s*$/gm,
         (model) => model.replace(
             /^(\s*value\s+String)(?![^\n]*@db\.)/m,
             "$1 @db.LongText",
