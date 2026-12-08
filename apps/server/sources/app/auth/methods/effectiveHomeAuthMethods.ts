@@ -185,6 +185,7 @@ export async function resolveEffectiveHomeAuthMethodsInTx(
 type CachedStaticHomeAuthMethodsEntry = Readonly<{
     policyKey: string;
     emailReadyKey: -1 | 0 | 1;
+    admissionKey: string;
     snapshot: TrackedEnvSnapshot;
     result: EffectiveHomeAuthMethodsResult;
 }>;
@@ -196,6 +197,7 @@ export async function resolveEffectiveHomeAuthMethods(
     input: Readonly<{
         env: NodeJS.ProcessEnv;
         emailDeliveryReady?: boolean;
+        admission?: Readonly<{ kind: "team_invitation" | "team_provisioned_identity" | "team_jit_identity" }>;
         /** Already captured by the request's Home snapshot, avoiding a duplicate DB read. */
         homeGovernancePolicy?: HomeGovernancePolicyRecord;
     }>,
@@ -214,11 +216,13 @@ export async function resolveEffectiveHomeAuthMethods(
             : input.emailDeliveryReady === false
                 ? 0
                 : -1;
+        const admissionKey = input.admission?.kind ?? "";
         for (let i = 0; i < staticHomeAuthMethodsCache.length; i += 1) {
             const entry = staticHomeAuthMethodsCache[i]!;
             if (
                 entry.policyKey !== policyKey
                 || entry.emailReadyKey !== emailReadyKey
+                || entry.admissionKey !== admissionKey
                 || !matchesTrackedEnvSnapshot(env, entry.snapshot, false)
             ) {
                 continue;
@@ -237,12 +241,14 @@ export async function resolveEffectiveHomeAuthMethods(
                 homeAuthenticationPolicy: authentication,
                 providerDescriptors: staticDescriptors,
                 ...(input.emailDeliveryReady === undefined ? {} : { emailDeliveryReady: input.emailDeliveryReady }),
+                ...(input.admission === undefined ? {} : { admission: input.admission }),
             }).effectiveHome);
             const snapshot = tracker.snapshot(false);
             if (snapshot) {
                 staticHomeAuthMethodsCache.unshift({
                     policyKey,
                     emailReadyKey,
+                    admissionKey,
                     snapshot,
                     result: effectiveHome,
                 });
@@ -288,11 +294,14 @@ export async function isEffectiveHomeAuthMethodActionEnabledInTx(
         actionId: AuthMethodActionId;
         mode?: EffectiveAuthMethodAction["mode"];
         admission?: HomeAuthMethodAdmissionContext;
+        /** Already read by the enclosing transaction or request snapshot. */
+        homeGovernancePolicy?: HomeGovernancePolicyRecord;
     }>,
 ): Promise<boolean> {
     const result = await resolveEffectiveHomeAuthMethodsInTx(tx, {
         env: input.env,
         ...(input.admission ? { admission: input.admission } : {}),
+        ...(input.homeGovernancePolicy ? { homeGovernancePolicy: input.homeGovernancePolicy } : {}),
     });
     if (result.status !== "ready") return false;
     const ordinaryEnabled = isAuthMethodActionEnabled(findHomeAuthMethodDecision(result, input.methodId),
@@ -308,7 +317,7 @@ export async function isEffectiveHomeAuthMethodActionEnabledInTx(
     if (normalizeId(admission.providerId) !== normalizeId(input.methodId)) return false;
     const requestedAccountMode = input.mode === "keyed" ? "e2ee" : input.mode === "keyless" ? "plain" : null;
     const [governance, team, connectionRead, runtime] = await Promise.all([
-        readHomeGovernancePolicyInTx(tx),
+        input.homeGovernancePolicy ? Promise.resolve(input.homeGovernancePolicy) : readHomeGovernancePolicyInTx(tx),
         tx.team.findUnique({
             where: { id: admission.teamId },
             select: { admissionMode: true, archivedAt: true },
@@ -370,7 +379,25 @@ export async function isEffectiveHomeAuthMethodActionEnabled(
         actionId: AuthMethodActionId;
         mode?: EffectiveAuthMethodAction["mode"];
         admission?: HomeAuthMethodAdmissionContext;
+        /** Already captured by the request's Home snapshot, avoiding a duplicate DB read. */
+        homeGovernancePolicy?: HomeGovernancePolicyRecord;
     }>,
 ): Promise<boolean> {
+    const hasTeamConnectionAdmission = input.admission !== undefined
+        && "connectionId" in input.admission
+        && input.admission.connectionId !== null;
+    if (input.homeGovernancePolicy !== undefined && !hasTeamConnectionAdmission) {
+        const result = await resolveEffectiveHomeAuthMethods({
+            env: input.env,
+            homeGovernancePolicy: input.homeGovernancePolicy,
+            ...(input.admission ? { admission: input.admission } : {}),
+        });
+        if (result.status !== "ready") return false;
+        return isAuthMethodActionEnabled(
+            findHomeAuthMethodDecision(result, input.methodId),
+            input.actionId,
+            input.mode,
+        );
+    }
     return await inReadSnapshot(async (tx) => await isEffectiveHomeAuthMethodActionEnabledInTx(tx, input));
 }

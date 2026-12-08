@@ -58,7 +58,7 @@ import {
 } from "@/app/auth/keyChallengeV2";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { readHomeGovernancePolicyInTx } from "@/app/home/governance/governancePolicy";
-import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
+import { readRequestHomeEnv, readRequestHomeGovernancePolicy } from "@/app/home/settings/requestHomeEnv";
 export { resolveStableKeyChallengeV2AudienceOrigin } from "@/app/auth/keyChallengeV2";
 
 class InvalidAccountKeyChallengeProof extends Error {}
@@ -488,6 +488,7 @@ function registerKeyChallengeAuthRoutesForPurpose(
             methodId: "key_challenge",
             actionId: existingAccount ? "login" : "provision",
             mode: "keyed",
+            homeGovernancePolicy: await readRequestHomeGovernancePolicy(request),
             ...(teamInvitationAdmission ? { admission: { kind: "team_invitation" as const } } : {}),
         })) {
             return reply.code(403).send({
@@ -564,8 +565,13 @@ function registerKeyChallengeAuthRoutesForPurpose(
                         }) || !resolveAuthPolicyFromEnv(requestHomeEnv).anonymousSignupEnabled)) {
                             throw new Error("signup-disabled");
                         }
+                        // Read Home governance policy once inside this Serializable
+                        // transaction and pass it into both effective-method admission
+                        // and the recommended provisioning protection mode.
+                        const homeAuthenticationPolicy = await readHomeGovernancePolicyInTx(tx);
                         const effectiveMethods = await resolveEffectiveHomeAuthMethodsInTx(tx, {
                             env: requestHomeEnv,
+                            homeGovernancePolicy: homeAuthenticationPolicy,
                             ...(teamInvitationAdmission ? { admission: { kind: "team_invitation" as const } } : {}),
                         });
                         const keyChallengeDecision = effectiveMethods.status === "ready"
@@ -580,7 +586,6 @@ function registerKeyChallengeAuthRoutesForPurpose(
                         // default remains the fallback only when the Home has no
                         // recommendation. This keeps direct Key Challenge and
                         // email/password provisioning on one protection contract.
-                        const homeAuthenticationPolicy = await readHomeGovernancePolicyInTx(tx);
                         const freshEncryptionMode = homeAuthenticationPolicy.authentication.status === "narrowed"
                             ? homeAuthenticationPolicy.authentication.policy.recommendedProvisioningMode
                                 ?? effectiveDefaultEncryptionMode

@@ -15,7 +15,7 @@ import { SessionTurnLifecycleStatusV1Schema } from '@happier-dev/protocol/sessio
 import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
-import { TranscriptOpenedFollowOutputV1Schema } from '@happier-dev/protocol/actions/actionSpecs';
+import { TranscriptOpenedFollowOutputV1Schema } from '@happier-dev/protocol/actions/specs/session/persistedTranscript';
 import type { SessionEffectiveAccessV1, SessionMessageV1, SessionMessagesPageV1, TranscriptOpenedFollowOutputV1 } from '@happier-dev/protocol';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import {
