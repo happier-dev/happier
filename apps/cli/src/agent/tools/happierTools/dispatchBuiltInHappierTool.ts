@@ -276,6 +276,7 @@ export async function dispatchBuiltInHappierTool(params: Readonly<{
       {
         actionId: parsed.data.actionId,
         ...(Object.prototype.hasOwnProperty.call(parsed.data, 'input') ? { input: parsed.data.input } : {}),
+        ...(parsed.data.machineId ? { machineId: parsed.data.machineId } : {}),
       },
       params.sessionId,
       ...(executionOptions ? [executionOptions] : []),

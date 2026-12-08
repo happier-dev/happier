@@ -20,6 +20,8 @@ export const changeTitleToolInputSchema = lazyZodSchema(() => z.looseObject({
 export const actionExecuteToolInputSchema = lazyZodSchema(() => z.looseObject({
   actionId: z.string().check(z.minLength(1)),
   input: z.optional(z.unknown()),
+  /** External MCP only: the Machine to run on, as the SDK target; Home admission decides reach. */
+  machineId: z.optional(z.string().check(z.minLength(1))),
 }));
 
 export const executionRunStartToolInputSchema = lazyZodSchema(() => z.looseObject({

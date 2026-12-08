@@ -353,6 +353,22 @@ describe('createActionToolExecutorBridge', () => {
       .resolves.toMatchObject({ ok: true });
   });
 
+  it('refuses an action_execute Machine target outside external MCP instead of running on the default Machine', async () => {
+    const sessionList = vi.fn(async () => markSessionListQueryResultV1({
+      sessions: [], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+    }));
+    const executor = createActionExecutor({
+      readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings,
+        approvalWaivedSurfaces: { 'session.list': Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces } }),
+      ...createCliActionDeps({ token: 'test-token', sessionId: 'lead', mode: 'plain', ctx: null }),
+      sessionList,
+    });
+    const bridge = createActionToolExecutorBridge({ surface: 'agent', executor, isActionEnabled: () => true });
+    await expect(bridge.executeActionByToolName('action_execute', { actionId: 'session.list', input: {}, machineId: 'other-machine' }, 'lead'))
+      .resolves.toMatchObject({ ok: false, errorCode: 'invalid_action_input' });
+    expect(sessionList).not.toHaveBeenCalled();
+  });
+
   it('defaults normal agent listing to the led subtree and retains an explicitly restricted corpus', async () => {
     // The list port is the authenticated server HTTP boundary; the bridge and executor stay real.
     const sessionList = vi.fn(async () => markSessionListQueryResultV1({

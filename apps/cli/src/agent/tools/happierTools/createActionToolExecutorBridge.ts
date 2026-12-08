@@ -468,7 +468,12 @@ export function createActionToolExecutorBridge(params: Readonly<{
         if (!actionId) {
           return { ok: false, errorCode: 'invalid_action_input', error: 'Missing actionId' };
         }
-        const executorContext = await buildActionExecutorContext({
+        // External MCP parity with the SDK target: Home admission decides reach.
+        const targetMachineId = argsRecord ? readTrimmedStringField(argsRecord, 'machineId') : '';
+        if (targetMachineId && surface !== 'mcp') {
+          return { ok: false, errorCode: 'invalid_action_input', error: 'machineId is accepted only by external MCP' };
+        }
+        const builtExecutorContext = await buildActionExecutorContext({
           actionId,
           input: argsRecord?.input,
           defaultSessionId,
@@ -486,6 +491,9 @@ export function createActionToolExecutorBridge(params: Readonly<{
           sessionListAccess: defaultSessionId ? params.resolveSessionListAccess?.(defaultSessionId) : undefined,
           expectedContributorOccurrenceId: resolveExpectedContributorOccurrenceId({ actionId, pluginToolCatalog: params.pluginToolCatalog }),
         });
+        const executorContext = targetMachineId
+          ? { ...builtExecutorContext, externalActionTarget: { kind: 'machine' as const, machineId: targetMachineId } }
+          : builtExecutorContext;
         const authoredInput = argsRecord && Object.prototype.hasOwnProperty.call(argsRecord, 'input')
           ? normalizeActionExecuteInput(argsRecord.input) : {};
         if (parseQualifiedPluginActionId(actionId)) {

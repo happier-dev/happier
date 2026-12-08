@@ -475,7 +475,10 @@ async function resolvePatActionTransportPlan(params: Readonly<{
     // changes the input shape. API admission and credential authority stay at Home.
     const bound = await bindCallerInput(spec, params.input, params.context);
     if (!bound.ok) return { kind: 'settled', result: bound };
-    params = { ...params, input: bound.input };
+    // The MCP envelope's `machineId` is this SDK target, as `--machine-id` is;
+    // the serving Machine stays the default and Home admission decides reach.
+    const named = params.context.externalActionTarget;
+    params = { ...params, input: bound.input, ...(named?.kind === 'machine' ? { machineId: named.machineId } : {}) };
   }
   const signal = combineInvocationSignals(params.invocationSignal, params.context?.signal);
   const workspace = readSourceWorkspaceSelector(publicActionId.data, params.input, params.serverIdentityId ?? params.serverId);
@@ -733,7 +736,7 @@ async function executePatPublicActionPlan(params: Readonly<{
 }>): Promise<ActionExecuteResult> {
   const publicActionId = PublicActionIdSchema.parse(params.actionId);
   const signal = combineInvocationSignals(params.invocationSignal, params.context?.signal);
-  const { connect, HappierActionError } = await import('@happier-dev/sdk');
+  const { connect, HappierActionError, HappierTransportError } = await import('@happier-dev/sdk');
   const client = connect({ endpoint: params.serverApiUrl, token: resolveCliApiTokenForSdk(params.credentials.token) });
   try {
     // `createCliActionExecutor` accepts unknown because it is the canonical
@@ -759,6 +762,14 @@ async function executePatPublicActionPlan(params: Readonly<{
         ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
         ...(error.details === undefined ? {} : { details: error.details }),
       };
+    }
+    // Home's typed refusal (such as target_not_local) passes through unchanged;
+    // only a codeless transport failure stays a thrown reachability error.
+    if (error instanceof HappierTransportError && error.code) {
+      return { ...actionFailure(error.code),
+        ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
+        ...(error.details === undefined ? {} : { details: error.details }),
+        ...(error.failureCause === undefined ? {} : { failureCause: error.failureCause }) };
     }
     throw error;
   } finally {
