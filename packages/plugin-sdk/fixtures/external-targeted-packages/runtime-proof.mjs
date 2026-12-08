@@ -216,7 +216,14 @@ if (target.selectPhysicalCopyDetailSurface(Object.freeze({
 })) !== null) {
   throw new Error('Target React/RNW A surface did not fail closed for a missing B handle');
 }
-const mismatchedOccurrenceContributions = Object.freeze({
+const independentSurface = Object.freeze({
+  ...exactDetailSurface,
+  contributor: Object.freeze({
+    ...exactDetailSurface.contributor,
+    occurrenceId: 'independent-surface-occurrence',
+  }),
+});
+const independentSurfaceContributions = Object.freeze({
   ...targetedContributions,
   points: Object.freeze([Object.freeze({
     ...targetedContributions.points[0],
@@ -224,19 +231,13 @@ const mismatchedOccurrenceContributions = Object.freeze({
       ...targetedContributions.points[0].protocols[0],
       contributions: Object.freeze([Object.freeze({
         ...targetedContributions.points[0].protocols[0].contributions[0],
-        surfaces: Object.freeze([Object.freeze({
-          ...exactDetailSurface,
-          contributor: Object.freeze({
-            ...exactDetailSurface.contributor,
-            occurrenceId: 'stale-occurrence',
-          }),
-        })]),
+        surfaces: Object.freeze([independentSurface]),
       })]),
     })]),
   })]),
 });
-if (target.selectPhysicalCopyDetailSurface(mismatchedOccurrenceContributions) !== null) {
-  throw new Error('Target React/RNW A surface did not fail closed for a stale B occurrence');
+if (target.selectPhysicalCopyDetailSurface(independentSurfaceContributions) !== independentSurface) {
+  throw new Error('Target React/RNW A surface did not select the admitted B handle with its independent occurrence');
 }
 if (target.selectPhysicalCopyDetailSurface(Object.freeze({
   ...targetedContributions,
@@ -314,7 +315,7 @@ process.stdout.write(JSON.stringify({
     declarativeRenderer: declarativeTargetRenderer.id,
     selectedExactHandle: true,
     missingHandleFailedClosed: true,
-    mismatchedGenerationFailedClosed: true,
+    selectedIndependentSurfaceOccurrence: true,
     duplicateHandleFailedClosed: true,
     entryId: declarativeTargetNode.input.entryId,
   },

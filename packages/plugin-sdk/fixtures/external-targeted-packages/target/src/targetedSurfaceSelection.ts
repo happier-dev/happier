@@ -10,10 +10,9 @@ const CONTRIBUTION_ID = 'physical-copy-source';
 const SURFACE_ROLE = 'detail';
 
 /**
- * Select the sole exact current B handle from the host-stamped target snapshot.
- * Missing, stale, differently identified, or duplicate candidates fail closed
- * inside the shared SDK selector; only this target's own presentation
- * expectation is checked here.
+ * Select the sole admitted B handle from the host-stamped target snapshot.
+ * The SDK matches the contribution and role, including roles with their own
+ * occurrence. This target checks the presentation it needs.
  */
 export function selectPhysicalCopyDetailSurface(
   targetedContributions: SurfaceContext['targetedContributions'],

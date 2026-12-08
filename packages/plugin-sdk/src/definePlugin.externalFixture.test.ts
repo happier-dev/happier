@@ -84,7 +84,7 @@ type ExternalTargetedRuntimeProof = Readonly<{
         declarativeRenderer: string;
         selectedExactHandle: boolean;
         missingHandleFailedClosed: boolean;
-        mismatchedGenerationFailedClosed: boolean;
+        selectedIndependentSurfaceOccurrence: boolean;
         duplicateHandleFailedClosed: boolean;
         entryId: string;
     }>;
@@ -520,7 +520,7 @@ builtArtifactDescribe('external physical target and contributor packages', { tim
                 declarativeRenderer: 'physical-copy-target-declarative-renderer',
                 selectedExactHandle: true,
                 missingHandleFailedClosed: true,
-                mismatchedGenerationFailedClosed: true,
+                selectedIndependentSurfaceOccurrence: true,
                 duplicateHandleFailedClosed: true,
                 entryId: 'external-42',
             },
