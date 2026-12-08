@@ -1,6 +1,7 @@
 import { createHash, createHmac, hkdfSync } from 'node:crypto';
 
 import type { ConnectedServiceQuotaSnapshotV1 } from '@happier-dev/protocol';
+import { resolveCliCurrentAccountKeyMaterial } from '@/auth/accountScopedCryptoMaterial';
 import type { StoredCredentials } from '@/persistence';
 
 export type QuotaSnapshotFingerprintKey = Uint8Array;
@@ -68,11 +69,8 @@ export function deriveQuotaSnapshotFingerprintKey(input: Readonly<{
 }>): QuotaSnapshotFingerprintKey {
   // Plain-account fingerprints are dedupe metadata, not ciphertext integrity.
   // Keep their public, scope-derived key independent of the rotating bearer token.
-  const sourceMaterial = input.credentials.encryption
-    ? input.credentials.encryption.type === 'legacy'
-      ? input.credentials.encryption.secret
-      : input.credentials.encryption.machineKey
-    : createHash('sha256')
+  const sourceMaterial = resolveCliCurrentAccountKeyMaterial(input.credentials)
+    ?? createHash('sha256')
         .update(
           `plain:${input.serverScope}:${input.accountScope}:${QUOTA_FINGERPRINT_INFO}`,
           'utf8',

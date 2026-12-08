@@ -12,7 +12,8 @@ import {
   writeQualifiedProviderAccountUsageV4,
 } from '@/api/client/qualifiedConnectedAccountApi';
 import { readHttpStatus } from '@/api/client/httpStatusError';
-import { requireAccountEncryptionCredentials } from '@/api/client/encryptionKey';
+import { AccountEncryptionMaterialUnavailableError } from '@/api/client/encryptionKey';
+import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import type { AccountEncryptionModeReadOptions } from '@/api/client/connectedServiceCredentialApi';
 import type { StoredCredentials } from '@/persistence';
 import type { RequesterSessionRuntimeContext } from '../../sessionEncryption/requesterSessionCredentials';
@@ -320,6 +321,13 @@ function normalizePersistenceTargets(
   return [...byKey.values()];
 }
 
+/** The Usage V1 envelope needs predecessor custody; a content-root-only credential fails closed. */
+function requireUsageSealMaterial(credentials: StoredCredentials): AccountScopedCryptoMaterial {
+  const material = resolveCliAccountScopedPredecessorMaterial(credentials);
+  if (!material) throw new AccountEncryptionMaterialUnavailableError();
+  return material;
+}
+
 function resolveFingerprintKey(params: Readonly<{
   fingerprintKey?: ProviderAccountUsageFingerprintKey;
   credentials: StoredCredentials;
@@ -398,9 +406,7 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
         ? { snapshot: payload.snapshot }
         : {
             sealedPayload: sealProviderAccountUsageSnapshot({
-                material: requireAccountEncryptionCredentials(
-                  params.credentials,
-                ).encryption,
+                material: requireUsageSealMaterial(params.credentials),
                 snapshot: payload.snapshot,
                 randomBytes: params.randomBytes
                   ?? (() => {
@@ -417,7 +423,7 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
     await persistProviderAccountUsageWithDaySummaries({ token: params.credentials.token, write, writer: writeProviderAccountUsage,
       daySummaryMaintenance: params.resolveDaySummaryMaintenance?.() ?? (standaloneMaintenance ??= createProviderAccountUsageDaySummaryAdmission()).maintain,
       nowMs: params.now(), randomBytes: params.randomBytes,
-      ...(accountMode === 'e2ee' ? { material: requireAccountEncryptionCredentials(params.credentials).encryption } : {}) });
+      ...(accountMode === 'e2ee' ? { material: requireUsageSealMaterial(params.credentials) } : {}) });
     stateByPersistenceKey.set(persistenceKey, { ...payload.materialState, ...(payload.snapshot.subscription ? { subscription: payload.snapshot.subscription } : {}) });
   }
 

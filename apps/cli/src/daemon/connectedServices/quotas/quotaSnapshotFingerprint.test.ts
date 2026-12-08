@@ -136,4 +136,16 @@ describe('quotaSnapshotFingerprint', () => {
       mod.computeQuotaSnapshotFingerprint(baseSnapshot, firstKey),
     );
   });
+
+  it('keys rotated content custody by its current content root', async () => {
+    const mod = await import('./quotaSnapshotFingerprint');
+    const fingerprintFor = (root: number) => mod.computeQuotaSnapshotFingerprint(baseSnapshot, mod.deriveQuotaSnapshotFingerprintKey({
+      credentials: { token: 'token', encryption: { type: 'rotatedContent',
+        contentRoot: new Uint8Array(32).fill(root), recoveryLocator: new Uint8Array(32).fill(9) } },
+      serverScope: 'server-a', accountScope: 'account-a',
+    }));
+
+    expect(fingerprintFor(1)).toBe(fingerprintFor(1));
+    expect(fingerprintFor(1)).not.toBe(fingerprintFor(2));
+  });
 });

@@ -29,6 +29,14 @@ export function resolveCliAccountScopedCryptoMaterial(
     return { type: 'contentRoot', contentRoot };
 }
 
+/** Current Account key bytes for local keyed derivations, such as dedupe HMAC keys, that need only a stable Account-bound secret. */
+export function resolveCliCurrentAccountKeyMaterial(credentials: StoredCredentials): Uint8Array | null {
+    const material = resolveCliAccountScopedCryptoMaterial(credentials, 'exclude');
+    if (!material) return null;
+    if (material.type === 'legacy') return material.secret;
+    return material.type === 'dataKey' ? material.machineKey : material.contentRoot;
+}
+
 /** The classical protocols require predecessor custody; a content root cannot substitute for it. */
 export function resolveCliAccountScopedPredecessorMaterial(credentials: StoredCredentials) {
     const material = resolveCliAccountScopedCryptoMaterial(credentials);

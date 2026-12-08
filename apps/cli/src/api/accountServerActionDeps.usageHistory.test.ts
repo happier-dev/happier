@@ -83,7 +83,11 @@ describe('headless Usage History Account transport', () => {
             requestEnvelopeDigest: 'a'.repeat(43), target,
         } });
         const isCurrent = async () => true;
-        const projection = { accountId: 'requester', serverId: 'home', accountEncryptionMode: accountMode, isCurrent };
+        // Usage History is admitted through the signed root's requester transport facet alone;
+        // it must never reach the projection's Project-row or artifact ports.
+        const unconsumed = (): never => { throw new Error('Usage History consumed a requester port it does not own'); };
+        const projection = { accountId: 'requester', serverId: 'home', accountEncryptionMode: accountMode, isCurrent,
+            projectAccountRowCipher: { seal: unconsumed, open: unconsumed }, readArtifact: async () => unconsumed() };
         Object.defineProperty(projection, requesterActionContext, { value: {
             authorization: root, credentials: requester, serverHttpBaseUrl: origin, isCurrent,
             resolveEncryption: createRequesterEncryptionResolver(requester, 'home', isCurrent),

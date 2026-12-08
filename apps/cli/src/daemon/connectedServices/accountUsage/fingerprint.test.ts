@@ -190,4 +190,18 @@ describe('provider account usage material fingerprint', () => {
             ),
         );
     });
+
+    it('keys rotated content custody by its current content root', async () => {
+        const module = await loadFingerprintModule();
+        expect(module).not.toBeNull();
+        const fingerprintFor = (root: number) => module!.computeProviderAccountUsageSnapshotFingerprint(createSnapshot(),
+            module!.deriveProviderAccountUsageFingerprintKey({
+                credentials: { token: 'token', encryption: { type: 'rotatedContent',
+                    contentRoot: new Uint8Array(32).fill(root), recoveryLocator: new Uint8Array(32).fill(9) } },
+                serverScope: 'server-a', accountScope: 'account-a',
+            }));
+
+        expect(fingerprintFor(1)).toBe(fingerprintFor(1));
+        expect(fingerprintFor(1)).not.toBe(fingerprintFor(2));
+    });
 });

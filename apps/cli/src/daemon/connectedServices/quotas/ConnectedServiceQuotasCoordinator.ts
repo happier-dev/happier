@@ -1,4 +1,4 @@
-import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { normalizeAcquiredProviderAccountUsageSnapshot, type AcquiredProviderAccountUsageSnapshot } from '../accountUsage/acquiredSnapshot';
 import { createHash } from 'node:crypto';
 import { setTimeout, clearTimeout } from 'node:timers';
@@ -1525,8 +1525,7 @@ export class ConnectedServiceQuotasCoordinator {
   }
 
   private resolveCredentialOpenMaterial(): QuotaCredentialOpenMaterial | null {
-    const material = resolveCliAccountScopedCryptoMaterial(this.credentials);
-    return material?.type === 'contentRoot' ? null : material;
+    return resolveCliAccountScopedPredecessorMaterial(this.credentials);
   }
 
   private buildRecoveryCreditConsumeLedgerKey(input: Readonly<{

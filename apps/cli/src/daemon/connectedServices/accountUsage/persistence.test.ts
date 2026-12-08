@@ -432,7 +432,8 @@ describe('provider account usage persistence scheduler', () => {
 
             expect(writeQualifiedProviderAccountUsage).toHaveBeenCalledWith({
                 token: 'token',
-                material: credentials.encryption,
+                // Only the custody projection's open material reaches the writer, never the stored public key.
+                material: { type: 'dataKey', machineKey: encryption.machineKey },
                 write: expect.objectContaining({
                     payloadMode: 'sealed_account_scoped_v1',
                     sealedPayload: {

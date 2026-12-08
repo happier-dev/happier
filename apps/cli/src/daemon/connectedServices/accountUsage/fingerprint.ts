@@ -3,6 +3,7 @@ import { createHash, createHmac, hkdfSync } from 'node:crypto';
 import type { ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol';
 import { serializeProviderAccountUsageSnapshotMaterialV1 } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { serializeProviderAccountUsageHistoryMaterialV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
+import { resolveCliCurrentAccountKeyMaterial } from '@/auth/accountScopedCryptoMaterial';
 import type { StoredCredentials } from '@/persistence';
 
 export type ProviderAccountUsageFingerprintKey = Uint8Array;
@@ -33,11 +34,8 @@ export function deriveProviderAccountUsageFingerprintKey(input: Readonly<{
 }>): ProviderAccountUsageFingerprintKey {
   // Plain-account fingerprints are dedupe metadata, not ciphertext integrity.
   // Keep their public, scope-derived key independent of the rotating bearer token.
-  const sourceMaterial = input.credentials.encryption
-    ? input.credentials.encryption.type === 'legacy'
-      ? input.credentials.encryption.secret
-      : input.credentials.encryption.machineKey
-    : createHash('sha256')
+  const sourceMaterial = resolveCliCurrentAccountKeyMaterial(input.credentials)
+    ?? createHash('sha256')
         .update(
           `plain:${input.serverScope}:${input.accountScope}:${PROVIDER_ACCOUNT_USAGE_FINGERPRINT_INFO}`,
           'utf8',
