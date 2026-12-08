@@ -167,7 +167,8 @@
         "APP_ENV": "preview",
         "HAPPIER_ANDROID_APK_ARCHS": "arm64-v8a",
         "HAPPIER_ANDROID_ENABLE_MINIFY": "1",
-        "HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES": "1"
+        "HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES": "1",
+        "HAPPIER_ANDROID_BUILD_ARCHS": "armeabi-v7a,arm64-v8a"
       }
     },
     "preview-apk": {
@@ -201,7 +202,8 @@
         "APP_ENV": "production",
         "HAPPIER_ANDROID_APK_ARCHS": "arm64-v8a",
         "HAPPIER_ANDROID_ENABLE_MINIFY": "1",
-        "HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES": "1"
+        "HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES": "1",
+        "HAPPIER_ANDROID_BUILD_ARCHS": "armeabi-v7a,arm64-v8a"
       }
     },
     "production-preview": {
@@ -222,7 +224,8 @@
         "EXPO_APP_BUNDLE_ID": "dev.happier.app",
         "HAPPIER_ANDROID_APK_ARCHS": "arm64-v8a",
         "HAPPIER_ANDROID_ENABLE_MINIFY": "1",
-        "HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES": "1"
+        "HAPPIER_ANDROID_ENABLE_SHRINK_RESOURCES": "1",
+        "HAPPIER_ANDROID_BUILD_ARCHS": "armeabi-v7a,arm64-v8a"
       }
     },
     "production-apk": {
