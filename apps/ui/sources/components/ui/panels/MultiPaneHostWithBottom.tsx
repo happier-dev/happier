@@ -97,7 +97,7 @@ export const MultiPaneHostWithBottom = React.memo((props: MultiPaneHostWithBotto
 
         return {
             present,
-            node: present ? nodeRef.current : null,
+            node: targetOpen ? node : (present ? nodeRef.current : null),
             progress,
         };
     };

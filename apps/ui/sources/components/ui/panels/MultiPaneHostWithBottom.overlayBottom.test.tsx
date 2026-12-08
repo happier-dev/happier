@@ -91,6 +91,48 @@ describe('MultiPaneHostWithBottom (overlayBottom)', () => {
         expect(onCloseRight).toHaveBeenCalledTimes(0);
     });
 
+    it('keeps the bottom pane mounted when resizing between docked and overlay', async () => {
+        let nextInstance = 0;
+        function Terminal() {
+            const [instance] = React.useState(() => ++nextInstance);
+            return React.createElement('Bottom', { testID: `bottom-instance-${instance}` });
+        }
+        const renderHost = (bottomPresentation: 'docked' | 'overlay') => (
+            <MultiPaneHostWithBottom
+                main={<Main />}
+                rightPane={null}
+                detailsPane={null}
+                layout={{ kind: 'single', right: 'hidden', details: 'hidden' }}
+                rightDockWidthPx={360}
+                detailsDockWidthPx={520}
+                onCloseRight={() => {}}
+                onCloseDetails={() => {}}
+                onCommitRightDockWidthPx={() => {}}
+                onCommitDetailsDockWidthPx={() => {}}
+                bottomPane={<Terminal />}
+                bottomPresentation={bottomPresentation}
+                bottomDockHeightPx={320}
+                bottomDockMinHeightPx={200}
+                bottomDockMaxHeightPx={600}
+                onCloseBottom={() => {}}
+                onCommitBottomDockHeightPx={() => {}}
+            />
+        );
+
+        const screen = await renderScreen(renderHost('docked'));
+        expect(screen.findByTestId('bottom-instance-1')).toBeTruthy();
+
+        await act(async () => screen.tree.update(renderHost('overlay')));
+        expect(screen.findByTestId('multi-pane-bottom-overlay-pane')).toBeTruthy();
+        expect(screen.findByTestId('bottom-instance-1')).toBeTruthy();
+
+        await act(async () => screen.tree.update(renderHost('docked')));
+        expect(screen.findByTestId('multi-pane-bottom-dock')).toBeTruthy();
+        expect(screen.findByTestId('bottom-instance-1')).toBeTruthy();
+
+        await screen.unmount();
+    });
+
     it('keeps the overlay bottom resizable', async () => {
         const screen = await renderScreen(<MultiPaneHostWithBottom
                     main={<Main />}

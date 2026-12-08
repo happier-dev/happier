@@ -200,6 +200,7 @@ test.describe('ui e2e: provider settings auth status', () => {
           ...process.env,
           CI: '1',
           HOME: cliHomeDir,
+          USERPROFILE: cliHomeDir,
           HAPPIER_HOME_DIR: cliHomeDir,
           HAPPIER_SERVER_URL: server.baseUrl,
           HAPPIER_WEBAPP_URL: uiBaseUrl,
@@ -232,9 +233,15 @@ test.describe('ui e2e: provider settings auth status', () => {
         .toMatch(/Unknown|Logged out/);
       await expect(page.getByTestId('settings-provider-auth-check-now')).toBeVisible();
       await expect(page.getByTestId('settings-provider-auth-login')).toBeVisible();
+      await page.setViewportSize({ width: 390, height: 1000 });
       await page.getByTestId('settings-provider-auth-device-code').click();
+      await expect(page.getByTestId('multi-pane-bottom-dock')).toBeVisible();
       await expect(page.getByTestId('provider-auth-terminal-url-banner'))
         .toContainText('https://example.test/fake-codex-device-auth', { timeout: 60_000 });
+      await page.setViewportSize({ width: 390, height: 590 });
+      await expect(page.getByTestId('multi-pane-bottom-overlay-pane')).toBeVisible();
+      await expect(page.getByTestId('provider-auth-terminal-url-banner'))
+        .toContainText('https://example.test/fake-codex-device-auth');
       await page.getByTestId('provider-auth-terminal-surface').locator('.xterm-helper-textarea').press('Enter');
       await expect(page.getByTestId('provider-auth-terminal-root')).toHaveCount(0, { timeout: 30_000 });
       await expect(authStatus).toContainText('Logged in', { timeout: 60_000 });
