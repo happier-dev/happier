@@ -1,5 +1,6 @@
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createMachineFixture, createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainAccountEncryptionCurrentnessHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { pluginArtifactTransferDaemonState } from '@/dev/testkit/harness/pluginArtifactTransferBoundary';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -20,6 +21,7 @@ import { PluginReleaseFactsV1Schema, PluginMachineMaterializationV1Schema } from
 import { DaemonPluginUiArtifactBytesReadRequestSchema, DaemonPluginUiArtifactBytesReadResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 const assetIo = vi.hoisted(() => ({ read: vi.fn<(id: number) => Promise<Uint8Array>>() }));
+const accountByteHome = vi.hoisted(() => ({ homeId: 'srv_account_byte_supplier', accountId: 'account-byte-owner' }));
 const rpcIo = vi.hoisted(() => ({ request: vi.fn<(input: Readonly<{
     machineId: string; serverId?: string | null; method: string; payload: unknown;
 }>) => Promise<unknown>>(async () => ({ ok: false, code: 'artifact_unavailable', diagnostics: [] })) }));
@@ -64,7 +66,7 @@ vi.mock('expo-file-system', () => ({ File: class {
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
     const { createServerScopedMachineRpcBoundaryMock } = await import('@/dev/testkit/mocks/serverScopedRpc');
     const { createPluginArtifactTransferBoundary } = await import('@/dev/testkit/harness/pluginArtifactTransferBoundary');
-    const artifacts = createPluginArtifactTransferBoundary(input => rpcIo.request(input));
+    const artifacts = createPluginArtifactTransferBoundary(input => rpcIo.request(input), accountByteHome);
     return createServerScopedMachineRpcBoundaryMock(input => {
         if (artifacts.handles(input.method)) return artifacts.request(input);
         throw new Error(`Unexpected executable Artifact RPC: ${input.method}`);
@@ -167,7 +169,7 @@ afterEach(() => {
 it('admits unused Account callbacks without acquiring bytes and acquires once on the first Resource read', async () => {
     const { manifest, graph, bytes } = authoredAccountArtifact;
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://account-byte-home.test',
-        accountId: 'account-byte-owner', serverIdentityId: 'srv_account_byte_supplier',
+        accountId: accountByteHome.accountId, serverIdentityId: accountByteHome.homeId,
         configureSocket: configureConnectedServerSocketBoundary,
         request: async (url, init) => {
             const path = new URL(String(url)).pathname;
@@ -178,10 +180,11 @@ it('admits unused Account callbacks without acquiring bytes and acquires once on
             }
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
-            return createPlainMachineReadHttpResponseFixture(path, init, 'account-byte-owner', { daemonState: pluginArtifactTransferDaemonState });
+            return createPlainAccountEncryptionCurrentnessHttpResponse(path)
+                ?? createPlainMachineReadHttpResponseFixture(path, init, accountByteHome.accountId, { daemonState: pluginArtifactTransferDaemonState });
         } });
     onTestFinished(() => connection.dispose());
-    const scope = { serverId: connection.serverId, accountId: 'account-byte-owner' };
+    const scope = { serverId: connection.serverId, accountId: accountByteHome.accountId };
     const { storage } = await import('@/sync/domains/state/storage');
     storage.getState().applyMachines([createMachineFixture({ id: 'installed-byte-supplier', activeAt: Date.now(),
         daemonState: pluginArtifactTransferDaemonState })], false, { sourceServerId: scope.serverId });
@@ -197,7 +200,7 @@ it('admits unused Account callbacks without acquiring bytes and acquires once on
     const release = PluginReleaseFactsV1Schema.parse({ ref: { pluginId: manifest.id, version: manifest.version },
         archiveDigestSha256: `sha256:${'f'.repeat(64)}`, normalizedManifest: manifest,
         collectionContracts: [], uiSlots: slots, packageAssetArchive: { archiveDigestSha256: `sha256:${'e'.repeat(64)}`, resources: [] } });
-    const materialization = PluginMachineMaterializationV1Schema.parse({ serverIdentityId: 'srv_account_byte_supplier',
+    const materialization = PluginMachineMaterializationV1Schema.parse({ serverIdentityId: accountByteHome.homeId,
         machineId: 'installed-byte-supplier', materializationId: 'external-installation', pluginId: manifest.id,
         version: manifest.version, sourceClass: 'versionedArchive', portableRelease: true,
         archiveDigestSha256: release.archiveDigestSha256, uiArtifacts: slots.map(({ artifactGraph: _graph, ...slot }) => slot),
@@ -224,7 +227,8 @@ it('admits unused Account callbacks without acquiring bytes and acquires once on
         expect(input.machineId).toBe(materialization.machineId);
         expect(input.serverId).toBe(scope.serverId);
         const request = DaemonPluginUiArtifactBytesReadRequestSchema.parse(input.payload);
-        expect(request.cacheIdentity.artifactDigest).toBe(graph.digest);
+        expect(request).toMatchObject({ machineId: materialization.machineId, artifactFamily: 'reactNative',
+            cacheIdentity: { artifactDigest: graph.digest } });
         return byteResponse;
     });
     const host = createPluginUiExecutableModuleHost();
@@ -253,11 +257,10 @@ it('admits unused Account callbacks without acquiring bytes and acquires once on
             readAction: async () => { throw new Error('Unused'); }, observeAction: async () => { throw new Error('Unused'); },
         };
         expect(await runtime.read(options)).toBe(JSON.stringify(context));
-        const reads = rpcIo.request.mock.calls.length;
-        expect(reads).toBeGreaterThan(0);
+        expect(rpcIo.request).toHaveBeenCalledTimes(1);
         const observation = await runtime.observe(() => {}, options);
         expect(await runtime.read(options)).toBe(JSON.stringify(context));
-        expect(rpcIo.request).toHaveBeenCalledTimes(reads);
+        expect(rpcIo.request).toHaveBeenCalledTimes(1);
         await observation.dispose();
     } finally {
         current = false;
