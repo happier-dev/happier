@@ -27,11 +27,11 @@ export { createReactNativeAppStateEmitter, reactNativeWebAppState };
 // bypassing it, while reusable runtime factories stay framework-independent.
 const loadReactNativeStub: TestReactNativeStubLoader = () => vi.importActual<typeof import('../../reactNativeStub')>('@/dev/reactNativeStub');
 
-export function createReactNativeWebMock(overrides?: TestReactNativeOverrides) {
+export function createReactNativeWebMock(overrides?: TestReactNativeOverrides): ReturnType<typeof createReactNativeWebRuntime> {
     return createReactNativeWebRuntime(overrides, loadReactNativeStub);
 }
 
-export function installReactNativeWebMock(overrides?: TestReactNativeOverrides) {
+export function installReactNativeWebMock(overrides?: TestReactNativeOverrides): ReturnType<typeof installReactNativeWebRuntime> {
     return installReactNativeWebRuntime(overrides, loadReactNativeStub);
 }
 
@@ -65,7 +65,7 @@ export function createMeasuredViewMock(
 export function createReactNativeNativeMock(
     options: Readonly<{ platformOS: TestReactNativeNativeMockPlatformOS }>,
     overrides?: TestReactNativeOverrides,
-) {
+): ReturnType<typeof createReactNativeNativeRuntime> {
     return createReactNativeNativeRuntime(options, overrides, loadReactNativeStub);
 }
 

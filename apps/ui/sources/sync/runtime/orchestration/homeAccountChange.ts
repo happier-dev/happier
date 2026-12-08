@@ -252,6 +252,7 @@ type HomeAccountChangeDetails = Readonly<{
     workflowTriggersAffect?: boolean;
     workflowDefinitionsAffect?: boolean;
     workflowPluginSourcesAffect?: boolean;
+    automationRunsAffect?: HomeAccountChangeEvent['automationRunsAffect'];
     workflowDefinitionAutomationIds?: readonly string[];
     deletedWorkflowDefinitionIds?: readonly string[];
     deletedArtifactTitles?: Readonly<Record<string, string>>;
