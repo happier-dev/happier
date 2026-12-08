@@ -4,10 +4,12 @@ import type { Prisma } from "@prisma/client";
 import { type SessionOrganizationSnapshotRequest } from '@happier-dev/protocol/sessions/organization/snapshot';
 
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { buildSessionAccessWhere } from "@/app/session/access/sessionAccessWhere";
+import { SESSION_ACCESS_SESSION_BATCH_SIZE } from "@/app/session/access/sessionAccess";
 import {
     createSessionOrganizationSnapshot,
     mapSessionAttentionStanding,
@@ -34,17 +36,19 @@ export async function fetchSessionTagAssignmentsForAdmittedSessionsInTx(
     accountId: string,
     sessionIds: readonly string[],
 ): Promise<ReadonlyMap<string, readonly string[]>> {
-    if (sessionIds.length === 0) return new Map();
-    const assignments = await reader.sessionTagAssignment.findMany({
-        where: { accountId, sessionId: { in: [...sessionIds] } },
-        orderBy: [{ sessionId: 'asc' }, { tagId: 'asc' }],
-        select: { sessionId: true, tagId: true },
-    });
     const result = new Map<string, string[]>();
-    for (const assignment of assignments) {
-        const tags = result.get(assignment.sessionId) ?? [];
-        tags.push(assignment.tagId);
-        result.set(assignment.sessionId, tags);
+    const ids = [...new Set(sessionIds)].sort();
+    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 3 })) {
+        const assignments = await reader.sessionTagAssignment.findMany({
+            where: { accountId, sessionId: { in: [...chunk] } },
+            orderBy: [{ sessionId: 'asc' }, { tagId: 'asc' }],
+            select: { sessionId: true, tagId: true },
+        });
+        for (const assignment of assignments) {
+            const tags = result.get(assignment.sessionId) ?? [];
+            tags.push(assignment.tagId);
+            result.set(assignment.sessionId, tags);
+        }
     }
     return result;
 }
@@ -83,18 +87,20 @@ export async function fetchSessionFolderAssignmentsForSessions(params: Readonly<
 
     return await captureReadSnapshot(async (tx) => {
         const sessionWhere = await buildSessionAccessWhere({ tx, accountId: params.accountId, capability: 'readTranscript', mode: 'effective_access_v1', authentication: params.authentication });
-        return await tx.sessionFolderAssignment.findMany({
-            where: {
-                accountId: params.accountId,
-                sessionId: { in: [...params.sessionIds] },
-                session: sessionWhere,
-            },
-            orderBy: { sessionId: "asc" },
-            select: {
-                sessionId: true,
-                folderId: true,
-            },
-        });
+        const ids = [...new Set(params.sessionIds)].sort();
+        const assignments: SessionFolderAssignmentRecord[] = [];
+        for (let offset = 0; offset < ids.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
+            assignments.push(...await tx.sessionFolderAssignment.findMany({
+                where: {
+                    accountId: params.accountId,
+                    sessionId: { in: ids.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE) },
+                    session: sessionWhere,
+                },
+                orderBy: { sessionId: "asc" },
+                select: { sessionId: true, folderId: true },
+            }));
+        }
+        return assignments;
     });
 }
 
@@ -157,6 +163,59 @@ function createTagAssignmentWhere(sessionWhere: Prisma.SessionWhereInput, params
                 ? { OR: scopedPredicates }
                 : { sessionId: { in: [] } }),
     };
+}
+
+async function readScopedOrganizationAssignments<Row>(input: Readonly<{
+    sessionIds: readonly string[];
+    selectedIds: readonly string[];
+    includeAll: boolean;
+    read(sessionIds: string[], selectedIds: string[]): Promise<Row[]>;
+    identity(row: Row): string;
+    compare(left: Row, right: Row): number;
+}>): Promise<Row[]> {
+    if (input.includeAll) return await input.read([], []);
+    const distinctSessionIds = [...new Set(input.sessionIds)];
+    const distinctSelectedIds = [...new Set(input.selectedIds)];
+    if (distinctSessionIds.length + distinctSelectedIds.length <= SESSION_ACCESS_SESSION_BATCH_SIZE) {
+        return await input.read(distinctSessionIds, distinctSelectedIds);
+    }
+    const selectors = [
+        ...distinctSessionIds.map(id => ({ kind: "session" as const, id })),
+        ...distinctSelectedIds.map(id => ({ kind: "scope" as const, id })),
+    ];
+
+    const rows = new Map<string, Row>();
+    for (let offset = 0; offset < selectors.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
+        const sessionIds: string[] = [];
+        const selectedIds: string[] = [];
+        for (const selector of selectors.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE)) {
+            (selector.kind === "session" ? sessionIds : selectedIds).push(selector.id);
+        }
+        for (const row of await input.read(sessionIds, selectedIds)) rows.set(input.identity(row), row);
+    }
+    return [...rows.values()].sort(input.compare);
+}
+
+async function readOrganizationOrderEntriesInTx(tx: Tx, accountId: string, orderScopes: SessionOrganizationSnapshotRequest["orderScopes"]) {
+    const read = (scopes?: Prisma.SessionOrganizationOrderEntryWhereInput[]) => tx.sessionOrganizationOrderEntry.findMany({
+        where: { accountId, ...(scopes ? { OR: scopes } : {}) },
+        orderBy: [{ scopeKind: "asc" }, { scopeHash: "asc" }, { sortKey: "asc" }],
+        select: { scopeKind: true, scopeKey: true, itemKind: true, itemKey: true, sortKey: true },
+    });
+    if (orderScopes.length === 0) return await read();
+
+    const scopes = [...new Map(orderScopes.map(({ scopeKind, scopeKey }) => {
+        const scopeHash = hashSessionOrganizationKey(scopeKey);
+        return [JSON.stringify([scopeKind, scopeKey]), { scopeKind, scopeHash, scopeKey }] as const;
+    })).values()];
+    scopes.sort((left, right) => left.scopeKind.localeCompare(right.scopeKind) ||
+        (left.scopeHash < right.scopeHash ? -1 : left.scopeHash > right.scopeHash ? 1 : 0));
+    const entries: Awaited<ReturnType<typeof read>> = [];
+    // Three exact scope operands, plus the Account and Prisma's pagination operand.
+    for (const batch of portableQueryChunks({ values: scopes, bindingsPerValue: 3, fixedBindings: 2 })) {
+        entries.push(...await read([...batch]));
+    }
+    return entries;
 }
 
 async function readOrganizationFolders(tx: Tx, accountId: string) {
@@ -836,10 +895,17 @@ export async function fetchSessionOrganizationSnapshot(params: Readonly<{
                     ? readOrganizationFolders(tx, params.accountId)
                     : Promise.resolve([]),
             shouldReadFolderAssignments
-                ? tx.sessionFolderAssignment.findMany({
-                    where: createFolderAssignmentWhere(sessionWhere, params),
-                    orderBy: { sessionId: "asc" },
-                    select: { sessionId: true, folderId: true },
+                ? readScopedOrganizationAssignments({
+                    sessionIds: params.request.assignmentSessionIds,
+                    selectedIds: params.request.folderIds,
+                    includeAll: params.request.includeAllFolderAssignments,
+                    read: (assignmentSessionIds, folderIds) => tx.sessionFolderAssignment.findMany({
+                        where: createFolderAssignmentWhere(sessionWhere, { ...params, request: { ...params.request, assignmentSessionIds, folderIds } }),
+                        orderBy: { sessionId: "asc" },
+                        select: { sessionId: true, folderId: true },
+                    }),
+                    identity: row => row.sessionId,
+                    compare: (left, right) => left.sessionId.localeCompare(right.sessionId),
                 })
                 : Promise.resolve([]),
             pgBundle
@@ -860,30 +926,22 @@ export async function fetchSessionOrganizationSnapshot(params: Readonly<{
                     })
                     : Promise.resolve([]),
             shouldReadTagAssignments
-                ? tx.sessionTagAssignment.findMany({
-                    where: createTagAssignmentWhere(sessionWhere, params),
-                    orderBy: [{ sessionId: "asc" }, { tagId: "asc" }],
-                    select: { sessionId: true, tagId: true },
+                ? readScopedOrganizationAssignments({
+                    sessionIds: params.request.assignmentSessionIds,
+                    selectedIds: params.request.tagIds,
+                    includeAll: params.request.includeAllTagAssignments,
+                    read: (assignmentSessionIds, tagIds) => tx.sessionTagAssignment.findMany({
+                        where: createTagAssignmentWhere(sessionWhere, { ...params, request: { ...params.request, assignmentSessionIds, tagIds } }),
+                        orderBy: [{ sessionId: "asc" }, { tagId: "asc" }],
+                        select: { sessionId: true, tagId: true },
+                    }),
+                    identity: row => JSON.stringify([row.sessionId, row.tagId]),
+                    compare: (left, right) => left.sessionId.localeCompare(right.sessionId) || left.tagId.localeCompare(right.tagId),
                 })
                 : Promise.resolve([]),
             pgBundle && includeAllOrderEntries
                 ? Promise.resolve(pgBundle.orderEntries)
-                : tx.sessionOrganizationOrderEntry.findMany({
-                    where: {
-                        accountId: params.accountId,
-                        ...(params.request.orderScopes.length > 0
-                            ? {
-                                OR: params.request.orderScopes.map((scope) => ({
-                                    scopeKind: scope.scopeKind,
-                                    scopeHash: hashSessionOrganizationKey(scope.scopeKey),
-                                    scopeKey: scope.scopeKey,
-                                })),
-                            }
-                            : {}),
-                    },
-                    orderBy: [{ scopeKind: "asc" }, { scopeHash: "asc" }, { sortKey: "asc" }],
-                    select: { scopeKind: true, scopeKey: true, itemKind: true, itemKey: true, sortKey: true },
-                }),
+                : readOrganizationOrderEntriesInTx(tx, params.accountId, params.request.orderScopes),
             pgBundle
                 ? Promise.resolve(pgBundle.labels)
                 : params.request.includeLabels
