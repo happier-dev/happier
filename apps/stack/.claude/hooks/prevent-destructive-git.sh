@@ -2,7 +2,7 @@
 # Hook: prevent-destructive-git
 # Type: PreToolUse
 # Description: Block destructive git commands unless explicitly approved.
-# Blocking: YES
+# Blocking: YES (exit 2 + stderr, see https://code.claude.com/docs/en/hooks)
 
 set -u
 
@@ -20,12 +20,12 @@ if (typeof value === "string") process.stdout.write(value);
 ' "$expression" <<<"$INPUT" 2>/dev/null || true
 }
 
-TOOL_NAME=$(json_field 'tool')
+TOOL_NAME=$(json_field 'tool_name')
 if [[ "$TOOL_NAME" != "Bash" ]]; then
   exit 0
 fi
 
-COMMAND=$(json_field 'args.command')
+COMMAND=$(json_field 'tool_input.command')
 if [[ -z "$COMMAND" ]]; then
   exit 0
 fi
@@ -48,9 +48,9 @@ if [[ -z "$MATCHED" ]]; then
   exit 0
 fi
 
-cat <<EOF
+cat >&2 <<EOF
 
-❌ BLOCKED: destructive git command detected
+BLOCKED: destructive git command detected
 
 Command:
   $COMMAND
@@ -60,8 +60,7 @@ Matched:
 
 Repo policy: do not discard, revert, or clean unrelated/uncommitted work unless the user explicitly asked for that exact destructive action.
 
-If this destructive operation is truly required, ask for explicit approval first. After approval, re-run with:
-  export ALLOW_DESTRUCTIVE_GIT=1
+If this destructive operation is truly required, ask for explicit approval first. After approval, the user must start Claude Code with ALLOW_DESTRUCTIVE_GIT=1 set in its environment (an export inside Claude's own shell does not reach this hook).
 
 Prefer inspection commands when possible:
   git status --porcelain
@@ -69,4 +68,5 @@ Prefer inspection commands when possible:
 
 EOF
 
-exit 1
+# Exit code 2 is the blocking exit code for PreToolUse hooks; exit 1 would let the command run.
+exit 2
