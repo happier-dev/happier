@@ -290,10 +290,14 @@ describe('external Resource Action composition', () => {
             expect(firstResourceSignal.aborted).toBe(false);
             expect(installedWatches).toBe(1);
 
+            // Metadata updates deliberately keep the cached value. Invalidate the
+            // source row at the same revision and join its in-flight refresh.
             holdNative = true;
+            for (const notify of [...sourceRowListeners]) notify();
             const lateRead = read();
             const lateOutcome = lateRead.then(value => ({ kind: 'value' as const, value }), error => ({ kind: 'error' as const, error }));
-            await nativePending;
+            const firstOutcome = await Promise.race([nativePending.then(() => ({ kind: 'started' as const })), lateOutcome]);
+            expect(firstOutcome).toEqual({ kind: 'started' });
             profile = { ...profile, credentialRevision: 'csr_bcdefghijklmnopqrstuvw' };
             invalidateProfiles();
             await vi.waitFor(() => expect(firstActionSignal.aborted).toBe(true));
