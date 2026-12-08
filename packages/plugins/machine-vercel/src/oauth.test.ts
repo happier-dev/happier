@@ -58,7 +58,7 @@ describe('Sign in with Vercel (public PKCE client on the daemon)', () => {
     expect(mode).toMatchObject({
       kind: 'oauthAuthorizationCode',
       pkce: 'required',
-      scopes: ['openid', 'email', 'profile', 'offline_access'],
+      scopes: ['openid', 'offline_access'],
       postAuthenticationFieldIds: ['teamId', 'projectId'],
     });
     expect(mode).not.toHaveProperty('callbackUrl');
@@ -71,7 +71,7 @@ describe('Sign in with Vercel (public PKCE client on the daemon)', () => {
   ] as const)(
     'begins a %s with the Home public client and PKCE (prompt=consent: %s)',
     async (attempt, consent) => {
-      const h = await harness({ attempt, publicClientScopes: ['openid', 'offline_access'] });
+      const h = await harness({ attempt, publicClientScopes: ['openid', 'email', 'profile', 'offline_access'] });
       const result = await h.mode.begin(
         { callbackUrl, state: 'attempt-1.nonce', pkce },
         h.authentication,

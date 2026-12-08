@@ -49,6 +49,7 @@ export const VERCEL_OAUTH_ISSUER = 'https://vercel.com';
 const tokenUrl = `${origin}/login/oauth/token`;
 const userinfoUrl = `${origin}/login/oauth/userinfo`;
 const revokeUrl = `${origin}/login/oauth/token/revoke`;
+export const vercelOAuthScopes = ['openid', 'offline_access'] as const;
 
 type Context =
   | ConnectedAccountAuthenticationContext
@@ -352,11 +353,14 @@ export const vercelOAuthMode: Extract<
       if (!selected || !validToken(selected.clientId)) {
         return publicOAuthClientUnavailable('Vercel', 'vercel_oauth_public_client_unavailable');
       }
+      if (!vercelOAuthScopes.every(scope => selected.scopes.includes(scope))) {
+        return publicOAuthClientUnavailable('Vercel', 'vercel_oauth_public_client_unavailable');
+      }
       // Owner ruling 2026-11-18: ask for consent only when reconnecting.
       const authorizationUrl = buildOAuthAuthorizationCodeUrl(
         `${VERCEL_OAUTH_ISSUER}/oauth/authorize`,
         input,
-        selected,
+        { ...selected, scopes: [...vercelOAuthScopes] },
         context.attempt.kind === 'reconnect' ? 'consent' : undefined,
       );
       if (authorizationUrl === null)

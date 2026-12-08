@@ -11,6 +11,7 @@ import {
   type MachineProvisionerAuthorDefinitionV1, type MachineProvisionerOptionsResultV1,
 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { ACCOUNT_ID, connectedAccountPortableRuntime, connectedAccountRuntime } from './account.js';
+import { vercelOAuthScopes } from './oauth.js';
 import { ACCOUNT_PURPOSE, nativeFetch, PROJECT_REQUIRED, readAccountScope } from './machine/credentials.js';
 import { createVercelNativeClient } from './machine/nativeClient.js';
 import { createVercelPreparationClient, VERCEL_PREPARATION_HOME, VercelPreparationInputSchema, VercelPreparedArtifactSchema, VercelPreparationOperationSchema, PREPARATION_SCHEMAS } from './machine/preparation.js';
@@ -76,7 +77,7 @@ export const PLUGIN = definePlugin({
     declaration: { title: label('account'), description: 'Saved to your Happier account for deploys and sandboxes from any of your signed-in machines.', ui: { category: 'cloud-machines', shortName: 'Vercel' }, capabilities: ['usage'], authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'oauth', modes: [{
       // No callbackUrl: the attempt uses the Home's Connected Account relay. The Home advertises the public client.
-      id: 'oauth', kind: 'oauthAuthorizationCode', credentialKind: 'oauth', title: label('signIn'), scopes: ['openid', 'email', 'profile', 'offline_access'], pkce: 'required',
+      id: 'oauth', kind: 'oauthAuthorizationCode', credentialKind: 'oauth', title: label('signIn'), scopes: [...vercelOAuthScopes], pkce: 'required',
       outcomeReconciliation: 'none', postAuthenticationFieldIds: ['teamId', 'projectId'],
       configuration: { scope: 'account', changeBehavior: 'reconnect', scopeSelectionFieldId: scopeFields[0].id, fields: [
         { ...scopeFields[0], description: label('signInTeamIdDescription') }, scopeFields[1],
