@@ -5,7 +5,14 @@ import { AccountPlanResponseV1Schema, AlwaysOnAddOnSetInputV1Schema, AlwaysOnAdd
   AlwaysOnServerEnrollmentSetInputV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema,
   PlanResetRedeemByGrantInputV1Schema, PlanResetRedeemResultV1Schema } from '../../plans/accountPlanV1.js';
 import { ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1,
-  HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1, PLANS_RESET_REDEEM_ACTION_ID } from '../actionIds.js';
+  HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1, MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
+  MACHINE_MAINTENANCE_SET_ACTION_ID_V1, PLANS_RESET_REDEEM_ACTION_ID } from '../actionIds.js';
+import {
+  MachineMaintenanceGetInputV1Schema,
+  MachineMaintenanceGetResultV1Schema,
+  MachineMaintenanceSetInputV1Schema,
+  MachineMaintenanceSetResultV1Schema,
+} from '../../machines/maintenanceWindowV1.js';
 import { HomeMonitorPlacementSetInputV1Schema, HomeMonitorPlacementSetResultV1Schema } from '../../automations/automationApiV3.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
 import { SupporterCodeV1Schema } from '../../plans/supporterV1.js';
@@ -68,6 +75,40 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     inputHints: { fields: [
       { path: 'machineId', title: 'Machine', widget: 'text', required: true },
       { path: 'enabled', title: 'Enable Always-On', widget: 'boolean', required: true },
+    ] },
+  }),
+  homeDomainActionRow({
+    id: MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
+    title: 'Get Machine maintenance policy',
+    description: 'Read the configured maintenance window and standing update/reboot grants for a Machine.',
+    approval: { result: 'required' },
+    safety: 'safe',
+    sideEffectClass: 'read',
+    mcp: true,
+    cliPath: ['machines', 'maintenance', 'get'],
+    path: '/v1/machines/maintenance/get',
+    inputSchema: MachineMaintenanceGetInputV1Schema,
+    outputSchema: MachineMaintenanceGetResultV1Schema,
+    inputHints: { fields: [
+      { path: 'machineId', title: 'Machine', widget: 'text', required: true },
+    ] },
+  }),
+  homeDomainActionRow({
+    id: MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
+    title: 'Set Machine maintenance policy',
+    description: 'Set the maintenance window and standing reboot, OS update, and Happier update grants for a Machine.',
+    approval: { result: 'required' },
+    approvalPolicy: { agentDefault: 'authority' },
+    safety: 'safe',
+    sideEffectClass: 'write',
+    cliPath: ['machines', 'maintenance', 'set'],
+    path: '/v1/machines/maintenance/set',
+    inputSchema: MachineMaintenanceSetInputV1Schema,
+    outputSchema: MachineMaintenanceSetResultV1Schema,
+    inputHints: { fields: [
+      { path: 'machineId', title: 'Machine', widget: 'text', required: true },
+      { path: 'window', title: 'Maintenance window', widget: 'text' },
+      { path: 'grants', title: 'Standing maintenance grants', widget: 'text', required: true },
     ] },
   }),
   homeDomainActionRow({

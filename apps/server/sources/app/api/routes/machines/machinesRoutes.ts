@@ -66,6 +66,7 @@ import { registerMachineReplacementRoutes } from "./registerMachineReplacementRo
 import { registerMachineAdmissionRoutes } from "./registerMachineAdmissionRoutes";
 import { registerAlwaysOnServerEnrollmentRoutes } from './registerAlwaysOnServerEnrollmentRoutes';
 import { registerMachineRepairSetupReceiptRoute } from './registerMachineRepairSetupReceiptRoute';
+import { registerMachineMaintenanceRoutes } from './registerMachineMaintenanceRoutes';
 import { registerMachineSessionMessageReplyRoutes } from './registerMachineSessionMessageReplyRoutes';
 import { registerMachinePoolRoutes } from "./pools/registerMachinePoolRoutes";
 import { registerMachinePresetRoutes } from "./managed/registerMachinePresetRoutes";
@@ -293,6 +294,7 @@ export function machinesRoutes(app: Fastify) {
     registerMachineAdmissionRoutes(app);
     registerAlwaysOnServerEnrollmentRoutes(app);
     registerMachineRepairSetupReceiptRoute(app);
+    registerMachineMaintenanceRoutes(app);
     registerMachineSessionMessageReplyRoutes(app);
     registerMachineAccessRoutes(app);
     registerMachineReplacementRoutes(app);

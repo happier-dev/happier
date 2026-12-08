@@ -7,7 +7,9 @@ import { z } from '../zodRuntimePolicy.js';
 import { PublicProfilePreparedRequestV1Schema, PublicProfileMutationResultV1Schema,
   type PublicProfilePreparedRequestV1 } from '../account/publicProfilePublication.js';
 import { ACTION_ID_FAMILIES_V1, ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1,
-  COMMUNITY_INDEX_ACTION_IDS_V1, HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1 } from './actionIds.js';
+  COMMUNITY_INDEX_ACTION_IDS_V1, HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1,
+  MACHINE_MAINTENANCE_GET_ACTION_ID_V1, MACHINE_MAINTENANCE_SET_ACTION_ID_V1 } from './actionIds.js';
+import { MachineMaintenanceFailureV1Schema } from '../machines/maintenanceWindowV1.js';
 import { HomeMonitorPlacementSetFailureV1Schema } from '../automations/automationApiV3.js';
 import { AlwaysOnAddOnSetFailureV1Schema, AlwaysOnServerEnrollmentSetFailureV1Schema,
   PlanResetRedeemFailureV1Schema } from '../plans/accountPlanV1.js';
@@ -71,6 +73,8 @@ type AccountProfileHomeDomainActionIdV1 = Exclude<typeof ACTION_ID_FAMILIES_V1.a
 export const HOME_DOMAIN_ACTION_IDS_V1 = [
   ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1,
   ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1,
+  MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
+  MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
   HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1,
   USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1,
   PLANS_RESET_REDEEM_ACTION_ID,
@@ -98,6 +102,8 @@ export const HOME_DOMAIN_ACTION_IDS_V1 = [
 export type HomeDomainActionIdV1 =
   | typeof ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1
   | typeof ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1
+  | typeof MACHINE_MAINTENANCE_GET_ACTION_ID_V1
+  | typeof MACHINE_MAINTENANCE_SET_ACTION_ID_V1
   | typeof HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1
   | typeof USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1
   | typeof PLANS_RESET_REDEEM_ACTION_ID
@@ -132,6 +138,7 @@ const HOME_DOMAIN_ERROR_SCHEMAS_V1 = [
   ArtifactQuotaExceededV1Schema,
   AlwaysOnAddOnSetFailureV1Schema,
   AlwaysOnServerEnrollmentSetFailureV1Schema,
+  MachineMaintenanceFailureV1Schema,
   HomeMonitorPlacementSetFailureV1Schema,
   PlanResetRedeemFailureV1Schema,
   ReviewHumanErrorV1Schema,

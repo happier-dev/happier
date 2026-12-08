@@ -437,7 +437,7 @@ CMD ["/repo/apps/server/scripts/run-server.sh"]
 FROM node:${NODE_VERSION} AS server
 WORKDIR /repo
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends -o APT::Keep-Downloaded-Packages=false python3 ffmpeg curl \
+    && apt-get install -y --no-install-recommends -o APT::Keep-Downloaded-Packages=false python3 ffmpeg curl openssh-client \
     && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production
 ENV PORT=3005

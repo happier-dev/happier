@@ -24,7 +24,8 @@ import { TEAM_ACTION_SPECS } from './specs/teams.js';
 import { deriveActionInputHints } from './schemaInputHints.js';
 import { zodSchemaToJsonSchemaObject } from './actionInputJsonSchema.js';
 import { buildApprovalPreviewSummary } from './executor/approvalPreparation.js';
-import { ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1 } from './actionIds.js';
+import { ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1,
+  MACHINE_MAINTENANCE_GET_ACTION_ID_V1, MACHINE_MAINTENANCE_SET_ACTION_ID_V1 } from './actionIds.js';
 
 describe('Home runtime Action parity', () => {
   it('offers the scoped Plans, Billing and Economics reads to External MCP without offering their writes', () => {
@@ -66,6 +67,29 @@ describe('Home runtime Action parity', () => {
       expect(resolveActionApprovalRouting({ actionId: id, spec,
         context: { surface: 'agent', authority: 'account_automation' } }).required).toBe(true);
     }
+  });
+  it('exposes machines.maintenance.get and machines.maintenance.set across UI, CLI, and Agent surfaces with approval on set', () => {
+    const getSpec = getActionSpec(MACHINE_MAINTENANCE_GET_ACTION_ID_V1);
+    const setSpec = getActionSpec(MACHINE_MAINTENANCE_SET_ACTION_ID_V1);
+    expect(getSpec.surfaces).toMatchObject({ ui: true, cli: true, agent: true });
+    expect(setSpec.surfaces).toMatchObject({ ui: true, cli: true, agent: true });
+    expect(getSpec.cli?.commands[0]?.path).toEqual(['machines', 'maintenance', 'get']);
+    expect(setSpec.cli?.commands[0]?.path).toEqual(['machines', 'maintenance', 'set']);
+    expect(homeDomainActionTransportV1(MACHINE_MAINTENANCE_GET_ACTION_ID_V1)).toEqual({
+      method: 'POST', path: '/v1/machines/maintenance/get',
+    });
+    expect(homeDomainActionTransportV1(MACHINE_MAINTENANCE_SET_ACTION_ID_V1)).toEqual({
+      method: 'POST', path: '/v1/machines/maintenance/set',
+    });
+    expect(resolveActionApprovalRouting({
+      actionId: MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
+      spec: setSpec,
+      context: { surface: 'agent', authority: 'account_automation' },
+    }).required).toBe(true);
+    expect(readHomeDomainActionErrorV1({ ok: false, error: 'machine_access_denied' })).toEqual({
+      code: 'machine_access_denied',
+      details: { ok: false, error: 'machine_access_denied' },
+    });
   });
   it('discovers Team resource reads and policy changes on MCP with the owning approval policy', () => {
     for (const id of ['projects.sessionDefaults.get', 'teams.sharedResources.summary', 'teams.policy.set'] as const) {

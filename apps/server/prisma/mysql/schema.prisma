@@ -3111,6 +3111,8 @@ model Machine {
     installationKeyIsPredecessor Boolean @default(false)
     /// Scoped installation content-root request, delivery, or durable acknowledgement.
     contentRootUpgradeV1 Json?
+    /// Canonical MachineMaintenancePolicyV1 (maintenanceWindowV1 + standing reboot/update grants).
+    maintenancePolicyV1 Json?
     contentPublicKeyFingerprint String?
     /// [MachineOperationProtocolCapabilitiesV1]
     operationProtocolCapabilities Json?

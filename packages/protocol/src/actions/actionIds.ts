@@ -25,6 +25,14 @@ export const SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1 = 'session.messages.recent
 export const SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 = 'session.handoff.prepare_target' as const;
 export const SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1 = 'sessions.spawn.connected_services.list' as const;
 export const SECRET_REQUEST_ACTION_ID_V1 = 'secrets.request' as const;
+import {
+  MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
+  MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
+} from '../machines/maintenanceWindowV1.js';
+export {
+  MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
+  MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
+} from '../machines/maintenanceWindowV1.js';
 export const ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1 = 'billing.alwaysOn.addOns.set' as const;
 export const ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1 = 'machines.alwaysOn.enrollment.set' as const;
 export const HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1 = 'deployments.health.monitorPlacement.set' as const;
@@ -519,6 +527,8 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     PLANS_RESET_REDEEM_ACTION_ID,
     ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1,
     ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1,
+    MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
+    MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
     HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1,
     'billing.checkout.open',
     'billing.manage.open',
