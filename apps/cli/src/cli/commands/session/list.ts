@@ -69,7 +69,7 @@ export async function cmdSessionList(
       ...(archivedOnly ? { archivedOnly: true } : {}),
       ...(includeSystem ? { includeSystem: true } : {}),
       ...(resumableOnly ? { resumableOnly: true } : {}),
-      ...(limit ? { limit } : {}),
+      ...(limit !== undefined ? { limit } : {}),
       ...(cursor ? { cursor } : {}),
       ...(!json ? { includeRows: true } : {}),
     },
@@ -132,5 +132,14 @@ export async function cmdSessionList(
 
   for (const line of renderSessionListTable({ rows })) {
     console.log(line);
+  }
+
+  if (hasNext && nextCursor) {
+    console.log();
+    if (/^[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(nextCursor)) {
+      console.log(chalk.gray(`More sessions available. Re-run the same listing with ${cmd(`--cursor ${nextCursor}`)}, replacing any previous --cursor.`));
+    } else {
+      console.log(chalk.gray('More sessions available. Use --json to read nextCursor and pass it as the --cursor argument.'));
+    }
   }
 }
