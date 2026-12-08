@@ -11494,6 +11494,13 @@ Protocol and answering host sources. Declared indexes and the unindexed share
 list retain their query behavior. The Triage source consumes its continuation
 during the active scan and starts a fresh scan after an upgrade.
 
+In 0.3 development, Home reconstructs a stored Collection with its implicit
+current schema version and verifies the original digest. An upgrade reuses
+that exact contract during writer preparation and promotes the staged rows
+through the existing writer claim. Claims for corrupt materialized contracts
+return `collection_contract_inconsistent`. A history with more than 32 entries
+requires a Home and declaring host that both accept the longer history.
+
 Independently upgraded apps retain their compiled Collection reader refs. A
 current writer admits an exact compatible reader through Data's existing access
 resolver or refuses that Collection with `collection_update_required`; the app

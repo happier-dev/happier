@@ -108,6 +108,7 @@ export type PluginAvailabilityOperationErrorCode =
     | "plugin_intent_writable_collections_not_ready"
     | "plugin_intent_release_selected"
     | "plugin_collection_contract_conflict"
+    | "collection_contract_inconsistent"
     | "collection_quota_incompatible"
     | "plugin_materialization_machine_mismatch"
     | "plugin_materialization_server_identity_mismatch"
@@ -766,8 +767,13 @@ async function transitionIntentTx(input: Readonly<{
     return { intent: intentFromRow({ ...current, ...data, projectScope, revision: current.revision + BigInt(1) }) };
 }
 
-/** Maps Data readiness and CAS races to the typed Availability contract. */
+/** Maps Data refusals and CAS races to the typed Availability contract. */
 function intentTransitionError(error: unknown): unknown {
+    if (error instanceof PluginCollectionContractMaterializationError) {
+        return new PluginAvailabilityOperationError(error.code === "collection_contract_invalid"
+            ? "plugin_availability_invalid_request"
+            : error.code);
+    }
     if (error instanceof PluginCollectionWriterReadinessError) {
         if (
             error.code === "collection_quota_incompatible"
@@ -2570,24 +2576,11 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             // The server-normalized body of the validated producer (see readStoredPluginManifestV2).
             accountCollections = (selected.get('claimed') ?? undefined) as typeof accountCollections;
         }
-        let materialized: readonly MaterializedPluginCollectionContract[];
-        try {
-            materialized = await materializePluginCollectionContractsTx({
-                tx,
-                pluginId,
-                contributions: accountCollections,
-            });
-        } catch (error) {
-            if (
-                error instanceof PluginCollectionContractMaterializationError
-                && error.code === "collection_contract_invalid"
-            ) {
-                throw new PluginAvailabilityOperationError(
-                    "plugin_availability_invalid_request",
-                );
-            }
-            throw error;
-        }
+        const materialized = await materializePluginCollectionContractsTx({
+            tx,
+            pluginId,
+            contributions: accountCollections,
+        });
         const claimed = materialized.map(({ ref }) => ref);
         const readCurrent = () => tx.accountPluginIntent.findUnique({
             where: { accountId_pluginId: { accountId: params.accountId, pluginId } },

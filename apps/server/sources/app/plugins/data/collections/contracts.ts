@@ -334,12 +334,17 @@ function reconstructMaterializedPluginCollectionContract(
                 uiQueries: privacy.uiQueries,
                 relations: row.relations,
                 ...(privacy.quota ? { quota: privacy.quota } : {}),
-                readableSchemaVersions: privacy.readableSchemaVersions,
+                // Author declarations imply their own version. Persisted
+                // projections already include it in the canonical list.
+                readableSchemaVersions: privacy.readableSchemaVersions.filter(version => version !== row.schemaVersion),
                 migrations: privacy.migrations,
                 identityFields: privacy.identityFields,
             },
         });
-        if (normalized.contractDigest !== row.contractDigest) {
+        if (
+            normalized.contractDigest !== row.contractDigest
+            || normalized.readableSchemaVersions.length !== privacy.readableSchemaVersions.length
+        ) {
             throw new PluginCollectionContractMaterializationError("collection_contract_inconsistent");
         }
         const prepared = Object.freeze({ contribution, normalized });

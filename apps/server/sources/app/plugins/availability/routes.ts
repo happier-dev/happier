@@ -58,6 +58,7 @@ async function sendOperationError(
                     || error.code === "plugin_intent_revision_conflict"
                     || error.code === "plugin_intent_release_selected"
                     || error.code === "plugin_collection_contract_conflict"
+                    || error.code === "collection_contract_inconsistent"
                     || error.code === "plugin_package_asset_conflict"
                     || error.code === "collection_quota_incompatible"
                     ? 409

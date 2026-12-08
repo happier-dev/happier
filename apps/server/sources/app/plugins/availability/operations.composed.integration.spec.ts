@@ -2221,101 +2221,154 @@ describe("plugin Availability operations", () => {
             })).resolves.toMatchObject({ access: "writable" });
         });
 
-        it("promotes a populated release-less Collection at a lower plugin version through candidate preparation with retained rows", async () => {
+        it.each([1, 32, 33])("promotes a populated release-less Collection from V%i at a lower plugin version", async (sourceVersion) => {
             await seedAccountAndMachine();
-            await db.account.update({ where: { id: ACCOUNT_ID }, data: { encryptionMode: "plain" } });
             const service = operations();
-            await service.claimCollectionWriters({
-                accountId: ACCOUNT_ID,
-                input: { manifest: claimManifest([CLAIMED_TASKS_V1]) },
-            });
-            const source = claimedRef(CLAIMED_TASKS_V1);
-            const targetManifest = claimManifest([CLAIMED_TASKS_V2], "1.2.2");
-            const contract = await db.pluginCollectionContract.findFirstOrThrow({
-                where: { pluginId: PLUGIN_ID, collectionId: source.collectionId, contractDigest: source.contractDigest },
-                select: { id: true },
-            });
-            const retained = await db.pluginCollectionRow.create({
-                data: {
-                    accountId: ACCOUNT_ID, pluginId: PLUGIN_ID, collectionId: source.collectionId,
-                    rowId: "retained-task", schemaVersion: source.schemaVersion, revision: 1,
-                    contractId: contract.id, contractDigest: source.contractDigest,
-                    contentEnvelope: { t: "plain", v: { privateNote: "retained private bytes" } },
-                },
-            });
-            await db.pluginCollectionProjection.createMany({
-                data: [
-                    { fieldId: "status", typedEncodedValue: JSON.stringify("open") },
-                ].map((projection) => ({
-                    ...projection, rowDbId: retained.id, accountId: ACCOUNT_ID, pluginId: PLUGIN_ID,
-                    collectionId: source.collectionId, rowId: retained.rowId, rowRevision: retained.revision,
+            const versionHistory = (schemaVersion: number) => ({
+                schemaVersion,
+                readableSchemaVersions: Array.from({ length: schemaVersion - 1 }, (_, index) => index + 1),
+                migrations: Array.from({ length: schemaVersion - 1 }, (_, index) => ({
+                    id: `tasks-v${index + 1}-to-v${index + 2}`,
+                    fromSchemaVersion: index + 1,
+                    toSchemaVersion: index + 2,
                 })),
             });
+            const sourceDeclaration = { ...CLAIMED_TASKS_V1, ...versionHistory(sourceVersion) };
+            const targetDeclaration = { ...CLAIMED_TASKS_V2, ...versionHistory(sourceVersion + 1) };
+            const targetManifest = claimManifest([targetDeclaration], "1.2.2");
+            await service.claimCollectionWriters({
+                accountId: ACCOUNT_ID,
+                input: { manifest: claimManifest([sourceDeclaration]) },
+            });
+            const source = claimedRef(sourceDeclaration);
+            const firstTargetAccount = "account-first-target-writer";
+            await db.account.create({ data: { id: firstTargetAccount, encryptionMode: "plain" } });
+            await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
+                const claimTarget = (accountId: string, prepare?: true) => app.inject({
+                    method: "POST",
+                    url: PluginAvailabilityActionHttpPathsV1["account.plugins.availability.collectionWriters.claim"],
+                    headers: { "x-test-user-id": accountId },
+                    payload: { manifest: targetManifest, prepare },
+                });
 
-            await expect(service.claimCollectionWriters({
-                accountId: ACCOUNT_ID,
-                input: { manifest: targetManifest },
-            })).rejects.toMatchObject({ code: "plugin_intent_writable_collections_not_ready" });
-            await expect(db.pluginCollectionRow.findUnique({ where: { id: retained.id } })).resolves.toEqual(retained);
-            await expect(service.readIntent({ accountId: ACCOUNT_ID, input: { pluginId: PLUGIN_ID } }))
-                .resolves.toMatchObject({ intent: { writableCollections: [source], revision: "0" } });
-            await expect(readCurrentPluginCollectionContract({ accountId: ACCOUNT_ID, request: { ref: source } }))
-                .resolves.toMatchObject({ access: "writable" });
+                // A different Account has already materialized the global target
+                // while this Account still has the old writer and old rows.
+                const firstTarget = await claimTarget(firstTargetAccount);
+                expect(firstTarget.statusCode, firstTarget.body).toBe(200);
+                const target = claimedRef(targetDeclaration);
+                expect(PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.parse(firstTarget.json())
+                    .intent.writableCollections).toEqual([target]);
+                const contract = await db.pluginCollectionContract.findFirstOrThrow({
+                    where: { pluginId: PLUGIN_ID, collectionId: source.collectionId, contractDigest: source.contractDigest },
+                    select: { id: true },
+                });
+                const retained = await db.pluginCollectionRow.create({
+                    data: {
+                        accountId: ACCOUNT_ID, pluginId: PLUGIN_ID, collectionId: source.collectionId,
+                        rowId: "retained-task", schemaVersion: source.schemaVersion, revision: 1,
+                        contractId: contract.id, contractDigest: source.contractDigest,
+                        contentEnvelope: { t: "plain", v: { privateNote: "retained private bytes" } },
+                    },
+                });
+                await db.pluginCollectionProjection.createMany({
+                    data: [
+                        { fieldId: "status", typedEncodedValue: JSON.stringify("open") },
+                    ].map((projection) => ({
+                        ...projection, rowDbId: retained.id, accountId: ACCOUNT_ID, pluginId: PLUGIN_ID,
+                        collectionId: source.collectionId, rowId: retained.rowId, rowRevision: retained.revision,
+                    })),
+                });
 
-            const preparation = await service.claimCollectionWriters({
-                accountId: ACCOUNT_ID,
-                input: { manifest: targetManifest, prepare: true },
+                await expect(service.claimCollectionWriters({
+                    accountId: ACCOUNT_ID,
+                    input: { manifest: targetManifest },
+                })).rejects.toMatchObject({ code: "plugin_intent_writable_collections_not_ready" });
+                await expect(db.pluginCollectionRow.findUnique({ where: { id: retained.id } })).resolves.toEqual(retained);
+                await expect(service.readIntent({ accountId: ACCOUNT_ID, input: { pluginId: PLUGIN_ID } }))
+                    .resolves.toMatchObject({ intent: { writableCollections: [source], revision: "0" } });
+                await expect(readCurrentPluginCollectionContract({ accountId: ACCOUNT_ID, request: { ref: source } }))
+                    .resolves.toMatchObject({ access: "writable" });
+
+                const prepared = await claimTarget(ACCOUNT_ID, true);
+                expect(prepared.statusCode, prepared.body).toBe(200);
+                const preparation = PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.parse(prepared.json());
+                expect(preparation.intent.writableCollections).toEqual([source]);
+                const binding = preparation.preparation![0]!.binding;
+                await expect(pagePluginCollectionCandidatePreparationSource({
+                    accountId: ACCOUNT_ID,
+                    request: { binding: { ...binding, candidate: { ...binding.candidate, artifactDigest: `sha256:${"f".repeat(64)}` } }, limit: 50 },
+                })).rejects.toMatchObject({ code: "collection_candidate_preparation_contract_mismatch" });
+                const page = await pagePluginCollectionCandidatePreparationSource({
+                    accountId: ACCOUNT_ID, request: { binding, limit: 50 },
+                });
+                expect(page.rows).toHaveLength(1);
+                await stagePluginCollectionCandidatePreparation({
+                    accountId: ACCOUNT_ID,
+                    request: {
+                        binding,
+                        items: [{
+                            source: { rowId: retained.rowId, revision: retained.revision },
+                            target: {
+                                content: retained.contentEnvelope,
+                                projection: { status: "open", title: null },
+                            },
+                        }],
+                    },
+                });
+                await expect(readCurrentPluginCollectionContract({ accountId: ACCOUNT_ID, request: { ref: source } }))
+                    .resolves.toMatchObject({ access: "writable" });
+                // An old writer can still commit during preparation. Promotion must
+                // refuse the obsolete stage atomically, then accept a fresh retry.
+                await db.pluginCollectionRow.update({ where: { id: retained.id }, data: { revision: 2 } });
+                await db.pluginCollectionProjection.updateMany({ where: { rowDbId: retained.id }, data: { rowRevision: 2 } });
+                await expect(service.claimCollectionWriters({ accountId: ACCOUNT_ID, input: { manifest: targetManifest } }))
+                    .rejects.toMatchObject({ code: "plugin_intent_writable_collections_not_ready" });
+                await expect(service.readIntent({ accountId: ACCOUNT_ID, input: { pluginId: PLUGIN_ID } }))
+                    .resolves.toMatchObject({ intent: { writableCollections: [source], revision: "0" } });
+                await retirePluginCollectionCandidatePreparation({ accountId: ACCOUNT_ID, request: { binding } });
+                await stagePluginCollectionCandidatePreparation({
+                    accountId: ACCOUNT_ID,
+                    request: { binding, items: [{ source: { rowId: retained.rowId, revision: 2 }, target: { content: retained.contentEnvelope, projection: { status: "open", title: null } } }] },
+                });
+                const published = await claimTarget(ACCOUNT_ID);
+                expect(published.statusCode, published.body).toBe(200);
+                expect(PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.parse(published.json()).intent)
+                    .toMatchObject({ writableCollections: [target], revision: "1" });
+                const promoted = await db.pluginCollectionRow.findUniqueOrThrow({ where: { id: retained.id } });
+                expect(promoted).toMatchObject({ rowId: retained.rowId, schemaVersion: target.schemaVersion,
+                    contractDigest: target.contractDigest, contentEnvelope: retained.contentEnvelope });
+                await expect(readCurrentPluginCollectionContract({
+                    accountId: ACCOUNT_ID, request: { ref: target },
+                })).resolves.toMatchObject({ access: "writable" });
+                await expect(db.pluginCollectionCandidatePreparationStage.count({ where: { accountId: ACCOUNT_ID } }))
+                    .resolves.toBe(0);
             });
-            expect(preparation.intent.writableCollections).toEqual([source]);
-            const binding = preparation.preparation![0]!.binding;
-            await expect(pagePluginCollectionCandidatePreparationSource({
-                accountId: ACCOUNT_ID,
-                request: { binding: { ...binding, candidate: { ...binding.candidate, artifactDigest: `sha256:${"f".repeat(64)}` } }, limit: 50 },
-            })).rejects.toMatchObject({ code: "collection_candidate_preparation_contract_mismatch" });
-            const page = await pagePluginCollectionCandidatePreparationSource({
-                accountId: ACCOUNT_ID, request: { binding, limit: 50 },
+        });
+
+        it("returns a typed writer claim refusal for an inconsistent global Collection contract", async () => {
+            await seedAccountAndMachine();
+            const manifest = claimManifest([CLAIMED_TASKS_V1]);
+            await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
+                const claim = (accountId: string) => app.inject({
+                    method: "POST",
+                    url: PluginAvailabilityActionHttpPathsV1["account.plugins.availability.collectionWriters.claim"],
+                    headers: { "x-test-user-id": accountId },
+                    payload: { manifest },
+                });
+                const first = await claim(ACCOUNT_ID);
+                expect(first.statusCode, first.body).toBe(200);
+                const freshAccount = "account-invalid-global-contract";
+                await db.account.create({ data: { id: freshAccount, encryptionMode: "plain" } });
+                await db.pluginCollectionContract.updateMany({
+                    where: { pluginId: PLUGIN_ID, contractDigest: claimedRef(CLAIMED_TASKS_V1).contractDigest },
+                    data: { indexes: [] },
+                });
+
+                const refused = await claim(freshAccount);
+                expect(refused.statusCode, refused.body).toBe(409);
+                expect(refused.json()).toEqual({ error: "collection_contract_inconsistent" });
+                await expect(db.accountPluginIntent.count({ where: { accountId: freshAccount } })).resolves.toBe(0);
             });
-            expect(page.rows).toHaveLength(1);
-            await stagePluginCollectionCandidatePreparation({
-                accountId: ACCOUNT_ID,
-                request: {
-                    binding,
-                    items: [{
-                        source: { rowId: retained.rowId, revision: retained.revision },
-                        target: {
-                            content: retained.contentEnvelope,
-                            projection: { status: "open", title: null },
-                        },
-                    }],
-                },
-            });
-            await expect(readCurrentPluginCollectionContract({ accountId: ACCOUNT_ID, request: { ref: source } }))
-                .resolves.toMatchObject({ access: "writable" });
-            // An old writer can still commit during preparation. Promotion must
-            // refuse the obsolete stage atomically, then accept a fresh retry.
-            await db.pluginCollectionRow.update({ where: { id: retained.id }, data: { revision: 2 } });
-            await db.pluginCollectionProjection.updateMany({ where: { rowDbId: retained.id }, data: { rowRevision: 2 } });
-            await expect(service.claimCollectionWriters({ accountId: ACCOUNT_ID, input: { manifest: targetManifest } }))
-                .rejects.toMatchObject({ code: "plugin_intent_writable_collections_not_ready" });
-            await expect(service.readIntent({ accountId: ACCOUNT_ID, input: { pluginId: PLUGIN_ID } }))
-                .resolves.toMatchObject({ intent: { writableCollections: [source], revision: "0" } });
-            await retirePluginCollectionCandidatePreparation({ accountId: ACCOUNT_ID, request: { binding } });
-            await stagePluginCollectionCandidatePreparation({
-                accountId: ACCOUNT_ID,
-                request: { binding, items: [{ source: { rowId: retained.rowId, revision: 2 }, target: { content: retained.contentEnvelope, projection: { status: "open", title: null } } }] },
-            });
-            await expect(service.claimCollectionWriters({
-                accountId: ACCOUNT_ID, input: { manifest: targetManifest },
-            })).resolves.toMatchObject({
-                intent: { writableCollections: [claimedRef(CLAIMED_TASKS_V2)], revision: "1" },
-            });
-            const promoted = await db.pluginCollectionRow.findUniqueOrThrow({ where: { id: retained.id } });
-            expect(promoted).toMatchObject({ rowId: retained.rowId, schemaVersion: 2, contentEnvelope: retained.contentEnvelope });
-            await expect(readCurrentPluginCollectionContract({
-                accountId: ACCOUNT_ID, request: { ref: claimedRef(CLAIMED_TASKS_V2) },
-            })).resolves.toMatchObject({ access: "writable" });
-            await expect(db.pluginCollectionCandidatePreparationStage.count({ where: { accountId: ACCOUNT_ID } }))
-                .resolves.toBe(0);
         });
 
         it("rejoins an identical claim, never lowers a schemaVersion, and refuses an unbumped schema change", async () => {

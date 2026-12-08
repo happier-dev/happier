@@ -276,8 +276,8 @@ export const PluginAccountCollectionContributionV1Schema = lazyZodSchema(() => z
   uiQueries: z._default(z.array(PluginCollectionUiQueryDescriptorV1Schema).check(z.maxLength(16)), []),
   relations: z._default(z.array(PluginCollectionRelationV1Schema).check(z.maxLength(16)), []),
   quota: z.optional(PluginCollectionQuotaRequestV1Schema),
-  readableSchemaVersions: z.optional(z.array(PluginCollectionSchemaVersionV1Schema).check(z.maxLength(32))),
-  migrations: z._default(z.array(PluginCollectionMigrationDeclarationV1Schema).check(z.maxLength(32)), []),
+  readableSchemaVersions: z.optional(z.array(PluginCollectionSchemaVersionV1Schema)),
+  migrations: z._default(z.array(PluginCollectionMigrationDeclarationV1Schema), []),
   migrationArtifact: z.optional(PluginCollectionMigrationArtifactReferenceV1Schema),
   /**
    * The declared fields whose stored value is a mode-derived identity tag, so
