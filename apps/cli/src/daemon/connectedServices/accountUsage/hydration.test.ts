@@ -7,6 +7,7 @@ import {
   type QualifiedConnectedServiceUsageSourceV4,
 } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
+import { setImmediate } from 'node:timers/promises';
 import axios from 'axios';
 import {
   readQualifiedProviderAccountUsageRecordV4,
@@ -75,6 +76,67 @@ function v4HydrationSource(): ProviderAccountUsageHydrationSource {
 }
 
 describe('hydrateProviderAccountUsageStoreFromCurrentSources', () => {
+  it.each([false, true])('starts both record reads and acquires credentials only for opened records (missing: %s)', async (missing) => {
+    const snapshot = createSnapshot();
+    const siblingAccountSubject = 'acct-personal';
+    const siblingKey = { ...snapshot.recordKey, accountSubjectId: siblingAccountSubject };
+    const siblingSnapshot = { ...snapshot, recordKey: siblingKey,
+      accountSubject: { ...snapshot.accountSubject, id: siblingAccountSubject }, recordId: buildProviderAccountUsageRecordId(siblingKey) };
+    const rows = [
+      { source: v4HydrationSource(), snapshot },
+      { source: {
+        localSource: { ...localGroupSource, profileId: 'personal' },
+        qualifiedSource: { ...qualifiedGroupSource, ref: { service: qualifiedService, accountId: 'personal' } },
+      }, snapshot: siblingSnapshot },
+    ] as const;
+    const firstStarted = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    const readRecord = vi.fn(async ({ recordId }: { recordId: typeof snapshot.recordId }) => {
+      const row = rows.find(candidate => candidate.snapshot.recordId === recordId)!;
+      if (row === rows[0]) {
+        firstStarted.resolve();
+        await releaseFirst.promise;
+        if (missing) return null;
+      }
+      return { content: { t: 'plain' as const, v: row.snapshot },
+        metadata: { fetchedAt: 1_000, staleAfterMs: 60_000, status: 'ok' as const },
+        sources: [row.source.qualifiedSource] };
+    });
+    const resolveService = vi.fn(async () => null);
+    const readCredential = vi.fn(async (source: QualifiedConnectedServiceUsageSourceV4) => ({
+      providerAccountId: 'acct-' + source.ref.accountId, providerOrganizationId: null,
+    }));
+    const store = createProviderAccountUsageStore();
+    const pending = hydrateProviderAccountUsageStoreFromCurrentSources({
+      sources: rows.map(row => row.source),
+      async resolveRecordIdForSource(source) {
+        const row = rows.find(candidate => candidate.source.qualifiedSource.ref.accountId === source.ref.accountId)!;
+        return { source, recordId: row.snapshot.recordId, providerAccountId: row.snapshot.recordKey.accountSubjectId,
+          fetchedAt: row.snapshot.fetchedAtMs, staleAfterMs: row.snapshot.staleAfterMs };
+      },
+      api: { getAccountEncryptionMode: async () => 'plain', readProviderAccountUsageRecord: readRecord },
+      credentials: { token: 'token', encryption: null },
+      store,
+      resolveUsageIdentity: resolveService,
+      resolveCurrentProviderAccountIdentityForSource: readCredential,
+      nowMs: 1_001,
+    });
+    await Promise.race([firstStarted.promise, pending]);
+    await setImmediate();
+    const readsWhileHeld = readRecord.mock.calls.length;
+    const accountsWhileHeld = readCredential.mock.calls.map(([source]) => source.ref.accountId);
+    releaseFirst.resolve();
+    const result = await pending;
+    expect(readsWhileHeld).toBe(2);
+    expect(accountsWhileHeld).toEqual(['personal']);
+    expect(readRecord).toHaveBeenCalledTimes(2);
+    expect(resolveService).toHaveBeenCalledTimes(1);
+    expect(readCredential.mock.calls.map(([source]) => source.ref.accountId))
+      .toEqual(missing ? ['personal'] : ['personal', 'work']);
+    expect(result.dispositions.map(row => row.status)).toEqual([missing ? 'missing' : 'hydrated_fresh', 'hydrated_fresh']);
+    expect(store.resolveBySource(rows[1].source.localSource)?.recordId).toBe(siblingSnapshot.recordId);
+  });
+
   it('finishes empty startup hydration without an Account encryption mode request', async () => {
     const getAccountEncryptionMode = vi.fn(async () => 'plain' as const);
     const result = await hydrateProviderAccountUsageStoreFromCurrentSources({

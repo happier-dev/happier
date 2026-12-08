@@ -11,7 +11,7 @@ import { isProviderAccountUsageIdentityMatch, type ProviderAccountUsageOrganizat
 import type { PluginConnectedAccountDescriptorContributionV2 } from '@happier-dev/protocol';
 import { openProviderAccountUsageEncryptedContentV4 } from '@happier-dev/protocol/connect/accountUsage';
 import { parseBuiltInLegacyProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
-import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readBuiltInLegacyConnectedServiceIdForQualifiedService } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedServiceUsageSourceV1, ProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1, QualifiedConnectedServiceUsageSourceV4, QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol';
 import { isConnectedServiceUsageProviderCompatible } from '@happier-dev/agents';
@@ -295,46 +295,83 @@ export async function hydrateProviderAccountUsageStoreFromCurrentSources(input: 
     });
   }
 
+  const orderedSources = [...sourcesByKey.values()];
+  if (orderedSources.length === 0) {
+    return { hydratedRecordIds: [], dispositions: [] };
+  }
+
   const hydratedRecordIds = new Set<ProviderAccountUsageRecordId>();
   const dispositions: ProviderAccountUsageCurrentSourceHydrationDisposition[] = [];
-  const snapshotsByRecordId = new Map<
-    ProviderAccountUsageRecordId,
-    HydratedProviderAccountUsageSnapshot | null
-  >();
   const nowMs = Number.isFinite(input.nowMs)
     ? Math.max(0, Math.trunc(input.nowMs))
     : 0;
-  let accountEncryptionMode: Awaited<ReturnType<typeof resolveAccountEncryptionModeForHydration>> | undefined;
   const refuseSource = (source: ProviderAccountUsageHydrationSource): void => {
     input.store.removeSource(source.localSource);
     dispositions.push({ source: source.localSource, status: 'ownership_unproven' });
   };
 
-  for (const source of sourcesByKey.values()) {
-    let resolved: ProviderAccountUsageCurrentSourceResolution | null;
-    try {
-      resolved = await input.resolveRecordIdForSource(source.qualifiedSource);
-    } catch (error) {
-      const code = readActionErrorCodeV1(error);
-      if (!canRetainUsageReadFailure(code ?? undefined)) {
-        if (!isProviderAccountUsageOwnershipRefusalCode(code)) {
-          input.store.removeSource(source.localSource);
-          throw error;
+  type ResolvePhaseOutcome =
+    | Readonly<{ kind: 'resolved'; resolved: ProviderAccountUsageCurrentSourceResolution | null }>
+    | Readonly<{ kind: 'ownership_unproven' }>
+    | Readonly<{ kind: 'throw'; removeSource: boolean; error: unknown }>;
+
+  const resolveOutcomes = await Promise.all(orderedSources.map(
+    async (source): Promise<ResolvePhaseOutcome> => {
+      try {
+        return { kind: 'resolved', resolved: await input.resolveRecordIdForSource(source.qualifiedSource) };
+      } catch (error) {
+        const code = readActionErrorCodeV1(error);
+        if (!canRetainUsageReadFailure(code ?? undefined)) {
+          if (!isProviderAccountUsageOwnershipRefusalCode(code)) {
+            return { kind: 'throw', removeSource: true, error };
+          }
+          return { kind: 'ownership_unproven' };
         }
-        refuseSource(source);
-        continue;
+        if (code) return { kind: 'throw', removeSource: false, error };
+        return { kind: 'resolved', resolved: null };
       }
-      if (code) throw error;
-      resolved = null;
+    },
+  ));
+
+  // Validate the signed source links before opening records.
+  type ValidatedSourceResolution =
+    | Readonly<{ kind: 'ownership_unproven' }>
+    | Readonly<{ kind: 'missing' }>
+    | Readonly<{
+      kind: 'ready';
+      recordId: ProviderAccountUsageRecordId;
+      resolved: ProviderAccountUsageCurrentSourceResolution;
+    }>;
+
+  const validated: ValidatedSourceResolution[] = [];
+  const distinctRecordIds = new Set<ProviderAccountUsageRecordId>();
+
+  for (let index = 0; index < orderedSources.length; index += 1) {
+    const source = orderedSources[index]!;
+    const outcome = resolveOutcomes[index]!;
+    if (outcome.kind === 'throw') {
+      for (let prev = 0; prev < index; prev += 1) {
+        if (validated[prev]?.kind === 'ownership_unproven') {
+          refuseSource(orderedSources[prev]!);
+        }
+      }
+      if (outcome.removeSource) {
+        input.store.removeSource(source.localSource);
+      }
+      throw outcome.error;
+    }
+    if (outcome.kind === 'ownership_unproven') {
+      validated.push({ kind: 'ownership_unproven' });
+      continue;
     }
     const parsedRecordId = ProviderAccountUsageRecordIdSchema.safeParse(
-      resolved?.recordId,
+      outcome.resolved?.recordId,
     );
     const resolvedSource = createStoredReadSchema(QualifiedConnectedServiceUsageSourceV4Schema).safeParse(
-      resolved?.source,
+      outcome.resolved?.source,
     );
     if (!parsedRecordId.success) {
-      dispositions.push({ source: source.localSource, status: 'missing' });
+      validated.push({ kind: 'missing' });
       continue;
     }
     if (
@@ -344,67 +381,95 @@ export async function hydrateProviderAccountUsageStoreFromCurrentSources(input: 
         resolvedSource.data,
       )
     ) {
-      refuseSource(source);
+      validated.push({ kind: 'ownership_unproven' });
       continue;
     }
+    validated.push({ kind: 'ready', recordId: parsedRecordId.data, resolved: outcome.resolved! });
+    distinctRecordIds.add(parsedRecordId.data);
+  }
 
-    let hydrated = snapshotsByRecordId.get(parsedRecordId.data);
-    if (hydrated === undefined) {
-      accountEncryptionMode ??= await resolveAccountEncryptionModeForHydration(input.api);
-      hydrated = await openProviderAccountUsageSnapshotForHydration({
+  let accountMode: ReturnType<typeof resolveAccountEncryptionModeForHydration> | undefined;
+  const records = new Map([...distinctRecordIds].map((recordId) => [recordId, (async () => {
+    try {
+      const hydrated = await openProviderAccountUsageSnapshotForHydration({
         api: input.api,
         credentials: input.credentials,
-        recordId: parsedRecordId.data,
-        accountEncryptionMode,
+        recordId,
+        accountEncryptionMode: await (accountMode ??= resolveAccountEncryptionModeForHydration(input.api)),
       });
-      snapshotsByRecordId.set(parsedRecordId.data, hydrated);
+      return { kind: 'opened', hydrated } as const;
+    } catch (error) {
+      return { kind: 'throw', error } as const;
     }
-    if (!hydrated) {
-      dispositions.push({ source: source.localSource, status: 'missing' });
-      continue;
-    }
+  })()]));
+  const usageIdentities = new Map<string, ReturnType<ProviderAccountUsageUsageIdentityResolver>>();
 
+  const prepared = await Promise.all(validated.map(async (entry, index) => {
+    if (entry.kind !== 'ready') return entry;
+    const source = orderedSources[index]!;
+    const record = await records.get(entry.recordId)!;
+    if (record.kind === 'throw') return record;
+    const { hydrated } = record;
+    if (!hydrated) return { kind: 'missing' } as const;
+
+    const { resolved } = entry;
+    const providerAccountId = resolved.providerAccountId.trim();
     const sourceProven = hydrated.sources.some((candidate) =>
       sameQualifiedUsageSource(candidate, source.qualifiedSource),
     );
-    const providerAccountId = resolved?.providerAccountId.trim() ?? '';
     const accountIdentityProven = hydrated.snapshot.recordKey.subjectKind === 'account'
       && providerAccountId.length > 0
       && hydrated.snapshot.recordKey.accountSubjectId === providerAccountId;
-    let identityProven = false;
-    let providerCompatible = false;
+    const freshnessProven = (resolved.fetchedAt === null
+      || resolved.fetchedAt === hydrated.snapshot.fetchedAtMs)
+      && (resolved.staleAfterMs === null
+        || resolved.staleAfterMs === hydrated.snapshot.staleAfterMs);
+    if (!sourceProven || !accountIdentityProven || !freshnessProven) {
+      return { kind: 'ownership_unproven' } as const;
+    }
+
     try {
-      const usageIdentity = await input.resolveUsageIdentity?.(source.qualifiedSource.ref.service);
+      const service = source.qualifiedSource.ref.service;
+      const serviceKey = buildQualifiedPluginContributionKey(service);
+      let usageIdentityRead = usageIdentities.get(serviceKey);
+      if (!usageIdentityRead && input.resolveUsageIdentity) {
+        const resolveUsageIdentity = input.resolveUsageIdentity;
+        usageIdentityRead = Promise.resolve().then(() => resolveUsageIdentity(service));
+        usageIdentities.set(serviceKey, usageIdentityRead);
+      }
+      const usageIdentity = await usageIdentityRead;
       const current = input.resolveCurrentProviderAccountIdentityForSource
         ? await input.resolveCurrentProviderAccountIdentityForSource(source.qualifiedSource)
-        : { providerAccountId: providerAccountId || null, providerOrganizationId: null };
-      identityProven = isProviderAccountUsageIdentityMatch(hydrated.snapshot.recordKey, current, usageIdentity);
-      providerCompatible = Boolean(usageIdentity?.providerId)
+        : { providerAccountId, providerOrganizationId: null };
+      const identityProven = isProviderAccountUsageIdentityMatch(hydrated.snapshot.recordKey, current, usageIdentity);
+      const providerCompatible = Boolean(usageIdentity?.providerId)
         || isProviderCompatibleWithConnectedServiceSource({ providerId: hydrated.snapshot.providerId, source: source.localSource });
+      if (identityProven && providerCompatible) return { ...entry, hydrated };
     } catch {
-      identityProven = false;
+      return { kind: 'ownership_unproven' } as const;
     }
-    const freshnessProven = (resolved?.fetchedAt === null
-      || resolved?.fetchedAt === hydrated.snapshot.fetchedAtMs)
-      && (resolved?.staleAfterMs === null
-        || resolved?.staleAfterMs === hydrated.snapshot.staleAfterMs);
-    if (
-      !sourceProven
-      || !identityProven
-      || !accountIdentityProven
-      || !freshnessProven
-      || !providerCompatible
-    ) {
+    return { kind: 'ownership_unproven' } as const;
+  }));
+
+  for (let index = 0; index < orderedSources.length; index += 1) {
+    const source = orderedSources[index]!;
+    const entry = prepared[index]!;
+    if (entry.kind === 'throw') throw entry.error;
+    if (entry.kind === 'ownership_unproven') {
       refuseSource(source);
       continue;
     }
-
+    if (entry.kind === 'missing') {
+      dispositions.push({ source: source.localSource, status: 'missing' });
+      continue;
+    }
+    const { hydrated, resolved } = entry;
     input.store.recordSnapshot(hydrated.snapshot, {
       sources: [source.localSource],
     });
-    hydratedRecordIds.add(parsedRecordId.data);
-    const fetchedAtMs = resolved?.fetchedAt ?? hydrated.snapshot.fetchedAtMs;
-    const staleAfterMs = resolved?.staleAfterMs ?? hydrated.snapshot.staleAfterMs;
+    hydratedRecordIds.add(entry.recordId);
+    const fetchedAtMs = resolved.fetchedAt ?? hydrated.snapshot.fetchedAtMs;
+    const staleAfterMs = resolved.staleAfterMs ?? hydrated.snapshot.staleAfterMs;
     const isFresh = isConnectedServiceQuotaObservationFresh({
       observedAtMs: fetchedAtMs,
       nowMs,
@@ -413,7 +478,7 @@ export async function hydrateProviderAccountUsageStoreFromCurrentSources(input: 
     dispositions.push({
       source: source.localSource,
       status: isFresh ? 'hydrated_fresh' : 'hydrated_stale',
-      recordId: parsedRecordId.data,
+      recordId: entry.recordId,
     });
   }
 

@@ -319,13 +319,6 @@ function requireUsageSealMaterial(credentials: StoredCredentials): AccountScoped
   return material;
 }
 
-/** The Usage V1 envelope needs predecessor custody; a content-root-only credential fails closed. */
-function requireUsageSealMaterial(credentials: StoredCredentials): AccountScopedCryptoMaterial {
-  const material = resolveCliAccountScopedPredecessorMaterial(credentials);
-  if (!material) throw new AccountEncryptionMaterialUnavailableError();
-  return material;
-}
-
 function resolveFingerprintKey(params: Readonly<{
   fingerprintKey?: ProviderAccountUsageFingerprintKey;
   credentials: StoredCredentials;
