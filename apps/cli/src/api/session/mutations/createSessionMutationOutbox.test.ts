@@ -1507,6 +1507,124 @@ describe('createSessionMutationOutbox', () => {
         }
     });
 
+    describe('oversized request settlement at the head of a long turn', () => {
+        async function seedSettlementAhead(sessionId: string, followingCount: number) {
+            const { createTranscriptMessageAppendMutation } = await import('./sessionMutationTypes');
+            const { saveSessionMutationOutbox } = await import('./sessionMutationPersistence');
+            const settlement = {
+                kind: 'agent_state_request_settlement',
+                mutationId: 'oversized-settlement',
+                payload: {
+                    v: 1, source: 'agent_state_request_settlement', sessionId, mutationId: 'oversized-settlement',
+                    content: { t: 'encrypted', c: 'c2VhbGVk' },
+                },
+                createdAt: 1_000, attempts: 0, nextAttemptAt: 0,
+            } as const;
+            const following = Array.from({ length: followingCount }, (_, index) => {
+                const mutation = createTranscriptMessageAppendMutation({
+                    sessionId,
+                    provenance: { kind: 'non_dependent', source: 'history' },
+                    localId: `assistant-reply-${index}`,
+                    messageRole: 'agent',
+                    content: `reply ${index}`,
+                    createdAt: 1_100 + index,
+                    updatedAt: 1_100 + index,
+                });
+                return {
+                    kind: 'transcript_message_append', mutationId: mutation.mutationId, payload: mutation,
+                    intentOrder: index + 1, createdAt: 1_100 + index, attempts: 0, nextAttemptAt: 0,
+                } as const;
+            });
+            await saveSessionMutationOutbox(await createRuntimePersistenceContext(sessionId), [settlement, ...following]);
+            return { settlement, following };
+        }
+
+        it('dead-letters a settlement that cannot fit, delivers the replies behind it and reports it to the session', async () => {
+            const sessionId = 's-oversized-settlement-dropped';
+            const { settlement, following } = await seedSettlementAhead(sessionId, 3);
+            const observed: string[] = [];
+            const socket = createObservationSocket({ onObservation: (payload) => {
+                observed.push(String((payload as { localId?: unknown }).localId));
+            } });
+            const issues: unknown[] = [];
+            const { createSessionMutationOutbox } = await import('./createSessionMutationOutbox');
+            const outbox = createSessionMutationOutbox({
+                token: 'tok',
+                sessionId,
+                getSocket: () => socket,
+                requestReconnect: () => {},
+                deliverAgentStateRequestSettlement: async () => ({
+                    status: 'permanent_invalid_payload', reason: 'agent_state_too_large',
+                }),
+                onAuthoritativeMutationDeliveryIssue: (issue) => { issues.push(issue); },
+            });
+            try {
+                await outbox.flush('flush');
+
+                expect(observed).toEqual(following.map((entry) => entry.payload.localId));
+                await expect(readPersistedOutboxMutations(sessionId)).resolves.toEqual([]);
+                await expect(readDeadLetterEntries(sessionId)).resolves.toEqual([expect.objectContaining({
+                    mutationId: settlement.mutationId,
+                    reason: 'permanent_invalid_payload',
+                })]);
+                expect(issues).toEqual([{
+                    mutationId: settlement.mutationId,
+                    mutationKind: 'agent_state_request_settlement',
+                    disposition: 'dropped',
+                    reason: 'agent_state_too_large',
+                }]);
+            } finally {
+                await outbox.close();
+            }
+        });
+
+        it('reports a settlement whose delivery keeps throwing as blocking the session, once', async () => {
+            process.env.HAPPIER_SESSION_MUTATION_OUTBOX_MAX_ATTEMPTS = '1';
+            const sessionId = 's-oversized-settlement-blocking';
+            const { settlement } = await seedSettlementAhead(sessionId, 2);
+            const socket = createObservationSocket();
+            const issues: unknown[] = [];
+            const { logger } = await import('@/ui/logger');
+            const infoFileSpy = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+            const { createSessionMutationOutbox } = await import('./createSessionMutationOutbox');
+            const outbox = createSessionMutationOutbox({
+                token: 'tok',
+                sessionId,
+                getSocket: () => socket,
+                requestReconnect: () => {},
+                deliverAgentStateRequestSettlement: async () => {
+                    throw Object.assign(new Error('agent state packet exceeds the relay packet budget'), {
+                        code: 'agent_state_too_large', retryable: false,
+                    });
+                },
+                onAuthoritativeMutationDeliveryIssue: (issue) => { issues.push(issue); },
+            });
+            try {
+                await outbox.flush('flush');
+                await outbox.flush('flush');
+
+                expect(infoFileSpy).toHaveBeenCalledWith(
+                    '[API] Authoritative session mutation remains queued and is blocking later mutations',
+                    expect.objectContaining({
+                        mutationId: settlement.mutationId,
+                        reason: 'delivery_exception',
+                        errorCode: 'agent_state_too_large',
+                        blockedMutationKinds: { transcript_message_append: 2 },
+                    }),
+                );
+                expect(issues).toEqual([{
+                    mutationId: settlement.mutationId,
+                    mutationKind: 'agent_state_request_settlement',
+                    disposition: 'blocking',
+                    reason: 'agent_state_too_large',
+                }]);
+            } finally {
+                infoFileSpy.mockRestore();
+                await outbox.close();
+            }
+        });
+    });
+
     it('waits for a blocked head mutation backoff instead of re-arming the retry timer at 0 ms', async () => {
         // Never-attempted mutations queued behind a retryably failing head keep nextAttemptAt 0.
         // The retry timer must wake for the head's backoff, not for mutations the next flush

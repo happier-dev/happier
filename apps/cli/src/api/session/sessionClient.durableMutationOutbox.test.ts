@@ -741,6 +741,92 @@ describe('ApiSessionClient durable mutation outbox', () => {
     }
   });
 
+  describe('stuck oversized settlement journal after a long turn', () => {
+    const decided = (requestId: string, completedAt: number, command: string) => ({
+      tool: 'execute', kind: 'permission', arguments: { command: `${requestId}:${command}` },
+      createdAt: completedAt - 1, completedAt, status: 'approved', decision: 'approved',
+    });
+
+    async function replayAfterRestart(sessionId: string, settledCommand: string) {
+      const { writeCredentialsLegacy } = await import('@/persistence');
+      const { configuration } = await import('@/configuration');
+      const key = new Uint8Array(32).fill(7);
+      await writeCredentialsLegacy({ secret: key, token: 'tok' });
+      // The previous runner published ~3,200 decisions of one continuous turn, just under the budget.
+      const settledAt = Date.now() - 60_000;
+      const completedRequests: Record<string, unknown> = {};
+      const count = 3_184;
+      const perEntry = Math.floor((configuration.rpcResponseMaxBytes - 40_000) / count) - 200;
+      for (let index = 0; index < count; index += 1) {
+        completedRequests[`call-${index}`] = decided(`call-${index}`, settledAt, 'x'.repeat(perEntry));
+      }
+      const serverState: AgentState = { completedRequests: completedRequests as AgentState['completedRequests'] };
+      const settled = decided('next-call', settledAt + 1, settledCommand);
+      const mutation = await seedEncryptedSettlementWithFollowingTurn(sessionId, {
+        v: 1, entries: [{ requestId: 'next-call', completed: settled, removeRequest: true, requestAbsent: true }],
+      }, key);
+      let state = serverState;
+      let version = 7;
+      const actions: string[] = [];
+      sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAck: async (event, payload) => {
+        if (event === 'update-state') {
+          const request = payload as { agentState: string; expectedVersion: number };
+          state = JSON.parse(request.agentState);
+          version = request.expectedVersion + 1;
+          return { result: 'success', version, agentState: request.agentState };
+        }
+        if (event === 'session-turn-mutation') actions.push(event);
+        return { ok: true };
+      } });
+      userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+      const { ApiSessionClient } = await import('./sessionClient');
+      const sendSessionEvent = vi.spyOn(ApiSessionClient.prototype, 'sendSessionEvent');
+      const client = new ApiSessionClient('tok', createPlainSessionFixture({
+        id: sessionId, agentState: serverState, agentStateVersion: version,
+      }));
+      return { client, mutation, settled, actions, sendSessionEvent, readState: () => state };
+    }
+
+    it('re-derives the settlement after restart so it and the turn behind it deliver', async () => {
+      const sessionId = 's-stuck-settlement-recovers';
+      const { client, settled, actions, sendSessionEvent, readState } = await replayAfterRestart(sessionId, 'ls');
+      try {
+        await expect.poll(() => readPersistedOutboxMutations(sessionId)).toEqual([]);
+        expect(actions).toEqual(['session-turn-mutation']);
+        expect(readState().completedRequests).toEqual({ 'next-call': settled });
+        expect(sendSessionEvent).not.toHaveBeenCalled();
+      } finally {
+        sendSessionEvent.mockRestore();
+        await client.close();
+      }
+    });
+
+    it('drops a settlement that cannot fit even alone, delivers the turn behind it and tells the session', async () => {
+      const sessionId = 's-stuck-settlement-dropped';
+      const { configuration } = await import('@/configuration');
+      const { client, mutation, actions, sendSessionEvent } = await replayAfterRestart(
+        sessionId, 'y'.repeat(configuration.rpcResponseMaxBytes),
+      );
+      try {
+        await expect.poll(() => readPersistedOutboxMutations(sessionId)).toEqual([]);
+        expect(actions).toEqual(['session-turn-mutation']);
+        const context = await createRuntimePersistenceContext(sessionId);
+        const deadLetters = JSON.parse(await readFile(context.paths.deadLetterPath, 'utf8'));
+        expect(deadLetters.entries).toEqual([expect.objectContaining({
+          mutationId: mutation.mutationId,
+          reason: 'permanent_invalid_payload',
+        })]);
+        expect(sendSessionEvent).toHaveBeenCalledWith(
+          { type: 'message', message: expect.any(String) },
+          expect.stringContaining(mutation.mutationId),
+        );
+      } finally {
+        sendSessionEvent.mockRestore();
+        await client.close();
+      }
+    });
+  });
+
   it('retains an undecryptable settlement and delivers it with the following turn after correct-key reconstruction', async () => {
     const { writeCredentialsLegacy } = await import('@/persistence');
     const key = new Uint8Array(32).fill(7);

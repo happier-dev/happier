@@ -53,6 +53,11 @@ function assertStatePacketFits(params: Readonly<{
     );
 }
 
+/** The whole-state write exceeds the relay packet budget; the caller must shrink, not resend, it. */
+export function isAgentStateTooLargeError(error: unknown): boolean {
+    return !!error && typeof error === 'object' && (error as { code?: unknown }).code === 'agent_state_too_large';
+}
+
 function describeAckFailure(answer: any): string {
     const reason = typeof answer?.error === 'string'
         ? answer.error
