@@ -118,8 +118,7 @@ export function createOwnServerDeploymentReads(host: Pick<OwnServerDeploymentTar
                     : await host.readReceipt({ environmentId: input.environmentId, deploymentId: input.deploymentId, context });
             // This finite page spends the Home admission above. The next page
             // admits again; completion retains only local cancellation/custody.
-            const assertReadCurrent = async () => {
-                await host.assertCurrent(context);
+            const assertReadCurrent = () => {
                 context.signal?.throwIfAborted();
                 if (readInstallationIdentityIfExistsSync()?.installationId !== input.installationId) refuse('target_mismatch');
             };
@@ -148,7 +147,7 @@ export function createOwnServerDeploymentReads(host: Pick<OwnServerDeploymentTar
             const handle = lease?.registry.projectManagedServices.resolveEnvironmentService(identity.homeServerIdentityId, service);
             if (!handle) return failure('service_unavailable');
             const assertDisclosureCurrent = async () => {
-                await assertReadCurrent();
+                assertReadCurrent();
                 if (!handle.isCurrent() || handle.retirementSignal.aborted) refuse('service_unavailable');
                 await handle.release.assertCurrent();
                 context.signal?.throwIfAborted();
@@ -161,16 +160,12 @@ export function createOwnServerDeploymentReads(host: Pick<OwnServerDeploymentTar
             if (actionId === 'deployments.health.read') {
                 const current = freshness === 'current' && handle.deploymentId === input.deploymentId;
                 const dependencyFailure = current ? handle.readDependencyFailure?.() : undefined;
-                if (dependencyFailure) {
-                    await assertDisclosureCurrent();
-                    return dependencyFailure;
-                }
+                if (dependencyFailure) return dependencyFailure;
                 const snapshot = handle.snapshot();
                 const native = { phase: snapshot.nativePhase ?? 'unknown', readiness: snapshot.readiness ?? 'not_reported' };
                 const health = !current || native.phase === 'unknown' ? 'unknown'
                     : native.phase === 'stopped' || native.readiness === 'not_ready' ? 'unhealthy'
                         : native.readiness === 'ready' ? 'healthy' : 'running_unverified';
-                await assertDisclosureCurrent();
                 return DeploymentActionOutputSchemasV1[actionId].parse({ ok: true, ...target,
                     freshness: current ? 'current' : 'unavailable', observedAtMs: current ? observedAtMs : null,
                     native: current ? native : null, health,

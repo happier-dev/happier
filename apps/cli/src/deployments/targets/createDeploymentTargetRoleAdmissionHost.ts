@@ -142,6 +142,11 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
         authorizationHeaders: async request => await headers(current, authorization?.binding.actionId ?? 'deployments.environments.get', request)
             ?? refuse('action_forbidden'),
     }));
+    const openMany = async (artifactIds: readonly string[], current: ActionExecutorContext) => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => artifacts.readArtifactContents(artifactIds, {
+        signal: current.signal,
+        authorizationHeaders: async request => await headers(current, authorization?.binding.actionId ?? 'deployments.environments.get', request)
+            ?? refuse('action_forbidden'),
+    }));
     const installationId = readInstallationIdentityIfExistsSync()?.installationId;
     const isSameCapturedAccount = Boolean(
         captured
@@ -276,15 +281,25 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
                     const needed = metadata
                         ? metadata.targetLinks.filter(targetLink => isNeededTargetLink(metadata!.environment, targetLink))
                         : [];
-                    const [environmentResult, ...linkResults] = await Promise.allSettled([
-                        openEnvironmentArtifact(artifactId, current),
-                        ...needed.map(targetLink => open(targetLink.contentArtifactId, current)),
+                    const [environmentResult, linkResults] = await Promise.all([
+                        openEnvironmentArtifact(artifactId, current).then(
+                            value => ({ status: 'fulfilled' as const, value }),
+                            reason => ({ status: 'rejected' as const, reason }),
+                        ),
+                        needed.length === 0
+                            ? Promise.resolve<PromiseSettledResult<Awaited<ReturnType<typeof open>>>[]>([])
+                            : needed.length === 1
+                                ? open(needed[0]!.contentArtifactId, current).then(
+                                    value => [{ status: 'fulfilled' as const, value }],
+                                    reason => [{ status: 'rejected' as const, reason }],
+                                )
+                                : openMany(needed.map(targetLink => targetLink.contentArtifactId), current),
                     ]);
                     needed.forEach((targetLink, index) => {
                         openedLinks.set(targetLink.id, linkResults[index]!);
                     });
-                    if (environmentResult!.status === 'rejected') throw environmentResult!.reason;
-                    return environmentResult!.value;
+                    if (environmentResult.status === 'rejected') throw environmentResult.reason;
+                    return environmentResult.value;
                 },
             });
             const targetLinks = detail.targetLinks.map(targetLink => {

@@ -145,6 +145,18 @@ it('preserves Environment failure precedence over Link failure and Link array-or
         targetLinks: [selected.targetLink, secondDataLink],
     }));
     app.addHook('preHandler', async (request, reply) => {
+        if (request.method === 'POST' && request.url.split('?')[0] === '/v1/artifacts/read') {
+            const body = request.body as { artifactIds?: string[] } | undefined;
+            const ids = body?.artifactIds ?? [];
+            if (mode === 'links-fail-out-of-order') {
+                return reply.code(200).send({
+                    items: ids.map(artifactId => artifactId === selected.targetLink.contentArtifactId
+                        ? { artifactId, ok: false, status: 500, error: 'artifact_access_unavailable', retryable: true }
+                        : { artifactId, ok: false, status: 403, error: 'artifact_access_forbidden', retryable: false }),
+                });
+            }
+            return;
+        }
         const match = /^\/v1\/artifacts\/([^/?]+)$/.exec(request.url);
         if (!match) return;
         const artifactId = decodeURIComponent(match[1]!);
@@ -1124,6 +1136,100 @@ it('carries admitted requesterAccountEncryptionMode on signed requesterHttpProje
             context,
         }, host);
         expect(detail.content).toEqual(stored.state.environment.content);
+    } finally {
+        restore();
+        await app.close();
+    }
+});
+
+it('batches N managed data target link artifact reads into 1 POST /v1/artifacts/read and 1 assertCurrent pass (F3)', async () => {
+    const stored = createDeploymentTargetRoleAdmissionFixture('branches.list');
+    const baseLink = stored.state.environment.targetLinks[0]!;
+    const header = stored.state.environment.environment;
+    const dataLinks = [0, 1, 2].map(index => ({
+        targetLink: createDeploymentTargetLinkHeaderV1({
+            ...baseLink.targetLink,
+            id: `managed-data-link-${index}`,
+            contentArtifactId: `managed-data-artifact-${index}`,
+        }),
+        content: baseLink.content,
+    }));
+    const detached = createDeploymentTargetLinkHeaderV1({
+        ...baseLink.targetLink,
+        id: 'detached-data-link',
+        contentArtifactId: 'detached-data-artifact',
+        detachedAtMs: 1,
+    });
+
+    const app = fastify();
+    registerAccountHomeHttp(app, { accountId: 'custody-account', serverId: 'home' });
+    const artifacts = registerAccountArtifactRoutes(app, 'custody-account', { encryptionMode: 'plain' });
+    artifacts.seed(
+        header.contentArtifactId,
+        encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Environment' }),
+        encodePlainArtifactStoredContent({ body: JSON.stringify(stored.state.environment.content) }),
+    );
+    for (const link of dataLinks) {
+        artifacts.seed(
+            link.targetLink.contentArtifactId,
+            encodePlainArtifactStoredContent({ kind: 'deployment-target-link.v1', title: link.targetLink.id }),
+            encodePlainArtifactStoredContent({ body: JSON.stringify(link.content) }),
+        );
+    }
+    app.get('/v1/deployments/environments/:environmentId', async () => ({
+        ok: true,
+        environment: header,
+        targetLinks: [...dataLinks.map(link => link.targetLink), detached],
+    }));
+
+    const linkArtifactIds = new Set(dataLinks.map(link => link.targetLink.contentArtifactId));
+    let singleLinkGetCount = 0;
+    const batchReadPayloads: string[][] = [];
+    app.addHook('preHandler', async request => {
+        if (request.method === 'GET') {
+            const match = /^\/v1\/artifacts\/([^/?]+)$/.exec(request.url);
+            if (match && linkArtifactIds.has(decodeURIComponent(match[1]!))) {
+                singleLinkGetCount += 1;
+            }
+        } else if (request.method === 'POST' && request.url.split('?')[0] === '/v1/artifacts/read') {
+            const body = request.body as { artifactIds?: string[] } | undefined;
+            batchReadPayloads.push(body?.artifactIds ?? []);
+        }
+    });
+
+    const restore = installAxiosFastifyAdapter({ app, origin: 'https://f3-batch.test' });
+    try {
+        const isCurrent = vi.fn(async () => true);
+        const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'custody-account' })).toString('base64url')}.signature`;
+        const host = await createDeploymentTargetRoleAdmissionHost({}, {
+            resolveRequesterIdentity: stored.host.resolveRequesterIdentity,
+            readCurrentMachineId: () => 'controller',
+            accountExecution: {
+                credentials: { token, encryption: null },
+                serverUrl: 'https://f3-batch.test',
+                serverIdentityId: 'home',
+                isCurrent,
+            },
+        });
+        if (!host) throw new Error('Expected captured Account host');
+
+        const detail = await readDeploymentTargetEnvironmentForHost({
+            serverId: 'home',
+            environmentId: header.id,
+            projectSourceId: header.projectSourceId,
+            includeDataTargetLinkContent: true,
+            context: {},
+        }, host);
+
+        for (const link of dataLinks) {
+            expect(detail.targetLinks.find(row => row.targetLink.id === link.targetLink.id)?.content).toEqual(link.content);
+        }
+        expect(detail.targetLinks.find(row => row.targetLink.id === detached.id)?.content).toBeUndefined();
+        // F3 cost contract: N=3 link GETs -> 0 GETs + 1 batch POST /v1/artifacts/read;
+        // link-fetch assertCurrent drops N->1 (total isCurrent: 12 -> 10 for N=3 links).
+        expect(singleLinkGetCount).toBe(0);
+        expect(batchReadPayloads).toEqual([dataLinks.map(link => link.targetLink.contentArtifactId)]);
+        expect(isCurrent).toHaveBeenCalledTimes(10);
     } finally {
         restore();
         await app.close();

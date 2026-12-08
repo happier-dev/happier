@@ -1,5 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createOwnServerDeploymentReads } from './ownServerDeploymentReads';
+
+const releaseAssertCurrentMock = vi.fn(async () => {});
+let dependencyFailureMock: unknown = undefined;
+
+beforeEach(() => {
+    releaseAssertCurrentMock.mockReset();
+    releaseAssertCurrentMock.mockResolvedValue(undefined);
+    dependencyFailureMock = undefined;
+});
 
 vi.mock('@/daemon/identity/store', () => ({
     readInstallationIdentityIfExistsSync: () => ({ installationId: 'inst-1', publicKey: 'pk', privateKey: 'sk' }),
@@ -28,8 +37,9 @@ vi.mock('@/plugins/runtime/reload/runtimeLease', () => ({
                     deploymentId: 'dep-1',
                     isCurrent: () => true,
                     retirementSignal: new AbortController().signal,
-                    release: { assertCurrent: async () => {}, rootPath: '/tmp/release', manifestFingerprint: 'fp-1', environmentId: 'env-1', deploymentId: 'dep-1' },
+                    release: { assertCurrent: releaseAssertCurrentMock, rootPath: '/tmp/release', manifestFingerprint: 'fp-1', environmentId: 'env-1', deploymentId: 'dep-1' },
                     readNativeRuntimeFacts: () => ({ freshness: 'current', observedAt: 123_456 }),
+                    readDependencyFailure: () => dependencyFailureMock,
                     readNativeContainers: () => [],
                     snapshot: () => ({ nativePhase: 'running', readiness: 'ready' }),
                 }),
@@ -243,5 +253,61 @@ describe('ownServerDeploymentReads performance (A4)', () => {
         expect(openReceipt).toHaveBeenCalledTimes(2);
         expect(readReceipt).not.toHaveBeenCalled();
         expect(readEnvironmentMetadata).not.toHaveBeenCalled();
+    });
+
+    it('deployments.health.read runs host.assertCurrent once and release.assertCurrent once (F5: 3->1, 2->1)', async () => {
+        const hostAssertCurrent = vi.fn(async () => {});
+        const readRetentionHeaders = vi.fn(async () => ({
+            environment: { id: 'env-1', revision: 5, capabilities: { read: true, manage: true } },
+            deployment: { id: 'dep-1', environmentId: 'env-1', targetLinkId: 'link-1', revision: 7, state: 'succeeded' },
+            link: { id: 'link-1', targetKind: 'ownServer', members: [{ machineId: 'm-1', installationId: 'inst-1' }] },
+        }));
+
+        const reads = createOwnServerDeploymentReads({
+            serverId: 'srv-1',
+            machineId: 'm-1',
+            readReceipt: vi.fn() as any,
+            readRetentionHeaders: readRetentionHeaders as any,
+            readEnvironmentMetadata: vi.fn() as any,
+            assertCurrent: hostAssertCurrent,
+        });
+
+        const healthInput = {
+            serverId: 'srv-1',
+            environmentId: 'env-1',
+            deploymentId: 'dep-1',
+            targetLinkId: 'link-1',
+            machineId: 'm-1',
+            installationId: 'inst-1',
+            service: {
+                kind: 'deployment',
+                machineId: 'm-1',
+                environmentId: 'env-1',
+                environmentInstanceId: 'env-inst-1',
+                serviceId: 'env-inst-1/web',
+                composeService: 'web',
+            },
+        };
+
+        const healthy = await reads('deployments.health.read', healthInput, { surface: 'cli', authority: 'present_user' } as any);
+        expect(healthy).toMatchObject({ ok: true, freshness: 'current', health: 'healthy' });
+        expect(hostAssertCurrent).toHaveBeenCalledTimes(1);
+        expect(releaseAssertCurrentMock).toHaveBeenCalledTimes(1);
+
+        // Also verify dependencyFailure branch does not re-run assertCurrent / release.assertCurrent.
+        hostAssertCurrent.mockClear();
+        releaseAssertCurrentMock.mockClear();
+        dependencyFailureMock = { ok: false, errorCode: 'service_unavailable', error: 'service_unavailable' };
+        const failed = await reads('deployments.health.read', healthInput, { surface: 'cli', authority: 'present_user' } as any);
+        expect(failed).toMatchObject({ ok: false, errorCode: 'service_unavailable' });
+        expect(hostAssertCurrent).toHaveBeenCalledTimes(1);
+        expect(releaseAssertCurrentMock).toHaveBeenCalledTimes(1);
+
+        // Initial admission check still fails closed when host.assertCurrent rejects.
+        hostAssertCurrent.mockRejectedValueOnce(new Error('authority_revoked'));
+        releaseAssertCurrentMock.mockClear();
+        const refused = await reads('deployments.health.read', healthInput, { surface: 'cli', authority: 'present_user' } as any);
+        expect(refused).toMatchObject({ ok: false });
+        expect(releaseAssertCurrentMock).not.toHaveBeenCalled();
     });
 });
