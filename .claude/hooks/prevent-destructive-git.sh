@@ -24,12 +24,18 @@ if (typeof value === "string") process.stdout.write(value);
 ' "$expression" <<<"$INPUT" 2>/dev/null || true
 }
 
-TOOL_NAME=$(json_field 'tool')
+TOOL_NAME=$(json_field 'tool_name')
+if [[ -z "$TOOL_NAME" ]]; then
+  TOOL_NAME=$(json_field 'tool')
+fi
 if [[ "$TOOL_NAME" != "Bash" ]]; then
   exit 0
 fi
 
-COMMAND=$(json_field 'args.command')
+COMMAND=$(json_field 'tool_input.command')
+if [[ -z "$COMMAND" ]]; then
+  COMMAND=$(json_field 'args.command')
+fi
 if [[ -z "$COMMAND" ]]; then
   exit 0
 fi
@@ -52,7 +58,7 @@ if [[ -z "$MATCHED" ]]; then
   exit 0
 fi
 
-cat <<EOF
+cat <<EOF >&2
 
 ❌ BLOCKED: destructive git command detected
 
@@ -64,8 +70,8 @@ Matched:
 
 Repo policy: do not discard, revert, or clean unrelated/uncommitted work unless the user explicitly asked for that exact destructive action.
 
-If this destructive operation is truly required, ask for explicit approval first. After approval, re-run with:
-  export ALLOW_DESTRUCTIVE_GIT=1
+If this destructive operation is truly required, ask the user to run it directly or start Claude Code with:
+  ALLOW_DESTRUCTIVE_GIT=1
 
 Prefer inspection commands when possible:
   git status --porcelain
@@ -73,4 +79,4 @@ Prefer inspection commands when possible:
 
 EOF
 
-exit 1
+exit 2
