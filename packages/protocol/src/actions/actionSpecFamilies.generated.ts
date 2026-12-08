@@ -953,6 +953,7 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["plugins_settings_secret_bind", "plugins.settings.secret.bind"],
   ["plugins_settings_secret_unbind", "plugins.settings.secret.unbind"],
   ["plugins_settings_secret_delete", "plugins.settings.secret.delete"],
+  ["plugins_permissions_grants_list", "plugins.permissions.grants.list"],
   ["automation_run_reply_handoff_retry", "automation.run.reply_handoff.retry"],
   ["automation_run_result_redeliver", "automation.run.result.redeliver"],
   ["reviews_comments_create", "reviews.comments.create"],

@@ -340,6 +340,7 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "plugins_npm_registry_profiles_logout",
   "plugins_npm_registry_profiles_test",
   "plugins_npm_registry_profiles_update",
+  "plugins_permissions_grants_list",
   "plugins_settings_get",
   "plugins_settings_list",
   "plugins_settings_secret_status",

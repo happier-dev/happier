@@ -326,7 +326,9 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                     requestId: req.envelope.requestId,
                     execution: {
                         ok: true,
-                        result: { projects: [{ id: "proj-1", name: "Happier" }] },
+                        result: req.actionId === "plugins.permissions.grants.list"
+                            ? { grants: [], pendingRequests: [] }
+                            : { projects: [{ id: "proj-1", name: "Happier" }] },
                     },
                 }),
             };
@@ -418,6 +420,29 @@ describe("registerRemoteMcpRoutes (integration)", () => {
                 errorCode: "approval_required",
                 details: { approvalRequestId: "apr-123" },
             });
+
+            const listPluginGrants = (token: string) => app.inject({
+                method: "POST",
+                url: "/mcp",
+                headers: {
+                    authorization: `Bearer ${token}`,
+                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
+                },
+                payload: {
+                    jsonrpc: "2.0",
+                    id: 23,
+                    method: "tools/call",
+                    params: { name: "plugins_permissions_grants_list", arguments: {} },
+                },
+            });
+            const read = await listPluginGrants(fullPat.token);
+            expect(read.json()).toMatchObject({
+                result: { content: [{ type: "text" }] },
+            });
+            expect(JSON.parse(read.json().result.content[0].text)).toEqual({ grants: [], pendingRequests: [] });
+            const refused = await listPluginGrants(scopedPat.token);
+            expect(refused.json().result.isError).toBe(true);
+            expect(JSON.parse(refused.json().result.content[0].text)).toMatchObject({ errorCode: "credential_scope_denied" });
         } finally {
             await app.close();
         }

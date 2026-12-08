@@ -129,6 +129,7 @@ export function createPluginPermissionGrantActionSpec(actionId: PluginPermission
     bindings: {
       rpcMethod: PLUGIN_PERMISSION_GRANT_ACTION_RPC_METHODS[actionId],
       sdkMethod: actionId,
+      ...(isRead ? { mcpToolName: 'plugins_permissions_grants_list' } : {}),
     },
     ...(pluginBinding ? { surfaceBindings: { plugin: pluginBinding } } : {}),
     surfaces: {
