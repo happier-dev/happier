@@ -65,6 +65,10 @@ export type TelemetryWidgetFailureV1 = Readonly<{
 }>;
 
 /** What a widget's own read asks of the collector, once per presented read. */
+export type TelemetryWidgetComparison =
+  | Readonly<{ kind: 'ready'; result: unknown }>
+  | Readonly<{ kind: 'unavailable'; failure: TelemetryWidgetFailureV1 }>;
+
 export type TelemetryWidgetReader = Readonly<{
   /** The window this read covers, authored once at demand. */
   window: Readonly<{ since: number; until: number }>;
@@ -82,7 +86,7 @@ export type TelemetryWidgetReader = Readonly<{
   compare: (
     serviceName: string,
     measure: Exclude<TelemetryMetricsReadInputV1['measure'], { kind: 'http' }>,
-  ) => Promise<unknown>;
+  ) => Promise<TelemetryWidgetComparison>;
   eventsTrend: (
     selection: Pick<ReturnType<typeof trend.input.parse>, 'bucketMs' | 'event'>,
   ) => Promise<ReturnType<typeof trend.result.parse>>;
@@ -144,6 +148,12 @@ function settle<T>(execution: PluginActionExecution<unknown>): T {
     code: 'telemetry_read_cancelled',
     message: 'The read did not finish.',
   });
+}
+
+function readFailure(error: unknown): TelemetryWidgetFailureV1 {
+  return error instanceof TelemetryWidgetReadError
+    ? error.failure
+    : { code: 'telemetry_unreadable', message: 'The collector answered in a shape this build cannot read.' };
 }
 
 export function useTelemetryWidgetRead<T>(
@@ -220,13 +230,17 @@ export function useTelemetryWidgetRead<T>(
             { signal },
           ),
         ),
-      compare: async (serviceName, measure) =>
-        settle<unknown>(
-          await executeCompare(
+      compare: async (serviceName, measure) => {
+        try {
+          const result = settle<unknown>(await executeCompare(
             { serverId, environmentId, serviceName, measure, windowMs: input.windowMs },
             { signal },
-          ),
-        ),
+          ));
+          return { kind: 'ready', result };
+        } catch (error) {
+          return { kind: 'unavailable', failure: readFailure(error) };
+        }
+      },
       eventsTrend: async (selection) =>
         trend.result.parse(settle<unknown>(
           await executeEventsTrend({ serverId, environmentId, ...window, ...selection, ...analyticsScope }, { signal }),
@@ -247,14 +261,7 @@ export function useTelemetryWidgetRead<T>(
           setState({ kind: 'quiet' });
           return;
         }
-        const failure =
-          error instanceof TelemetryWidgetReadError
-            ? error.failure
-            : {
-                code: 'telemetry_unreadable',
-                message:
-                  'The collector answered in a shape this build cannot read.',
-              };
+        const failure = readFailure(error);
         setState((current) =>
           current.kind === 'ready'
             ? { ...current, failure }

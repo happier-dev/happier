@@ -551,7 +551,7 @@ type QueryListState = Readonly<
 >;
 
 /** One page of saved queries through `queries/list`: own by default, or the ones a Team was given. */
-export function useSavedQueryList(teamId?: string, enabled = true, refreshKey?: string) {
+export function useSavedQueryList(teamId?: string, enabled = true, listRevision?: number) {
   const host = usePluginHostApi();
   const [state, setState] = React.useState<QueryListState>({
     status: 'loading',
@@ -581,7 +581,7 @@ export function useSavedQueryList(teamId?: string, enabled = true, refreshKey?: 
       },
     );
     return () => controller.abort();
-  }, [host, teamId, attempt, enabled, refreshKey]);
+  }, [host, teamId, attempt, enabled, listRevision]);
   return { ...state, retry };
 }
 
@@ -615,9 +615,8 @@ export function SavedQueriesRailGroup(
   const t = usePluginTranslation();
   const instance = useWorkbenchInstance();
   const target = instance.target(props.targetKey).target;
-  const saved = useDatabaseSavedQueryRecord(props.targetKey);
-  // A save, verify or deprecate in this Console lists again once; nothing reads while idle.
-  const list = useSavedQueryList(undefined, target.kind === 'connection', saved ? `${saved.rowId}:${saved.status}` : undefined);
+  const { query: saved, listRevision } = useDatabaseSavedQueryRecord(props.targetKey);
+  const list = useSavedQueryList(undefined, target.kind === 'connection', listRevision);
   const { open, failure } = useOpenSavedQuery(props.targetKey, props.onOpened);
   if (target.kind !== 'connection' || list.status !== 'ready') return null;
   const queries = list.queries.filter(

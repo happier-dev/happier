@@ -18,7 +18,6 @@ import {
   useDatabaseInsights,
   useStatementsLastLook,
   useWorkbenchInstance,
-  useWorkbenchLocation,
 } from '../../hooks.js';
 import { ACTIVITY_READ, ActivityView } from './ActivityView.js';
 import { formatMoment } from './format.js';
@@ -132,7 +131,6 @@ export function statementsFacts(
 export function InsightsPane(props: Readonly<{ targetKey: string }>) {
   const translate = usePluginTranslation();
   const instance = useWorkbenchInstance();
-  const location = useWorkbenchLocation();
   const descriptor = instance.target(props.targetKey);
   const [selectedTab, setTab] = React.useState<InsightsTab>('statements');
   const sources = useInsightSources(descriptor);
@@ -145,9 +143,9 @@ export function InsightsPane(props: Readonly<{ targetKey: string }>) {
   const openConsole = React.useCallback(
     async (sql: string) => {
       await instance.console(props.targetKey).setText(sql);
-      await location.navigate({ mode: 'console' });
+      await instance.navigate({ mode: 'console' });
     },
-    [instance, location, props.targetKey],
+    [instance, props.targetKey],
   );
   const facts: PageHeaderMetaFact[] = [
     { key: 'database', text: descriptor.label },
@@ -227,7 +225,7 @@ export function InsightsPane(props: Readonly<{ targetKey: string }>) {
         >
           <TablesView
             targetKey={props.targetKey}
-            onOpenTable={(relation) => void location.navigate({ mode: 'data', relation })}
+            onOpenTable={(relation) => void instance.navigate({ mode: 'data', relation })}
           />
         </Tabs.Item>
         <Tabs.Item

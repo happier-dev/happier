@@ -34,6 +34,7 @@ import {
 import {
   TelemetryWidgetQuiet,
   useTelemetryWidgetRead,
+  type TelemetryWidgetComparison,
 } from './useTelemetryWidgetRead.js';
 import {
   TelemetryWidgetLine,
@@ -56,7 +57,7 @@ function rangeLabel(range: TelemetryWidgetRangeV1, text: Translate): string {
 type MetricRead = Readonly<{
   value: number | null;
   series: HappierSeries | null;
-  before: number | null;
+  compare: Promise<TelemetryWidgetComparison> | null;
 }>;
 
 export function TelemetryMetricWidget(
@@ -80,7 +81,7 @@ export function TelemetryMetricWidget(
     read: async (reader) => {
       if (metric.source === 'funnel') {
         const funnel = await reader.funnel();
-        return { value: funnel.steps.at(-1)?.conversionFromStart ?? null, series: null, before: null };
+        return { value: funnel.steps.at(-1)?.conversionFromStart ?? null, series: null, compare: null };
       }
       if (metric.source === 'trend') {
         const event = 'event' in metric ? metric.event : eventName;
@@ -98,20 +99,19 @@ export function TelemetryMetricWidget(
               id: String(bucket.at), x: bucket.at, y: bucket[metric.field],
             })),
           },
-          before: null,
+          compare: null,
         };
       }
       const read = await reader.metrics(telemetryWidgetMeasure(metric.value, route));
       const service = read.selectedServiceName;
       if (!service) throw new TelemetryWidgetQuiet();
       const compared = telemetryWidgetComparedMeasure(metric.value, route);
-      // The comparison is optional. Its absence leaves the current number visible.
-      const before = compared === null ? null
-        : await reader.compare(service, compared).then(readComparedBeforeValue, () => null);
+      // Keep the comparison on the same aborted read, with an independent settlement.
+      const compare = compared === null ? null : reader.compare(service, compared);
       return {
         value: readMetricValue(metric.value, read),
         series: readTelemetryWidgetSeries(read, metric.value, intervalMetricValue(metric.value)),
-        before,
+        compare,
       };
     },
   });
@@ -125,10 +125,24 @@ export function TelemetryMetricWidget(
     const room = Math.max(LINE_HEIGHT, Math.floor(event.nativeEvent.layout.height));
     setLineHeight((previous) => (previous === room ? previous : room));
   }, []);
-  const comparison = state.kind === 'ready' && state.data.before !== null
-    ? text('plugins.telemetry.widgets.metric.beforeDeploy', 'was {value} before the last deploy')
-      .replace('{value}', formatTelemetryMetric(metric.value, state.data.before, locale))
-    : null;
+  const compare = state.kind === 'ready' ? state.data.compare : null;
+  const [settled, setSettled] = React.useState<{
+    read: Promise<TelemetryWidgetComparison>;
+    comparison: TelemetryWidgetComparison;
+  }>();
+  React.useEffect(() => {
+    if (compare === null) return;
+    let current = true;
+    void compare.then(comparison => {
+      if (current) setSettled({ read: compare, comparison });
+    });
+    return () => { current = false; };
+  }, [compare]);
+  const comparisonState = settled?.read === compare ? settled.comparison : null;
+  const before = comparisonState?.kind === 'ready' ? readComparedBeforeValue(comparisonState.result) : null;
+  const comparison = before === null ? null
+    : text('plugins.telemetry.widgets.metric.beforeDeploy', 'was {value} before the last deploy')
+      .replace('{value}', formatTelemetryMetric(metric.value, before, locale));
   return (
     <Stack testID={TEST_ID} gap="small" grow>
       {/* The frame is titled by the metric it shows ("p95 request time"), not "Metric". */}

@@ -40,6 +40,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
     const parameterInputs = createKeyedState<readonly (readonly ConsoleParameterInput[])[]>(() => []);
     // The saved query the Console holds, with its SQL; a page-local leaf, never a setting.
     const saved = createKeyedState<SavedQuery | null>(() => null);
+    const savedListRevision = createKeyedState(() => 0);
     let cancellation = new AbortController();
     let closed = false;
     function flushDraft() {
@@ -147,7 +148,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
     const explain = binding('plan');
     const analyze = binding('analyze');
     return {
-        text, selection, execution, parameterInputs, saved,
+        text, selection, execution, parameterInputs, saved, savedListRevision,
         /** Open a saved revision: its SQL becomes the Console text. */
         openSaved(query: SavedQuery & { sql: string }) {
             if (closed) return;
@@ -159,7 +160,11 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
             return text.edit(query.sql).catch(instance.client.presentDeviceStorageError);
         },
         /** A save, verify or deprecate answered with this revision of the SQL the Console holds. */
-        adoptSaved(query: SavedQuery, sql: string) { if (!closed) saved.set('saved', { ...query, sql }); },
+        adoptSaved(query: SavedQuery, sql: string) {
+            if (closed) return;
+            saved.set('saved', { ...query, sql });
+            savedListRevision.set('list', savedListRevision.get('list') + 1);
+        },
         closeSaved() { saved.set('saved', null); },
         setText: (sql: string) => text.edit(sql).catch(instance.client.presentDeviceStorageError),
         setEditorText(sql: string) {

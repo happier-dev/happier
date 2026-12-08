@@ -68,6 +68,8 @@ import type { WorkbenchInstance } from '../workbench.js';
 import { DatabaseConsole } from './DatabaseConsole.js';
 import { databaseTargetKey, useMountedWorkbenchAddress, useWorkbenchMount } from './mount.js';
 import { WorkbenchRailList } from './WorkbenchRail.js';
+import { TableDirectory } from './TableDirectory.js';
+import { InsightsPane } from './insights/InsightsPane.js';
 import { RelationHeader } from './RelationHeader.js';
 import { RowFilters } from './RowFilters.js';
 import { NewRow } from './NewRow.js';
@@ -1116,6 +1118,42 @@ describe('Database workbench surfaces', () => {
       expect(disclosure.getAttribute('aria-expanded')).toBe('true');
       expect(document.activeElement).toBe(disclosure);
       expect(await fixture.getByText('invoices')).toBeTruthy();
+    } finally { await fixture.dispose(); }
+  });
+
+  it('keeps the Overview directory and Insights idle when the row page changes', async () => {
+    const targetKey = databaseTargetKey(descriptor);
+    const directoryCommits = vi.fn();
+    const insightsCommits = vi.fn();
+    function MountedOverview(context: RenderContext) {
+      const instance = useWorkbenchMount(context, { scope, descriptor }, {
+        targetKey, mode: 'overview', sort: [], columns: [], page: { rows: 50, offset: 0 }, fkTrail: [],
+      }, { pageLocation: false });
+      if (!instance) return null;
+      return <WorkbenchProvider instance={instance}>
+        <Button title="Change row page" onPress={() => {
+          const location = instance.local.get('location');
+          instance.local.set('location', { ...location, page: { ...location.page, offset: 50 } });
+        }} />
+        <Profiler id="directory" onRender={directoryCommits}><TableDirectory targetKey={targetKey} /></Profiler>
+        <Profiler id="insights" onRender={insightsCommits}><InsightsPane targetKey={targetKey} /></Profiler>
+      </WorkbenchProvider>;
+    }
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'navigation-commits', mountNonce: 'navigation-commits' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: defineUiSurface(MountedOverview),
+      surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor]) },
+    });
+    try {
+      await settle(20);
+      expect(await fixture.getByText('invoices')).toBeTruthy();
+      directoryCommits.mockClear();
+      insightsCommits.mockClear();
+      await fixture.press(await fixture.getByRole('button', { name: 'Change row page' }));
+      await settle();
+      expect([directoryCommits.mock.calls.length, insightsCommits.mock.calls.length]).toEqual([0, 0]);
     } finally { await fixture.dispose(); }
   });
 

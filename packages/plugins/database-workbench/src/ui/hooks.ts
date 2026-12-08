@@ -306,12 +306,16 @@ export function useDatabaseConsole(targetKey: string) {
         run: controller.run, explain: controller.explain, cancel: controller.cancel, dismissError: controller.dismissError }), [controller, execution, history]);
 }
 
-/** Only the saved query the Console holds, without reading its text (the rail marks the open one). */
+/** The rail marks the open query and refreshes its list after a successful Console mutation. */
 export function useDatabaseSavedQueryRecord(targetKey: string) {
     const controller = useWorkbenchInstance().console(targetKey);
     const subscribe = useCallback((listener: () => void) => controller.saved.subscribe('saved', listener), [controller]);
     const getSaved = useCallback(() => controller.saved.get('saved'), [controller]);
-    return useSyncExternalStore(subscribe, getSaved, getSaved);
+    const query = useSyncExternalStore(subscribe, getSaved, getSaved);
+    const subscribeList = useCallback((listener: () => void) => controller.savedListRevision.subscribe('list', listener), [controller]);
+    const getListRevision = useCallback(() => controller.savedListRevision.get('list'), [controller]);
+    const listRevision = useSyncExternalStore(subscribeList, getListRevision, getListRevision);
+    return { query, listRevision };
 }
 
 /** The saved query the Console holds, and its badge: it changes only when the trust word would. */

@@ -9,7 +9,7 @@ import {
 import {
   useDatabaseRelations,
   useDatabaseSchemaRelations,
-  useWorkbenchLocation,
+  useWorkbenchInstance,
 } from '../hooks.js';
 import { approxRowsLabel, bytesLabel } from './sizes.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
@@ -42,7 +42,7 @@ function bySize(left: Sized, right: Sized): number {
  * and total bytes. It reads the same relation page the rail's open schema reads; no second catalogue demand.
  */
 export function TableDirectory(props: Readonly<{ targetKey: string }>) {
-  const location = useWorkbenchLocation();
+  const { navigate } = useWorkbenchInstance();
   const schemas = useDatabaseRelations(props.targetKey);
   const schema = schemas.schemas[0]?.name;
   return schema ? (
@@ -50,7 +50,7 @@ export function TableDirectory(props: Readonly<{ targetKey: string }>) {
       targetKey={props.targetKey}
       schema={schema}
       onOpen={(name) =>
-        void location.navigate({
+        void navigate({
           relation: { schema, name },
           mode: 'data',
         })

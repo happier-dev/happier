@@ -44,6 +44,7 @@ import type { WorkbenchInstance } from '../workbench.js';
 import { DatabaseConsole } from './DatabaseConsole.js';
 import { databaseTargetKey, useWorkbenchMount } from './mount.js';
 import { useSavedQueryList } from './SavedQueries.js';
+import { SavedQueriesRailGroup } from './SavedQueries.js';
 import { decodeWorkbenchSubPath } from './subPath.js';
 import { WORKBENCH_PAGE_VIEW_ID } from './views.js';
 import { renderSurface as renderPage } from './WorkbenchPage.js';
@@ -202,6 +203,7 @@ async function mountConsole(
   options: Readonly<{
     sql: string;
     teams?: readonly { id: string; name: string }[];
+    showRail?: boolean;
   }>,
 ) {
   const remote = await daemon();
@@ -253,6 +255,7 @@ async function mountConsole(
     return (
       mounted && (
         <WorkbenchProvider instance={mounted}>
+          {options.showRail ? <SavedQueriesRailGroup targetKey={targetKey} selected={false} onOpened={() => {}} /> : null}
           <DatabaseConsole targetKey={targetKey} />
         </WorkbenchProvider>
       )
@@ -356,6 +359,7 @@ describe('saved queries in the Console', () => {
   it('saves the Console statement as a draft, runs it as itself, verifies it, and drops trust on an edit', async () => {
     const { page, control, remote, instance, targetKey } = await mountConsole({
       sql: 'SELECT 42 AS value;',
+      showRail: true,
     });
     await page.press(await page.getByRole('button', { name: 'Save query' }));
     await settle();
@@ -364,6 +368,8 @@ describe('saved queries in the Console', () => {
     await settle();
     await act(async () => control.press('Save query'));
     await settle();
+    const listReads = () => remote.invoked.filter(call => call.action === SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1).length;
+    expect(listReads()).toBe(2); // Initial load and save.
     const save = remote.invoked.find((call) => call.action === 'queries/save');
     expect(save?.input).toMatchObject({
       label: 'Answer',
@@ -373,7 +379,7 @@ describe('saved queries in the Console', () => {
     });
     expect(save?.input).not.toHaveProperty('previous');
     // Back in the Console: the query names the page and says its trust on its exact revision.
-    expect(await page.getByText('Answer')).toBeTruthy();
+    expect(await page.getByRole('button', { name: 'Answer' })).toBeTruthy();
     expect(await page.getByText('Draft · revision 1')).toBeTruthy();
     expect(
       await page.queryByRole('button', { name: 'Save query' }),
@@ -398,6 +404,7 @@ describe('saved queries in the Console', () => {
     await settle();
     await act(async () => control.press('Mark revision 1 Verified'));
     await settle();
+    expect(listReads()).toBe(3);
     // The owner verified exactly this revision; the badge says it and the run provenance follows.
     expect(await page.getByText('Verified · revision 1')).toBeTruthy();
     expect(control.presentation('Mark revision 1 Verified')).toBeUndefined();
@@ -417,6 +424,17 @@ describe('saved queries in the Console', () => {
         .filter((call) => call.action.endsWith('statement/run'))
         .at(-1)?.input,
     ).toMatchObject({ statement: { sql: 'SELECT 43 AS value' } });
+    for (let click = 0; click < 3; click++) {
+      const row = (await page.getAllByRole('button')).find(button => button.name?.startsWith('Answer'));
+      expect(row).toBeDefined();
+      await page.press(row!);
+      await settle();
+      await page.press(await page.getByRole('button', { name: 'More' }));
+      await settle();
+      await page.press(await page.getByRole('button', { name: 'New query' }));
+      await settle();
+    }
+    expect(listReads()).toBe(3);
   });
 
   it.each([['edit', true], ['view', false]] as const)('shows Verify and Deprecate to a %s grantee: %s', async (access, shown) => {

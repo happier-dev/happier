@@ -42,7 +42,7 @@ type Call = Readonly<{
   localId: string;
   input: Record<string, unknown>;
 }>;
-type Answer = (localId: string, input: Record<string, unknown>) => JsonValue;
+type Answer = (localId: string, input: Record<string, unknown>) => JsonValue | Promise<JsonValue>;
 
 const ENVIRONMENT_CAPTION = {
   items: [{ environment: { id: 'env-production' }, title: 'Production', projectSourceName: 'billing-api' }],
@@ -387,14 +387,26 @@ describe('Metric widget: route, comparison and Show', () => {
         : okAnswer({ p95Ms: 412, value: 412 })(localId, input);
 
   it('reads the chosen route, compares it with the version before the deploy and says the earlier value', async () => {
+    const comparison = Promise.withResolvers<JsonValue>();
     const { page, calls } = await mount(
       renderMetric,
       { environment: ENVIRONMENT, metric: 'p95', range: '24h', route: CHECKOUT },
-      comparing({
+      (localId, input) => localId === 'capture/regressions/compare'
+        ? comparison.promise
+        : okAnswer({ p95Ms: 412, value: 412 })(localId, input),
+    );
+    try {
+      await vi.waitFor(async () => {
+        expect(calls.filter(call => call.localId === 'capture/metrics/read')).toHaveLength(1);
+        expect(calls.filter(call => call.localId === 'capture/regressions/compare')).toHaveLength(1);
+        await expect(page.queryByRole('group', { name: 'p95 request time: 412 ms' })).resolves.toBeDefined();
+      });
+    } finally {
+      await act(async () => comparison.resolve({
         status: 'comparable', change: 224, changePercent: 119,
         before: { status: 'up', observedAt: 1, measurements: { measure: 'p95', value: 188 } },
-      }),
-    );
+      }));
+    }
     await vi.waitFor(async () => {
       await expect(page.getByRole('group', {
         name: 'p95 request time: 412 ms, was 188 ms before the last deploy',
