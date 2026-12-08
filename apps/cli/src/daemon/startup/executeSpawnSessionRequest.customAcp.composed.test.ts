@@ -57,6 +57,7 @@ import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/cre
 import * as organizationPolicyContract from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
+import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
 import { resolveTrackedSessionTerminalPresentation } from '../sessions/resolveTrackedSessionTerminalPresentation';
 import { projectResolvedAgentBackendTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
 import { requireCatalogEntry } from '@/agent/catalog/registry';
@@ -64,6 +65,7 @@ import { buildHappySessionControlArgs } from '../sessionSpawnArgs';
 import { resolveDaemonCliSubcommandFromBackendTarget } from '../backendTargetRouting';
 import { HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
 import { HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY } from '../agentRuntime/sessionBridgeAuthorization';
+import { createManagedProviderAuthorityError } from '../agentRuntime/managedProviderAuthorityError';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/model-selection';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { logger } from '@/ui/logger';
@@ -3741,6 +3743,60 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const result = await executeSpawnSessionRequest(params('alpha', async () => { throw new Error('Unexpected launch failure'); }));
     expect(result).toMatchObject({ type: 'error', errorCode: 'SPAWN_FAILED',
       errorDetail: { kind: 'launch_error', code: 'SPAWN_FAILED', message: 'Unexpected launch failure' } });
+    if (result.type !== 'error') throw new Error('Expected the daemon launch refusal');
+    expect(result.errorDetail).not.toHaveProperty('failureCause');
+  });
+
+  it.each(['retires', 'fails retirement'] as const)('carries a typed launch refusal when cleanup %s', async (cleanup) => {
+    const refusal = new ConnectedServicesDefaultUnavailableError(
+      'connected_account_purpose_catalog_unavailable', 'purpose_binding', 'scope-retired',
+    );
+    const cleanupWarning = vi.spyOn(logger, 'warn');
+    const input = params('alpha', async () => {
+      if (cleanup === 'fails retirement') {
+        // Simulate a filesystem replacement after admitting the private draft file.
+        const directory = join(storage.home, 'session-initial-access');
+        const entries = await readdir(directory);
+        expect(entries).toHaveLength(1);
+        const file = join(directory, entries[0]!);
+        await rm(file);
+        await mkdir(file);
+      }
+      throw refusal;
+    });
+    try {
+      const result = await executeSpawnSessionRequest({ ...input, options: { ...input.options, initialAccess: { grants: [] } } });
+
+      expect(result).toMatchObject({ type: 'error', errorCode: 'SPAWN_FAILED', errorDetail: {
+        kind: 'launch_error', code: refusal.code, failureCause: refusal.failureCause,
+      } });
+      if (result.type !== 'error') throw new Error('Expected the daemon launch refusal');
+      const response = SpawnSessionControlErrorResponseSchema.parse(projectSpawnSessionControlErrorResponse(result));
+      expect(projectSessionSpawnFailure({
+        errorCode: response.errorCode!, errorMessage: response.error, errorDetail: response.errorDetail,
+      })).toMatchObject({ type: 'error', code: 'spawn_failed', launchError: { failureCause: refusal.failureCause } });
+      const observedCleanupWarning = cleanupWarning.mock.calls.some(([label]) => label === '[DAEMON RUN] Provider launch cleanup failed');
+      expect(observedCleanupWarning).toBe(cleanup === 'fails retirement');
+    } finally { cleanupWarning.mockRestore(); }
+  });
+
+  it('carries the managed Provider preparation Action cause into the launch refusal', async () => {
+    const refusal = createManagedProviderAuthorityError('retained_hard_revocation');
+    const result = await executeSpawnSessionRequest(params('alpha', async () => { throw refusal; }));
+
+    expect(result).toMatchObject({ type: 'error', errorCode: 'SPAWN_FAILED', errorDetail: {
+      kind: 'launch_error', code: refusal.code, failureCause: {
+        code: refusal.code,
+        phase: 'client_start',
+        actionCause: {
+          phase: 'plugin_services.retained_hard_revocation',
+          errorClass: 'Error',
+          errorCode: 'resource_unavailable',
+          httpStatus: null,
+        },
+        providerErrorCode: 'resource_unavailable',
+      },
+    } });
   });
 
   it('preserves the first Account launch-custody refusal code', async () => {

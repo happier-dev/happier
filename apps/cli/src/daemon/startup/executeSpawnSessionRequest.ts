@@ -8,7 +8,7 @@ import { resolveSpawnTerminalPresentationHost } from '@/daemon/platform/windows/
 import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectSessionRuntimeFailureCause, readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { invokeReviewedProjectOpen } from '@/workspaces/activation/invokeReviewedProjectOpen';
 import { createMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
 import { NativeSessionDirectoryResultSchema } from '@/rpc/handlers/fileSystem/sessionDirectoryEffect';
@@ -2148,6 +2148,7 @@ export async function executeSpawnSessionRequest(
             if (!childLaunchSubmitted) await rollbackManagedAllocation();
             const terminalDetail = readSessionCreationTerminalSpawnErrorDetail(error)
                 ?? resolveTerminalHostUnavailableSpawnErrorDetail(error);
+            const failureCause = readSessionRuntimeFailureCause(error, 'client_start');
             const errorMessage = launchResourceScope.sanitize(error);
             const rawCauseCode = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
                 ? launchResourceScope.sanitize(error.code) : SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED;
@@ -2178,9 +2179,12 @@ export async function executeSpawnSessionRequest(
                 target: requesterAttribution }) : undefined;
             const materialFailure = !incompleteRetirement ? projectAgentIsolationLaunchMaterialFailure(error) : undefined;
             const censusFailure = !incompleteRetirement ? projectAccountPluginCensusLaunchError(error) : null;
+            // Retirement already reports its own failure. Keep the startup owner's typed cause in the reply.
+            const retirementFallback = failureCause ? null : incompleteRetirement;
             const launchCause = SessionSpawnLaunchErrorV1Schema.safeParse(pluginCodeRefusal ?? materialFailure ?? censusFailure ?? { kind: 'launch_error',
-                code: incompleteRetirement ? 'STARTUP_RETIREMENT_INCOMPLETE' : rawCauseCode,
-                message: incompleteRetirement ?? errorMessage });
+                code: retirementFallback ? 'STARTUP_RETIREMENT_INCOMPLETE' : rawCauseCode,
+                message: retirementFallback ?? errorMessage,
+                ...(failureCause ? { failureCause } : {}) });
             return {
                 type: 'error',
                 errorCode: terminalDetail && !incompleteRetirement
@@ -2189,9 +2193,10 @@ export async function executeSpawnSessionRequest(
                 errorDetail: terminalDetail && !incompleteRetirement ? terminalDetail
                     : launchCause.success ? launchCause.data : { kind: 'launch_error',
                         code: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
-                        message: incompleteRetirement ?? errorMessage },
+                        message: retirementFallback ?? errorMessage,
+                        ...(failureCause ? { failureCause } : {}) },
                 errorMessage:
-                    incompleteRetirement
+                    retirementFallback
                     ?? (
                         errorMessage.startsWith(
                             'startup_retirement_incomplete:',
