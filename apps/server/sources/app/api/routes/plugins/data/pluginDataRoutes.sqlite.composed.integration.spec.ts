@@ -5342,6 +5342,8 @@ describe("plugin collection UI query route", () => {
     it("applies canonical relation cleanup before atomically forgetting an exact live row", async () => {
         const accountId = "account-collection-forget-live-relations";
         const { projectRef, taskRef } = await seedReadyNullifyRelationCollectionAccount(accountId);
+        const tasksChangeId = `pluginDomain/${NULLIFY_RELATION_COLLECTION_MANIFEST.id}/data-collection/tasks`;
+        let previousTasksCursor: number | undefined;
 
         await withPluginDataApp(async (app) => {
             const headers = {
@@ -5405,6 +5407,11 @@ describe("plugin collection UI query route", () => {
             });
             const snapshot = PluginCollectionGetResultV1Schema.parse(snapshotResponse.json());
             expect(snapshot.row?.revision).toBe(1);
+            const tasksChange = await db.accountChange.findUniqueOrThrow({
+                where: { accountId_kind_entityId: { accountId, kind: "pluginDomain", entityId: tasksChangeId } },
+                select: { cursor: true },
+            });
+            previousTasksCursor = tasksChange.cursor;
 
             const forgotten = await app.inject({
                 method: "POST",
@@ -5485,7 +5492,7 @@ describe("plugin collection UI query route", () => {
                 },
             },
             {
-                entityId: `pluginDomain/${NULLIFY_RELATION_COLLECTION_MANIFEST.id}/data-collection/tasks`,
+                entityId: tasksChangeId,
                 hint: {
                     pluginDomain: "dataCollection",
                     pluginId: NULLIFY_RELATION_COLLECTION_MANIFEST.id,
@@ -5493,6 +5500,7 @@ describe("plugin collection UI query route", () => {
                     contractDigest: taskRef.contractDigest,
                     revision: 2,
                     rowIds: ["task-a"],
+                    previousCollectionCursor: previousTasksCursor,
                 },
             },
         ]);
