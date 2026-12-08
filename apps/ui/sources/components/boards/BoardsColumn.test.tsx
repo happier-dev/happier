@@ -28,7 +28,9 @@ import { usePublishCurrentUiContext } from '@/components/appShell/currentUiConte
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/currentUiContext';
+import { SideChatContext } from '@/components/sessions/sideChat/SideChatProvider';
 import { router } from 'expo-router';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import { t } from '@/text';
 import { WidgetDefinitionV1Schema } from '@happier-dev/protocol/widgets';
 
@@ -137,6 +139,49 @@ describe('BoardsColumn collection search', () => {
         invalidateAccountEncryptionModeCache();
         getStorage().setState(previousStorageState);
         vi.restoreAllMocks();
+    });
+
+    it('opens a Side Chat pinned to the displayed Board and publishes its readable address', async () => {
+        vi.useRealTimers();
+        await home!.restoreActiveConnection();
+        const serverId = home!.homes.boards!.id;
+        const openDraft = vi.fn(() => true);
+        const screen = await renderMountedCurrentUiContext(
+            <SideChatContext.Provider value={{ serverId, openDraft, open: async () => ({ status: 'applied' }), toggleSwitcher() {} }}>
+                <BoardScreen boardId="alpha" />
+            </SideChatContext.Provider>,
+        );
+        await vi.waitFor(() => expect(screen.findByTestId('board-empty')).not.toBeNull());
+        await screen.pressByTestIdAsync('board-header.ask-agent');
+        expect(openDraft).toHaveBeenCalledWith(
+            { serverId, accountId: 'owner' },
+            expect.objectContaining({ recordRef: { kind: 'workBoard', id: 'alpha' } }),
+        );
+        const read = await createDefaultActionExecutor().execute('ui.current_context.read', {}, { surface: 'agent' });
+        if (!read.ok) throw new Error('Expected mounted Board context');
+        expect(CurrentUiContextSnapshotV1Schema.parse(read.result).entity).toEqual({
+            kind: 'workBoard', label: 'Alpha release', reference: { boardId: 'alpha' },
+        });
+        await screen.unmount();
+    });
+
+    it('opens the ordinary Workflow editor with a digest for the displayed Board', async () => {
+        vi.useRealTimers();
+        await home!.restoreActiveConnection();
+        const serverId = home!.homes.boards!.id;
+        const screen = await renderMountedCurrentUiContext(<BoardScreen boardId="alpha" />);
+        await vi.waitFor(() => expect(screen.findByTestId('board-empty')).not.toBeNull());
+        await screen.pressByTestIdAsync('board-header.schedule-digest');
+        const destination = vi.mocked(router.push).mock.lastCall?.[0];
+        expect(destination).toMatchObject({ pathname: '/workflows/new',
+            params: { serverId, definitionDraftSeedId: expect.any(String) } });
+        if (typeof destination !== 'object' || !destination.params) throw new Error('Expected the Workflow editor route');
+        const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+        const seed = readWorkflowDefinitionDraftSeed(String(destination.params.definitionDraftSeedId), { serverId, accountId: 'owner' });
+        expect(seed?.definition?.blocks).toMatchObject([{
+            kind: 'action', actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1, input: { boardId: { kind: 'literal', value: 'alpha' } },
+        }]);
+        await screen.unmount();
     });
 
     it('lets the answering agent open a named Board', async () => {

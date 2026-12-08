@@ -6,15 +6,18 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { createWorkBoardV1, buildWorkBoardItemKeyV1, buildWorkBoardWidgetKeyV1, type BoardItemRefV1, type WorkBoardIntentV1, type WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import type { SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { normalizeWidgetSizeForSurfaceV1, type WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import { HappierSurfaceStateFrame } from '@happier-dev/plugin-ui/presentation';
 
 import { useCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { DetailsPaneHost, type DetailsPaneContent } from '@/components/appShell/panes/details/DetailsPaneHost';
 import { ITEM_DETAILS_PREFERRED_WIDTH_PX } from '@/components/appShell/panes/details/DetailsPaneSlot';
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
 import { InboxItemDetail } from '@/components/inbox/detail/InboxItemDetail';
 import { useAppShellPluginUiProjectionModel } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { useSideChat } from '@/components/sessions/sideChat/SideChatProvider';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { readWidgetDescriptor, resolveWidgetInstanceTitle } from '@/components/widgets/widgetCatalog';
 import { useWidgetInstanceDescriptors } from '@/components/widgets/surface/useWidgetInstanceDescriptor';
@@ -35,6 +38,7 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import { refreshWorkflowRunById } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { useStorage } from '@/sync/domains/state/storage';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
+import { storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { t } from '@/text';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -265,6 +269,28 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
     const phone = useDeviceType() === 'phone';
     const mode = phone ? 'by_status' : board.mode;
     const binding = useWorkBoardEntityBinding({ board, membership, isHomeMounted: homes.isHomeMounted }, routeFocused);
+    const sideChat = useSideChat();
+    const recordRef = React.useMemo(() => ({ kind: 'workBoard', id: board.id }), [board.id]);
+    const boardContext = React.useMemo(() => routeFocused && binding ? {
+        recordRef,
+        entity: { kind: recordRef.kind, label: board.name, reference: { boardId: board.id } },
+    } : null, [binding, board.id, board.name, recordRef, routeFocused]);
+    usePublishCurrentUiContext(boardContext);
+    const askAgent = React.useCallback(() => {
+        if (binding?.isCurrent()) sideChat?.openDraft(binding.scope, { params: {}, recordRef });
+    }, [binding, recordRef, sideChat]);
+    const scheduleDigest = () => {
+        if (!binding?.isCurrent()) return;
+        const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({
+            name: t('workflows.bi.digestName', { board: board.name }),
+            definition: { version: 1, defaults: {}, inputs: [], blocks: [
+                { kind: 'action', id: 'digest', actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1,
+                    input: { boardId: { kind: 'literal', value: board.id } } },
+            ] },
+        });
+        router.push({ pathname: '/workflows/new',
+            params: { definitionDraftSeedId, serverId: binding.scope.serverId } } as never);
+    };
     const canvasLayout = React.useMemo<React.RefObject<BoardCanvasLayoutSnapshot | null>>(
         () => ({ current: null }), [board.id, binding?.scope]);
     const [addOpen, setAddOpen] = React.useState(false);
@@ -437,6 +463,14 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                             open={addOpen}
                             onOpenChange={setAddOpen}
                         />
+                        {sideChat && boardContext ? (
+                            <RoundButton testID="board-header.ask-agent" title={t('sideChat.new')}
+                                size="small" display="secondary" onPress={askAgent} />
+                        ) : null}
+                        {boardContext ? (
+                            <RoundButton testID="board-header.schedule-digest" title={t('workflows.bi.digestSchedule')}
+                                size="small" display="secondary" onPress={scheduleDigest} />
+                        ) : null}
                         <BoardSettingsButton
                             board={board}
                             homes={homes}

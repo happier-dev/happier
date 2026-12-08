@@ -46,7 +46,13 @@ const preExecutionProblemCopy = {
     engineUnavailable: 'The agent selected for this role is unavailable.',
 };
 
-export type WorkflowTranslatedLocale = Omit<typeof en, 'input' | 'problem'> & Readonly<{
+const biCopy = {
+    digestSchedule: 'Schedule digest',
+    digestName: ({ board }: { board: string }) => `${board} digest`,
+};
+
+export type WorkflowTranslatedLocale = Omit<typeof en, 'bi' | 'input' | 'problem'> & Readonly<{
+    bi?: Partial<typeof biCopy>;
     problem: Omit<typeof en.problem, 'preExecution'> & {
         preExecution?: Readonly<Partial<Record<keyof typeof preExecutionProblemCopy, string>>>;
     };
@@ -62,6 +68,7 @@ export function translated(
 ): typeof en {
     return {
         ...value,
+        bi: { ...biCopy, ...value.bi },
         input: { ...workflowReferenceScopeTranslations, ...valueReferences, ...value.input },
         problem: { ...value.problem, preExecution: { ...preExecutionProblemCopy, ...value.problem.preExecution } },
     };
@@ -107,6 +114,7 @@ export const workflowReferenceScopeTranslations = {
 
 
 export const en = {
+    bi: biCopy,
     testRun: {
         title: 'Test run',
         savedNotice: 'Runs the saved version for real. Unsaved edits stay here.',
