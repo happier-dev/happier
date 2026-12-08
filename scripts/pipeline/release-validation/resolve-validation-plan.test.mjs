@@ -93,3 +93,17 @@ test('one suite union preserves each product verdict when a sibling artifact or 
   delete input.suiteResults.run_binary_smoke;
   assert.equal(validation.resolveReleaseValidationProductResults(input).cli, false, 'missing selected evidence fails closed');
 });
+
+test('admitted immutable proof reuses only the exact product version and leaves new products to verification', () => {
+  const resolved = validation.resolveReleaseVerificationReuse({
+    versions: { cli: '0.3.0-preview.73', server: '0.3.0-preview.74', stack: '', runner: '', ui_web: '' },
+    admittedVersions: { cli: '0.3.0-preview.73', server: '0.3.0-preview.70' },
+  });
+  assert.deepEqual(resolved, { cli: true, server: false, stack: false, runner: false, ui_web: false });
+  const products = validation.resolveReleaseValidationProductResults({
+    plan: { profileId: 'integrated', hasPublishedRelayPredecessor: true,
+      risks: { cliUpgrade: true, sessionContinuity: true, relayUpgrade: true } },
+    candidateResults: { cli: 'false', server: 'true' }, suiteResults: {}, reusedProducts: resolved,
+  });
+  assert.deepEqual(products, { cli: true, server: false });
+});

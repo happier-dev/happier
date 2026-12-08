@@ -383,6 +383,9 @@ jobs:
       validation_profile: ${{ needs.release_preflight.outputs.validation_profile }}
       source_sha: ${{ needs.release_preflight.outputs.source_sha }}
       source_branch: ${{ needs.release_preflight.outputs.source_branch }}
+      resume_run_id: ${{ inputs.resume_run_id }}
+      hmaint_operation_id: ${{ inputs.hmaint_operation_id }}
+      resume_channel: ${{ inputs.environment == 'preview' && 'preview' || 'production' }}
       base_refs: ${{ needs.release_preflight.outputs.validation_profile == 'hotfix' && needs.release_preflight.outputs.base_ref || inputs.environment == 'preview-and-production' && 'preview,main' || inputs.environment == 'preview' && 'preview' || 'main' }}
       dry_run: ${{ inputs.dry_run }}
       waive_ci: ${{ inputs.waive_ci }}

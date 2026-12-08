@@ -7,6 +7,7 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
 import { parseReleaseVerificationRisks } from '../release-validation/release-risk.mjs';
+import { parseReleaseVerificationPolicy } from '../release-validation/resolve-validation-plan.mjs';
 import { summarizeReleaseStatus } from './summarize-release-status.mjs';
 import { parsePluginSelection } from './plugin-publication.mjs';
 
@@ -176,7 +177,17 @@ export function projectReleaseStatus(mode, env) {
       ...(env.HOMEBREW_RESULT === undefined ? [] : [accepted('homebrew_tap', 'HOMEBREW_RESULT', '', { job: 'publish_homebrew_tap' })]),
       observed('candidate', 'CANDIDATE_RESULT', exact('CANDIDATE_RESULT'), { job: 'prepare_release_candidate' }),
       observed('immutable_candidate_verification', 'IMMUTABLE_VERIFICATION_RESULT', exact('IMMUTABLE_VERIFICATION_RESULT'), { job: 'verify_release_candidates' },
-        env.VERIFICATION_RISKS_JSON ? { verificationRisks: parseReleaseVerificationRisks(JSON.parse(env.VERIFICATION_RISKS_JSON)) } : {}),
+        { ...(env.VERIFICATION_RISKS_JSON ? { verificationRisks: parseReleaseVerificationRisks(JSON.parse(env.VERIFICATION_RISKS_JSON)) } : {}),
+          ...(env.VERIFICATION_PROFILE ? { verificationPolicy: parseReleaseVerificationPolicy({
+            profileId: env.VERIFICATION_PROFILE,
+            includeSuiteIds: String(env.INCLUDE_VALIDATION_SUITES ?? '').split(',').map(value => value.trim()).filter(Boolean),
+            waiveSuiteIds: String(env.WAIVE_VALIDATION_SUITES ?? '').split(',').map(value => value.trim()).filter(Boolean),
+          }) } : {}),
+          ...(env.SOURCE_PLATFORM_RESULT === undefined ? {} : { sourceValidationGates: {
+            platform: result(env, 'SOURCE_PLATFORM_RESULT'), mysql: result(env, 'SOURCE_MYSQL_RESULT'),
+            trustRoots: result(env, 'SOURCE_TRUST_ROOTS_RESULT'),
+          } }),
+        }),
       candidate('cli-immutable-candidate', 'cli', request.cli, 'CLI_CANDIDATE_RESULT', 'CLI_VERSION', 'CLI_RESUME_VERIFIED', { job: 'publish_cli_binaries' }),
       candidate('hstack-immutable-candidate', 'stack', request.stack, 'STACK_CANDIDATE_RESULT', 'STACK_VERSION', 'HSTACK_RESUME_VERIFIED', { job: 'publish_hstack_binaries' }),
       candidate('server-immutable-candidate', 'server', request.server, 'SERVER_CANDIDATE_RESULT', 'SERVER_VERSION', 'SERVER_RESUME_VERIFIED', { job: 'publish_server_runtime' }),

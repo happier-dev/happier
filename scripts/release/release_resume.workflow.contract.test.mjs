@@ -18,6 +18,29 @@ function needs(job) {
   return Array.isArray(job.needs) ? job.needs : job.needs ? [job.needs] : [];
 }
 
+test('immutable verification consumes admitted version proof without exposing a manual proof override', () => {
+  const parsed = workflow('release-verify.yml');
+  assert.equal(parsed.on.workflow_dispatch.inputs.resume_verified_versions_json, undefined);
+  assert.equal(parsed.on.workflow_call.inputs.resume_verified_versions_json.default, '{}');
+  const identity = parsed.jobs.verify_candidate_identity;
+  const admission = identity.steps.find(step => step.id === 'resume_proof');
+  assert.match(admission?.run ?? '', /resolveReleaseVerificationReuse/);
+  assert.match(admission.env.VERIFY_CURRENT_REFS, /inputs\.verify_channel_ref/);
+  for (const product of ['cli', 'stack', 'server', 'runner', 'ui_web']) {
+    for (const id of [`identity_${product}`, `verify_${product}`]) {
+      assert.match(identity.steps.find(step => step.id === id).if,
+        new RegExp(`steps\\.resume_proof\\.outputs\\.${product}_reused != 'true'`));
+    }
+  }
+  assert.match(parsed.jobs.resolve_validation_profile.if, /needs\.verify_candidate_identity\.outputs\.needs_verification != 'false'/);
+  assert.match(parsed.jobs.product_results.if, /needs\.verify_candidate_identity\.outputs\.needs_verification == 'false'/);
+  const channel = workflow('release-channel.yml');
+  assert.equal(channel.jobs.verify_candidates.with.resume_verified_versions_json, '${{ needs.plan.outputs.resume_verified_versions_json }}');
+  const finalVerification = channel.jobs.release_verify.steps.find(step => step.name === 'Verify release candidate identity');
+  assert.match(finalVerification.run, /verify-release-candidate-identity\.mjs/,
+    'mutable final rolling/ref verification always runs normally');
+});
+
 test('one trusted reusable workflow resolves prior release candidates by exact run and fatal digest verification', () => {
   const parsed = workflow('resolve-release-resume.yml');
   assert.ok(parsed.on.workflow_call.inputs.origin_run_id);

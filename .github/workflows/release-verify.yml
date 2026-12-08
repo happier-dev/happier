@@ -126,6 +126,11 @@ on:
       ui_web_verified:
         value: ${{ jobs.product_results.outputs.ui_web_verified }}
     inputs:
+      resume_verified_versions_json:
+        description: Internal exact-version proof from the canonical resume admission
+        required: false
+        default: '{}'
+        type: string
       source_binary_smoke_validated:
         required: false
         default: false
@@ -262,6 +267,12 @@ env:
 jobs:
   verify_candidate_identity:
     outputs:
+      cli_reused: ${{ steps.resume_proof.outputs.cli_reused }}
+      stack_reused: ${{ steps.resume_proof.outputs.stack_reused }}
+      server_reused: ${{ steps.resume_proof.outputs.server_reused }}
+      runner_reused: ${{ steps.resume_proof.outputs.runner_reused }}
+      ui_web_reused: ${{ steps.resume_proof.outputs.ui_web_reused }}
+      needs_verification: ${{ steps.resume_proof.outputs.needs_verification }}
       cli_verified: ${{ steps.identity_cli.outcome == 'success' && steps.verify_cli.outcome == 'success' }}
       stack_verified: ${{ steps.identity_stack.outcome == 'success' && steps.verify_stack.outcome == 'success' }}
       server_verified: ${{ steps.identity_server.outcome == 'success' && steps.verify_server.outcome == 'success' }}
@@ -284,12 +295,34 @@ jobs:
         with:
           node-version-file: .release-control/.node-version
 
+      - name: Consume admitted immutable verification once
+        id: resume_proof
+        env:
+          ADMITTED_VERSIONS: ${{ inputs.resume_verified_versions_json || '{}' }}
+          CLI_VERSION: ${{ inputs.candidate_cli_version }}
+          STACK_VERSION: ${{ inputs.candidate_stack_version }}
+          SERVER_VERSION: ${{ inputs.candidate_server_version }}
+          RUNNER_VERSION: ${{ inputs.candidate_runner_version }}
+          UI_WEB_VERSION: ${{ inputs.candidate_ui_web_version }}
+          VERIFY_CURRENT_REFS: ${{ inputs.verify_channel_ref || inputs.verify_deploy_ui || inputs.verify_deploy_server || inputs.verify_deploy_website || inputs.verify_deploy_docs }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from 'node:fs';
+          import { resolveReleaseVerificationReuse } from './.release-control/scripts/pipeline/release-validation/resolve-validation-plan.mjs';
+          const versions = Object.fromEntries(['cli', 'stack', 'server', 'runner', 'ui_web'].map(product => [product, process.env[`${product.toUpperCase()}_VERSION`] || '']));
+          // Current refs and deployments remain mutable and never consume immutable-only proof.
+          const reused = resolveReleaseVerificationReuse({ versions,
+            admittedVersions: process.env.VERIFY_CURRENT_REFS === 'true' ? {} : JSON.parse(process.env.ADMITTED_VERSIONS) });
+          const needsVerification = process.env.VERIFY_CURRENT_REFS === 'true' || Object.entries(versions).some(([product, version]) => version && !reused[product]);
+          appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(reused).map(([product, value]) => `${product}_reused=${value}\n`).join('') + `needs_verification=${needsVerification}\n`);
+          NODE
+
       - name: Install minisign from trusted control bytes
-        if: ${{ inputs.candidate_cli_version != '' || inputs.candidate_stack_version != '' || inputs.candidate_server_version != '' || inputs.candidate_runner_version != '' || inputs.candidate_ui_web_version != '' }}
+        if: ${{ steps.resume_proof.outputs.needs_verification != 'false' && (inputs.candidate_cli_version != '' || inputs.candidate_stack_version != '' || inputs.candidate_server_version != '' || inputs.candidate_runner_version != '' || inputs.candidate_ui_web_version != '' ) }}
         uses: ./.release-control/.github/actions/bootstrap-minisign
 
       - name: Install trusted verification dependencies
-        if: ${{ inputs.candidate_cli_version != '' || inputs.candidate_stack_version != '' || inputs.candidate_server_version != '' || inputs.candidate_runner_version != '' || inputs.candidate_ui_web_version != '' }}
+        if: ${{ steps.resume_proof.outputs.needs_verification != 'false' && (inputs.candidate_cli_version != '' || inputs.candidate_stack_version != '' || inputs.candidate_server_version != '' || inputs.candidate_runner_version != '' || inputs.candidate_ui_web_version != '' ) }}
         uses: ./.release-control/.github/actions/install-pnpm-dependencies
         with:
           working-directory: .release-control
@@ -358,7 +391,7 @@ jobs:
 
       - name: Verify cli candidate run and manifest identity
         id: identity_cli
-        if: ${{ always() && inputs.candidate_cli_version != '' }}
+        if: ${{ always() && inputs.candidate_cli_version != '' && steps.resume_proof.outputs.cli_reused != 'true' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -420,7 +453,7 @@ jobs:
 
       - name: Verify stack candidate run and manifest identity
         id: identity_stack
-        if: ${{ always() && inputs.candidate_stack_version != '' }}
+        if: ${{ always() && inputs.candidate_stack_version != '' && steps.resume_proof.outputs.stack_reused != 'true' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -482,7 +515,7 @@ jobs:
 
       - name: Verify server candidate run and manifest identity
         id: identity_server
-        if: ${{ always() && inputs.candidate_server_version != '' }}
+        if: ${{ always() && inputs.candidate_server_version != '' && steps.resume_proof.outputs.server_reused != 'true' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -544,7 +577,7 @@ jobs:
 
       - name: Verify runner candidate run and manifest identity
         id: identity_runner
-        if: ${{ always() && inputs.candidate_runner_version != '' }}
+        if: ${{ always() && inputs.candidate_runner_version != '' && steps.resume_proof.outputs.runner_reused != 'true' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -606,7 +639,7 @@ jobs:
 
       - name: Verify ui_web candidate run and manifest identity
         id: identity_ui_web
-        if: ${{ always() && inputs.candidate_ui_web_version != '' }}
+        if: ${{ always() && inputs.candidate_ui_web_version != '' && steps.resume_proof.outputs.ui_web_reused != 'true' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -668,7 +701,7 @@ jobs:
 
       - name: Verify CLI immutable candidate bytes
         id: verify_cli
-        if: ${{ always() && inputs.candidate_cli_version != '' }}
+        if: ${{ always() && inputs.candidate_cli_version != '' && steps.resume_proof.outputs.cli_reused != 'true' }}
         uses: ./.release-control/.github/actions/verify-immutable-release-candidate
         with:
           repository: ${{ github.repository }}
@@ -679,7 +712,7 @@ jobs:
 
       - name: Verify HStack immutable candidate bytes
         id: verify_stack
-        if: ${{ always() && inputs.candidate_stack_version != '' }}
+        if: ${{ always() && inputs.candidate_stack_version != '' && steps.resume_proof.outputs.stack_reused != 'true' }}
         uses: ./.release-control/.github/actions/verify-immutable-release-candidate
         with:
           repository: ${{ github.repository }}
@@ -690,7 +723,7 @@ jobs:
 
       - name: Verify server immutable candidate bytes
         id: verify_server
-        if: ${{ always() && inputs.candidate_server_version != '' }}
+        if: ${{ always() && inputs.candidate_server_version != '' && steps.resume_proof.outputs.server_reused != 'true' }}
         uses: ./.release-control/.github/actions/verify-immutable-release-candidate
         with:
           repository: ${{ github.repository }}
@@ -701,7 +734,7 @@ jobs:
 
       - name: Verify Runner immutable candidate bytes
         id: verify_runner
-        if: ${{ always() && inputs.candidate_runner_version != '' }}
+        if: ${{ always() && inputs.candidate_runner_version != '' && steps.resume_proof.outputs.runner_reused != 'true' }}
         uses: ./.release-control/.github/actions/verify-immutable-release-candidate
         with:
           repository: ${{ github.repository }}
@@ -712,7 +745,7 @@ jobs:
 
       - name: Verify UI-web immutable candidate bytes
         id: verify_ui_web
-        if: ${{ always() && inputs.candidate_ui_web_version != '' }}
+        if: ${{ always() && inputs.candidate_ui_web_version != '' && steps.resume_proof.outputs.ui_web_reused != 'true' }}
         uses: ./.release-control/.github/actions/verify-immutable-release-candidate
         with:
           repository: ${{ github.repository }}
@@ -741,7 +774,7 @@ jobs:
 
   resolve_validation_profile:
     needs: [verify_candidate_identity]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.verify_candidate_identity.outputs.needs_verification != 'false' }}
     name: Resolve bounded validation profile
     timeout-minutes: 15
     runs-on: ubuntu-24.04
@@ -849,7 +882,7 @@ jobs:
   product_results:
     name: Project independent product results from verified artifacts and shared suites
     needs: [verify_candidate_identity, resolve_validation_profile, verify]
-    if: ${{ !cancelled() && needs.resolve_validation_profile.result == 'success' }}
+    if: ${{ !cancelled() && (needs.resolve_validation_profile.result == 'success' || needs.verify_candidate_identity.outputs.needs_verification == 'false') }}
     runs-on: ubuntu-24.04
     outputs:
       cli_verified: ${{ steps.products.outputs.cli_verified }}
@@ -890,7 +923,8 @@ jobs:
               risks: { cliUpgrade: inputs.risk_cli_upgrade, sessionContinuity: inputs.risk_session_continuity, relayUpgrade: inputs.risk_relay_upgrade },
               includeSuiteIds: csv(inputs.include_validation_suites), waiveSuiteIds: csv(inputs.waive_validation_suites),
             },
-            candidateResults: Object.fromEntries(Object.entries(JSON.parse(process.env.CANDIDATE_RESULTS)).map(([key, value]) => [key.replace(/_verified$/, ''), value])),
+            candidateResults: Object.fromEntries(Object.entries(JSON.parse(process.env.CANDIDATE_RESULTS)).filter(([key]) => key.endsWith('_verified')).map(([key, value]) => [key.replace(/_verified$/, ''), value])),
+            reusedProducts: Object.fromEntries(Object.entries(JSON.parse(process.env.CANDIDATE_RESULTS)).filter(([key]) => key.endsWith('_reused')).map(([key, value]) => [key.replace(/_reused$/, ''), value === 'true'])),
             suiteResults: JSON.parse(process.env.SUITE_RESULTS),
           });
           appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(result).map(([key, value]) => `${key}_verified=${value}\n`).join(''));

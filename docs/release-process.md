@@ -236,13 +236,21 @@ control fix, resume from the prior combined run; each channel reads its own
 terminal `happier-release-status-preview` or `happier-release-status-production`
 artifact and reuses only that channel's verified work. Single-channel origins
 retain the unscoped `happier-release-status` artifact. Exact
-per-channel resume facts are not available until those child workflows resolve
-their respective status artifacts. The earlier shared source-validation pass
-therefore conservatively treats CLI, stack, server, and Runner as requested
-whenever a resume ID is present. This may run a platform-service gate that a
-website-only or otherwise non-binary resume does not ultimately consume, but it
-cannot waive or bypass a required gate. Do not duplicate the resume resolver in
-the parent workflow to remove this conservative check.
+per-channel resume facts are admitted by the canonical resume resolver. Shared
+source validation uses that same owner to consume completed source platform,
+MySQL, and trust-root gates from the exact origin's successful jobs and decisive
+steps. The status projection carries those results through later resumes.
+Missing, ambiguous, or unsuccessful evidence retains the selected gate. Current
+exact-SHA CI and source-contract admission still run; neither source policy nor
+Binary Smoke success is inferred from a source SHA or a skipped job.
+
+Immutable product verification can consume the origin's verified exact version
+when its saved validation profile and included/waived suites match the current
+request. That context lives in the existing status artifact. Historical origins
+without the context, changed policy, and failed or unverified products retain
+verification. The internal reuse input is unavailable to manual verification
+dispatches. Mutable rolling references and deployments always receive fresh
+final verification.
 
 Issue availability uses `stage:source` → `stage:dev` → `stage:stable`, as documented in `docs/issue-triage.md`. `stage:preview` remains recognized as historical evidence. Stable releases snapshot source/dev and historical preview queues, then use the existing candidate ancestry proof before advancement. Retirement alone never moves a label. Failed channels, dry runs, and standalone surface retries establish no new availability. Reconciliation re-reads each issue and preserves unrelated labels; it never comments or closes issues.
 

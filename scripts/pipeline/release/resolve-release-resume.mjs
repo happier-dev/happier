@@ -3,6 +3,7 @@
 // @ts-check
 
 import { parseReleaseVerificationRisks, RELEASE_VERIFICATION_RISK_IDS } from '../release-validation/release-risk.mjs';
+import { parseReleaseVerificationPolicy } from '../release-validation/resolve-validation-plan.mjs';
 import { appendFile, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -168,6 +169,43 @@ function resolveUiFlowCompletion(value, identity) {
   return completed;
 }
 
+/** Reuse source-owned gates after the status artifact has admitted the source and operation.
+ * Missing historical jobs retain normal validation. These gates have the same source-only
+ * contract in integrated and stable; hotfix continues to consume its own exact CI evidence.
+ * @param {unknown} value
+ * @param {{ runId: number; workflowSha: string; admitted: boolean; savedGates?: unknown }} identity
+ */
+function resolveSourceGateCompletion(value, identity) {
+  const completed = { platform: false, mysql: false, trustRoots: false };
+  if (!identity.admitted) return completed;
+  if (identity.savedGates && typeof identity.savedGates === 'object' && !Array.isArray(identity.savedGates)) {
+    const saved = /** @type {Record<string, unknown>} */ (identity.savedGates);
+    for (const key of /** @type {const} */ (['platform', 'mysql', 'trustRoots'])) completed[key] = saved[key] === 'success';
+  }
+  if (!value) return completed;
+  const pages = Array.isArray(value) ? value : [value];
+  const jobs = pages.flatMap(page => {
+    const entry = asRecord(page, 'resume jobs response');
+    return Array.isArray(entry.jobs) ? entry.jobs : [entry];
+  }).map(job => asRecord(job, 'resume job'));
+  /** @param {string} name @param {string} stepName */
+  const accepted = (name, stepName) => {
+    const matches = jobs.filter(job => job.name === `Validate shared exact source once / ${name}`);
+    if (matches.length !== 1) return false;
+    const job = matches[0];
+    if (!Number.isSafeInteger(job.id) || Number(job.id) < 1 || job.run_id !== identity.runId
+      || job.head_sha !== identity.workflowSha || job.status !== 'completed' || job.conclusion !== 'success'
+      || !Array.isArray(job.steps)) return false;
+    const steps = job.steps.filter(step => step?.name === stepName);
+    return steps.length === 1 && steps[0].status === 'completed' && steps[0].conclusion === 'success';
+  };
+  if (!accepted('Project exact source-validation evidence', 'Verify and project source-validation results')) return completed;
+  completed.platform ||= accepted('Platform service validation / CI result summary (all lanes)', 'Collect every lane conclusion');
+  completed.mysql ||= accepted('Server DB Contract (MySQL 8) / DB Contract (MySQL)', 'Run db contract suite (MySQL)');
+  completed.trustRoots ||= accepted('Installer and updater trust-root validation', 'Validate installer and updater trust roots');
+  return completed;
+}
+
 /** @param {Record<string, unknown>} artifact @param {number} runId @param {string} workflowSha */
 function inspectOriginArtifact(artifact, runId, workflowSha) {
   if (!Number.isSafeInteger(artifact.id) || Number(artifact.id) < 1) {
@@ -250,7 +288,7 @@ export async function downloadReleaseResumeArtifact(input) {
  * @param {{
  *   originRun: unknown;
  *   artifacts: unknown;
- *   expected: { repository: string; workflowPath: string; channel: string; sourceSha?: string; operationId?: string; statusArtifactName?: string };
+ *   expected: { repository: string; workflowPath: string; channel: string; sourceSha?: string; operationId?: string; statusArtifactName?: string; verificationPolicy?: unknown };
  * }} input
  */
 export function inspectReleaseResumeOrigin(input) {
@@ -317,7 +355,7 @@ export function inspectReleaseResumeOrigin(input) {
  *   downloadedDigest: string;
  *   status: unknown;
  *   jobs?: unknown;
- *   expected: { repository: string; workflowPath: string; channel: string; sourceSha?: string; operationId?: string; statusArtifactName?: string };
+ *   expected: { repository: string; workflowPath: string; channel: string; sourceSha?: string; operationId?: string; statusArtifactName?: string; verificationPolicy?: unknown };
  * }} input
  */
 export function resolveReleaseResume(input) {
@@ -356,9 +394,15 @@ export function resolveReleaseResume(input) {
     throw new Error('[release] resume status run name does not bind the conductor operation');
   }
   if (!Array.isArray(status.surfaces)) throw new Error('[release] resume status surfaces must be an array');
+  const policyIdentity = status.surfaces.find(surface => surface?.id === 'immutable_candidate_verification'
+    && surface.identity?.sourceSha === statusSourceSha)?.identity;
+  const verificationPolicyMatches = input.expected.verificationPolicy !== undefined && policyIdentity?.verificationPolicy !== undefined
+    && JSON.stringify(parseReleaseVerificationPolicy(input.expected.verificationPolicy))
+      === JSON.stringify(parseReleaseVerificationPolicy(policyIdentity.verificationPolicy));
 
   /** @type {Record<'cli' | 'stack' | 'server' | 'runner' | 'ui-web', string>} */
   const versions = { cli: '', stack: '', server: '', runner: '', 'ui-web': '' };
+  const verifiedVersions = { ...versions };
   /** @type {Record<'cli' | 'stack' | 'server' | 'runner' | 'ui-web', boolean>} */
   const requested = { cli: false, stack: false, server: false, runner: false, 'ui-web': false };
   const completed = {
@@ -459,6 +503,7 @@ export function resolveReleaseResume(input) {
     const key = /** @type {'cli' | 'stack' | 'server' | 'runner' | 'ui-web'} */ (product);
     if (versions[key]) throw new Error(`[release] duplicate resumable ${product} candidate`);
     versions[key] = requiredString(identity.version, `resumable ${product} version`);
+    if (identity.verified === true && verificationPolicyMatches) verifiedVersions[key] = versions[key];
   }
   completed.npm = completedNpmAccepted && !expandedNpmIntegrityRequested;
   const validated = validateCandidateVersions({ channel: input.expected.channel, versions });
@@ -471,7 +516,14 @@ export function resolveReleaseResume(input) {
   const verificationRisks = snapshot === undefined
     ? Object.fromEntries(RELEASE_VERIFICATION_RISK_IDS.map(id => [id, true]))
     : parseReleaseVerificationRisks(snapshot);
-  return { sourceSha: statusSourceSha, verificationRisks, versions: validated.versions, requested, completed, uiExpoAction,
+  return { sourceSha: statusSourceSha, verificationRisks, versions: validated.versions, verifiedVersions, requested, completed, uiExpoAction,
+    sourceValidationGates: resolveSourceGateCompletion(input.jobs, {
+      runId: Number(originRun.id), workflowSha: inspected.workflowSha,
+      savedGates: status.surfaces.find(surface => surface?.id === 'immutable_candidate_verification'
+        && surface.identity?.sourceSha === statusSourceSha)?.identity?.sourceValidationGates,
+      admitted: Boolean(expectedOperationId) && statusSourceSha === input.expected.sourceSha
+        && input.expected.workflowPath === '.github/workflows/release.yml',
+    }),
     ...(STANDARD_RELEASE_WORKFLOWS.has(input.expected.workflowPath)
       ? { requestedDeployUi: desktopRequested, uiIntentRecorded, resumeInputs } : {}),
     uiCompleted: resolveUiFlowCompletion(input.jobs, {
@@ -577,6 +629,9 @@ export async function main(argv = process.argv.slice(2)) {
       'expected-channel': { type: 'string' },
       'expected-source-sha': { type: 'string', default: '' },
       'expected-operation-id': { type: 'string', default: '' },
+      'verification-profile': { type: 'string', default: '' },
+      'include-validation-suites': { type: 'string', default: '' },
+      'waive-validation-suites': { type: 'string', default: '' },
       'status-artifact-name': { type: 'string', default: '' },
       'github-output': { type: 'string' },
     },
@@ -600,6 +655,11 @@ export async function main(argv = process.argv.slice(2)) {
     sourceSha: String(values['expected-source-sha'] ?? ''),
     operationId: String(values['expected-operation-id'] ?? ''),
     statusArtifactName: String(values['status-artifact-name'] ?? ''),
+    ...(values['verification-profile'] ? { verificationPolicy: parseReleaseVerificationPolicy({
+      profileId: values['verification-profile'],
+      includeSuiteIds: String(values['include-validation-suites'] ?? '').split(',').map(value => value.trim()).filter(Boolean),
+      waiveSuiteIds: String(values['waive-validation-suites'] ?? '').split(',').map(value => value.trim()).filter(Boolean),
+    }) } : {}),
   };
   const outputPath = String(values['github-output'] ?? '');
   if (!outputPath) throw new Error('[release] --github-output is required');
@@ -625,6 +685,10 @@ export async function main(argv = process.argv.slice(2)) {
     await writeOutputs(outputPath, {
       source_sha: resolved.sourceSha,
       verification_risks_json: JSON.stringify(resolved.verificationRisks),
+      verified_versions_json: JSON.stringify(resolved.verifiedVersions),
+      source_platform_complete: resolved.sourceValidationGates.platform,
+      source_mysql_complete: resolved.sourceValidationGates.mysql,
+      source_trust_roots_complete: resolved.sourceValidationGates.trustRoots,
       ui_ota_complete: resolved.uiCompleted.ota,
       ui_native_ios_complete: resolved.uiCompleted.nativeIos,
       ui_native_android_complete: resolved.uiCompleted.nativeAndroid,

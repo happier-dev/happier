@@ -1,6 +1,18 @@
 name: Resolve resumable release candidates
 description: Bind an origin release and verify its immutable reusable candidates.
 inputs:
+  verification_profile:
+    description: Current requested verification profile for immutable proof reuse
+    required: false
+    default: ""
+  include_validation_suites:
+    description: Current requested additional verification suites
+    required: false
+    default: ""
+  waive_validation_suites:
+    description: Current requested waived verification suites
+    required: false
+    default: ""
   origin_run_id:
     description: origin run id
     required: false
@@ -24,6 +36,18 @@ inputs:
     required: false
     default: ""
 outputs:
+  verified_versions_json:
+    description: Exact immutable product versions already verified by the admitted origin
+    value: ${{ steps.resume.outputs.verified_versions_json || '{}' }}
+  source_platform_complete:
+    description: Admitted exact-origin source platform gate succeeded
+    value: ${{ steps.resume.outputs.source_platform_complete || 'false' }}
+  source_mysql_complete:
+    description: Admitted exact-origin source MySQL gate succeeded
+    value: ${{ steps.resume.outputs.source_mysql_complete || 'false' }}
+  source_trust_roots_complete:
+    description: Admitted exact-origin source trust roots gate succeeded
+    value: ${{ steps.resume.outputs.source_trust_roots_complete || 'false' }}
   verification_risks_json:
     description: verification risks json
     value: ${{ (steps.resume.outputs.verification_risks_json) }}
@@ -237,6 +261,9 @@ runs:
       id: resume
       if: ${{ inputs.origin_run_id != '' }}
       env:
+        VERIFICATION_PROFILE: ${{ inputs.verification_profile }}
+        INCLUDE_VALIDATION_SUITES: ${{ inputs.include_validation_suites }}
+        WAIVE_VALIDATION_SUITES: ${{ inputs.waive_validation_suites }}
         GH_REPO: ${{ github.repository }}
         EXPECTED_WORKFLOW: ${{ inputs.expected_workflow }}
         EXPECTED_CHANNEL: ${{ inputs.expected_channel }}
@@ -248,6 +275,9 @@ runs:
         set -euo pipefail
         node scripts/pipeline/release/resolve-release-resume.mjs \
           --mode resolve \
+          --verification-profile "$VERIFICATION_PROFILE" \
+          --include-validation-suites "$INCLUDE_VALIDATION_SUITES" \
+          --waive-validation-suites "$WAIVE_VALIDATION_SUITES" \
           --origin-run-json "$RUNNER_TEMP/resume-run.json" \
           --artifacts-json "$RUNNER_TEMP/resume-artifacts.json" \
           --status-json "$RUNNER_TEMP/release-status/release-status.json" \

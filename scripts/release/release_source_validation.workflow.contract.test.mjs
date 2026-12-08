@@ -10,6 +10,25 @@ async function workflow(name = 'release-source-validation.yml') {
   return parse(await readFile(new URL(`../../.github/workflows/${name}`, import.meta.url), 'utf8'));
 }
 
+test('resume consumes admitted source-gate proof while retaining current exact-SHA CI and source contracts', async () => {
+  const source = await workflow();
+  const resume = source.jobs.source_plan.steps.find(step => step.id === 'source_resume');
+  assert.equal(resume?.uses, './.github/actions/resolve-release-resume');
+  assert.equal(resume.with.expected_source_sha, '${{ inputs.source_sha }}');
+  assert.equal(resume.with.expected_operation_id, '${{ inputs.hmaint_operation_id }}');
+  for (const [gate, output] of [['platform', 'source_platform_complete'], ['mysql', 'source_mysql_complete'], ['trust_roots', 'source_trust_roots_complete']]) {
+    assert.match(source.jobs[gate].if, new RegExp(`needs\\.source_plan\\.outputs\\.${output} != 'true'`));
+    assert.equal(source.jobs.source_plan.outputs[output], `\${{ steps.source_resume.outputs.${output} }}`);
+    const projection = source.jobs.results.steps.find(step => step.id === 'evidence');
+    assert.equal(projection.env[`${gate.toUpperCase()}_RESULT`], `\${{ needs.source_plan.outputs.${output} == 'true' && 'success' || needs.${gate}.result }}`);
+  }
+  assert.doesNotMatch(source.jobs.ci.if, /source_.*_complete/);
+  assert.doesNotMatch(source.jobs.source_contracts.if, /source_.*_complete/);
+  const root = await workflow('release.yml');
+  assert.equal(root.jobs.source_validation.with.resume_run_id, '${{ inputs.resume_run_id }}');
+  assert.equal(root.jobs.source_validation.with.hmaint_operation_id, '${{ inputs.hmaint_operation_id }}');
+});
+
 test('source gates bind all execution to one payload SHA and use trusted classification control', async () => {
   const source = await workflow();
   const steps = source.jobs.source_plan.steps;

@@ -105,6 +105,61 @@ function standardInput(surfaces = [], extra = {}) {
   };
 }
 
+test('resume reuses successful source gates only from the admitted exact origin and source', () => {
+  const gateJob = (name, step) => ({ id: 123, run_id: RUN_ID, head_sha: SOURCE_SHA,
+    status: 'completed', conclusion: 'success', name: `Validate shared exact source once / ${name}`,
+    steps: [{ name: step, status: 'completed', conclusion: 'success' }] });
+  const jobs = [gateJob('Project exact source-validation evidence', 'Verify and project source-validation results'),
+    gateJob('Platform service validation / CI result summary (all lanes)', 'Collect every lane conclusion'),
+    gateJob('Installer and updater trust-root validation', 'Validate installer and updater trust roots')];
+  const input = standardInput([], { jobs });
+  assert.deepEqual(resolveReleaseResume(input).sourceValidationGates, { platform: true, mysql: false, trustRoots: true });
+  for (const drift of [{ run_id: RUN_ID + 1 }, { head_sha: 'f'.repeat(40) }, { conclusion: 'failure' },
+    { steps: [] }]) {
+    const changed = jobs.map((job, index) => index === 1 ? { ...job, ...drift } : job);
+    assert.equal(resolveReleaseResume({ ...input, jobs: changed }).sourceValidationGates.platform, false);
+  }
+  assert.equal(resolveReleaseResume({ ...input, jobs: [...jobs, jobs[1]] }).sourceValidationGates.platform, false);
+  assert.equal(resolveReleaseResume({ ...input, jobs: jobs.slice(1) }).sourceValidationGates.platform, false);
+  assert.deepEqual(resolveReleaseResume({ ...input, jobs: undefined }).sourceValidationGates,
+    { platform: false, mysql: false, trustRoots: false });
+});
+
+test('resume distinguishes verified immutable proof from published candidates still needing verification', () => {
+  const input = standardInput([{ id: 'server-immutable-candidate', requested: true, state: 'partial', result: 'success',
+    identity: { verified: false, product: 'server', sourceSha: SOURCE_SHA, version: '0.3.0-preview.74' } }]);
+  const policy = { profileId: 'integrated', includeSuiteIds: [], waiveSuiteIds: [] };
+  input.expected.verificationPolicy = policy;
+  input.status = projectReleaseStatus('standard', {
+    HMAINT_OPERATION_ID: input.expected.operationId, SOURCE_SHA, RELEASE_CHANNEL: 'preview',
+    RELEASE_RUN: String(RUN_ID), RELEASE_RUN_URL: input.originRun.html_url, RELEASE_RUN_NAME: input.status.run.name,
+    CANDIDATE_RESULT: 'success', IMMUTABLE_VERIFICATION_RESULT: 'failure',
+    REQUEST_CLI: 'true', CLI_CANDIDATE_RESULT: 'success', CLI_VERSION: '0.3.0-preview.73', CLI_RESUME_VERIFIED: 'true',
+    REQUEST_SERVER: 'true', SERVER_CANDIDATE_RESULT: 'success', SERVER_VERSION: '0.3.0-preview.74',
+    VERIFICATION_PROFILE: 'integrated', INCLUDE_VALIDATION_SUITES: '', WAIVE_VALIDATION_SUITES: '',
+  });
+  const resolved = resolveReleaseResume(input);
+  assert.deepEqual(resolved.verifiedVersions, { cli: '0.3.0-preview.73', stack: '', server: '', runner: '', 'ui-web': '' });
+  assert.equal(resolved.versions.server, '0.3.0-preview.74');
+  for (const verificationPolicy of [undefined, { ...policy, profileId: 'stable' },
+    { ...policy, includeSuiteIds: ['session-continuity'] }, { ...policy, waiveSuiteIds: ['session-continuity'] }]) {
+    assert.equal(resolveReleaseResume({ ...input, expected: { ...input.expected, verificationPolicy } }).verifiedVersions.cli, '');
+  }
+});
+
+test('a later resume consumes source gate proof carried by the real status producer', () => {
+  const input = standardInput();
+  const produced = projectReleaseStatus('standard', {
+    HMAINT_OPERATION_ID: input.expected.operationId, SOURCE_SHA, RELEASE_CHANNEL: 'preview',
+    RELEASE_RUN: String(RUN_ID), RELEASE_RUN_URL: input.originRun.html_url, RELEASE_RUN_NAME: input.status.run.name,
+    CANDIDATE_RESULT: 'success', IMMUTABLE_VERIFICATION_RESULT: 'failure',
+    REQUEST_CLI: 'true', CLI_CANDIDATE_RESULT: 'success', CLI_VERSION: '0.3.0-preview.73', CLI_RESUME_VERIFIED: 'true',
+    SOURCE_PLATFORM_RESULT: 'success', SOURCE_MYSQL_RESULT: 'skipped', SOURCE_TRUST_ROOTS_RESULT: 'success',
+  });
+  assert.deepEqual(resolveReleaseResume({ ...input, status: produced }).sourceValidationGates,
+    { platform: true, mysql: false, trustRoots: true });
+});
+
 test('resume without built candidates starts fresh for the same prepared operation', (t) => {
   const operationId = 'rel_resumeports37';
   const input = standardInput([{ id: 'deploy_ui', requested: true, state: 'failed', result: 'failed',
@@ -448,6 +503,8 @@ test('resume resolution reuses only successful verified immutable candidates', (
   }), {
     sourceSha: SOURCE_SHA,
     verificationRisks: { cliUpgrade: true, sessionContinuity: true, relayUpgrade: true },
+    verifiedVersions: { cli: '', stack: '', server: '', runner: '', 'ui-web': '' },
+    sourceValidationGates: { platform: false, mysql: false, trustRoots: false },
     uiExpoAction: '',
     uiCompleted: { ota: false, nativeIos: false, nativeAndroid: false, apk: false },
     // No reusable desktop bytes: no inherited run number, so rebuilt candidates carry the new run's own number

@@ -3,6 +3,18 @@ name: RELEASE — Validate exact source once
 on:
   workflow_call:
     inputs:
+      resume_run_id:
+        required: false
+        default: ""
+        type: string
+      hmaint_operation_id:
+        required: false
+        default: ""
+        type: string
+      resume_channel:
+        required: false
+        default: preview
+        type: string
       validation_profile:
         required: false
         default: integrated
@@ -87,6 +99,9 @@ jobs:
     timeout-minutes: 15
     outputs:
       source_sha: ${{ steps.source.outputs.source_sha }}
+      source_platform_complete: ${{ steps.source_resume.outputs.source_platform_complete }}
+      source_mysql_complete: ${{ steps.source_resume.outputs.source_mysql_complete }}
+      source_trust_roots_complete: ${{ steps.source_resume.outputs.source_trust_roots_complete }}
       run_mysql: ${{ steps.selection.outputs.run_mysql }}
       run_platform: ${{ steps.selection.outputs.run_platform }}
       run_trust_roots: ${{ steps.selection.outputs.run_trust_roots }}
@@ -109,6 +124,16 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
+      - name: Consume exact-origin source gate completion
+        id: source_resume
+        if: ${{ inputs.resume_run_id != '' && inputs.dry_run != true }}
+        uses: ./.github/actions/resolve-release-resume
+        with:
+          origin_run_id: ${{ inputs.resume_run_id }}
+          expected_workflow: .github/workflows/release.yml
+          expected_channel: ${{ inputs.resume_channel }}
+          expected_source_sha: ${{ inputs.source_sha }}
+          expected_operation_id: ${{ inputs.hmaint_operation_id }}
       - name: Bind source and union changed paths across target channels
         id: source
         working-directory: release-source
@@ -309,7 +334,7 @@ jobs:
   mysql:
     name: Server DB Contract (MySQL 8)
     needs: [source_plan, ci]
-    if: ${{ inputs.validation_profile != 'hotfix' && always() && inputs.dry_run != true && inputs.waive_ci != true && needs.source_plan.result == 'success' && needs.ci.result == 'success' && needs.source_plan.outputs.run_mysql == 'true' }}
+    if: ${{ needs.source_plan.outputs.source_mysql_complete != 'true' && inputs.validation_profile != 'hotfix' && always() && inputs.dry_run != true && inputs.waive_ci != true && needs.source_plan.result == 'success' && needs.ci.result == 'success' && needs.source_plan.outputs.run_mysql == 'true' }}
     permissions:
       contents: read
     uses: ./.github/workflows/extended-db-tests.yml
@@ -323,7 +348,7 @@ jobs:
   platform:
     name: Platform service validation
     needs: [source_plan, ci]
-    if: ${{ inputs.validation_profile != 'hotfix' && always() && inputs.dry_run != true && inputs.waive_ci != true && needs.source_plan.result == 'success' && needs.ci.result == 'success' && needs.source_plan.outputs.run_platform == 'true' }}
+    if: ${{ needs.source_plan.outputs.source_platform_complete != 'true' && inputs.validation_profile != 'hotfix' && always() && inputs.dry_run != true && inputs.waive_ci != true && needs.source_plan.result == 'success' && needs.ci.result == 'success' && needs.source_plan.outputs.run_platform == 'true' }}
     permissions:
       contents: read
       pull-requests: read
@@ -366,7 +391,7 @@ jobs:
   trust_roots:
     name: Installer and updater trust-root validation
     needs: source_plan
-    if: ${{ inputs.validation_profile != 'hotfix' && always() && needs.source_plan.result == 'success' && needs.source_plan.outputs.run_trust_roots == 'true' }}
+    if: ${{ needs.source_plan.outputs.source_trust_roots_complete != 'true' && inputs.validation_profile != 'hotfix' && always() && needs.source_plan.result == 'success' && needs.source_plan.outputs.run_trust_roots == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -421,11 +446,11 @@ jobs:
           SOURCE_CONTRACTS_RESULT: ${{ needs.source_contracts.result }}
           CI_RESULT: ${{ needs.ci.result }}
           RUN_MYSQL: ${{ needs.source_plan.outputs.run_mysql }}
-          MYSQL_RESULT: ${{ needs.mysql.result }}
+          MYSQL_RESULT: ${{ needs.source_plan.outputs.source_mysql_complete == 'true' && 'success' || needs.mysql.result }}
           RUN_PLATFORM: ${{ needs.source_plan.outputs.run_platform }}
-          PLATFORM_RESULT: ${{ needs.platform.result }}
+          PLATFORM_RESULT: ${{ needs.source_plan.outputs.source_platform_complete == 'true' && 'success' || needs.platform.result }}
           RUN_TRUST_ROOTS: ${{ needs.source_plan.outputs.run_trust_roots }}
-          TRUST_ROOTS_RESULT: ${{ needs.trust_roots.result }}
+          TRUST_ROOTS_RESULT: ${{ needs.source_plan.outputs.source_trust_roots_complete == 'true' && 'success' || needs.trust_roots.result }}
         run: |
           set -euo pipefail
           test "$SOURCE_PLAN_RESULT" = success

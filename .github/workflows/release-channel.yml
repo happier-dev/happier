@@ -183,6 +183,7 @@ jobs:
       sdk_api_classification: ${{ steps.dispatch.outputs.sdk_api_classification }}
       sdk_migration_notes: ${{ steps.dispatch.outputs.sdk_migration_notes }}
       resume_verification_risks_json: ${{ steps.resolve_resume.outputs.verification_risks_json }}
+      resume_verified_versions_json: ${{ steps.resolve_resume.outputs.verified_versions_json }}
       resume_desktop_run_number: ${{ steps.resolve_resume.outputs.desktop_run_number }}
       resume_desktop_artifacts: ${{ steps.resolve_resume.outputs.desktop_artifacts }}
       resume_desktop_finalized_artifacts: ${{ steps.resolve_resume.outputs.desktop_finalized_artifacts }}
@@ -356,6 +357,9 @@ jobs:
         id: resolve_resume
         uses: ./.github/actions/resolve-release-resume
         with:
+          verification_profile: ${{ inputs.validation_profile }}
+          include_validation_suites: ${{ inputs.include_validation_suites }}
+          waive_validation_suites: ${{ inputs.waive_validation_suites }}
           origin_run_id: ${{ inputs.resume_run_id }}
           expected_workflow: .github/workflows/release.yml
           expected_channel: ${{ inputs.environment }}
@@ -1196,6 +1200,7 @@ jobs:
       - publish_ui_web
     uses: ./.github/workflows/release-verify.yml
     with:
+      resume_verified_versions_json: ${{ needs.plan.outputs.resume_verified_versions_json }}
       verify_channel_ref: false
       source_binary_smoke_validated: ${{ inputs[format('shared_binary_smoke_{0}', inputs.environment == 'production' && 'production' || 'preview')] == 'success' }}
       channel: ${{ inputs.environment == 'production' && 'production' || 'preview' }}
@@ -1788,6 +1793,12 @@ jobs:
           node-version-file: .release-control/.node-version
       - name: Project release status facts
         env:
+          VERIFICATION_PROFILE: ${{ needs.plan.outputs.validation_profile }}
+          INCLUDE_VALIDATION_SUITES: ${{ inputs.include_validation_suites }}
+          WAIVE_VALIDATION_SUITES: ${{ inputs.waive_validation_suites }}
+          SOURCE_PLATFORM_RESULT: ${{ inputs.shared_platform_result }}
+          SOURCE_MYSQL_RESULT: ${{ inputs.shared_mysql_result }}
+          SOURCE_TRUST_ROOTS_RESULT: ${{ inputs.shared_trust_roots_result }}
           RELEASE_RUN: ${{ github.run_id }}
           RELEASE_RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
           RELEASE_RUN_NAME: ${{ inputs.hmaint_operation_id != '' && format('RELEASE — Publish ({0}, {1})', inputs.hmaint_operation_id, inputs.hmaint_attempt_id) || 'RELEASE — Publish (manual)' }}
