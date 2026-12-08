@@ -21,6 +21,11 @@ import {
     type ExternalActionRequestEnvelope,
     type ExternalActionTargetV1,
 } from "@happier-dev/protocol/actions/externalActionApi";
+import { resolveExternalActionTargetFromInputV1 } from "@happier-dev/protocol/actions/externalActionTargetSelectors";
+import {
+    isManagedRetainedControlInvocation,
+    ManagedMachineActionInputSchemasV1,
+} from "@happier-dev/protocol/machines/managed/actionsV1";
 import { evaluateApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import {
     MCP_PROTOCOL_VERSION_2025_11_25,
@@ -198,18 +203,32 @@ function readNegotiatedProtocolVersion(request: FastifyRequest, initializeReques
     return MCP_PROTOCOL_VERSION_2025_11_25;
 }
 
-function resolveExternalActionTargetFromArgs(
+async function resolveRemoteMcpActionTarget(
+    actionId: ActionId,
     args: Readonly<Record<string, unknown>>,
-): ExternalActionTargetV1 | undefined {
-    const sessionId = typeof args.sessionId === "string" ? args.sessionId.trim() : "";
-    if (sessionId.length > 0) {
-        return { kind: "session", sessionId };
+    accountId: string,
+): Promise<ExternalActionTargetV1 | undefined> {
+    const direct = resolveExternalActionTargetFromInputV1(actionId, args, { surface: "mcp" });
+    if (direct) {
+        return direct;
     }
-    const machineId = typeof args.machineId === "string" ? args.machineId.trim() : "";
-    if (machineId.length > 0) {
-        return { kind: "machine", machineId };
+    if (!isManagedRetainedControlInvocation(actionId, args)) {
+        return undefined;
     }
-    return undefined;
+    const parsed = ManagedMachineActionInputSchemasV1[actionId].safeParse(args);
+    if (!parsed.success) {
+        return undefined;
+    }
+    const managedId = "managedMachineId" in parsed.data ? parsed.data.managedMachineId : parsed.data.managedId;
+    const row = await db.managedMachine.findFirst({
+        where: {
+            id: managedId,
+            homeId: parsed.data.homeId,
+            custodianAccountId: accountId,
+        },
+        select: { controllerMachineId: true },
+    });
+    return row?.controllerMachineId ? { kind: "machine", machineId: row.controllerMachineId } : undefined;
 }
 
 function formatMcpToolSuccess(result: unknown) {
@@ -355,7 +374,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         return formatMcpToolError("credential_scope_denied");
     }
 
-    const target = resolveExternalActionTargetFromArgs(args);
+    const target = await resolveRemoteMcpActionTarget(actionId, args, principal.accountId);
     if (request.apiTokenPrincipal) {
         const grantCheck = evaluateApiTokenGrantV1({
             grant: request.apiTokenPrincipal.grant,

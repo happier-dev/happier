@@ -220,6 +220,7 @@ describe('Happier SDK client', () => {
     const workspace = { ...target, workspaceId: 'accepted', rootPath: '/repo' };
     const settings = { v: 1 as const, actions: {}, approvalWaivedSurfaces: {
       'machines.terminal.open': ['api' as const], 'machines.terminal.restart': ['api' as const],
+      'projects.script.run': ['api' as const],
     } };
     const physicalEffects: Array<Readonly<{ actionId: string; input: unknown }>> = [];
     const results = {

@@ -2,33 +2,20 @@ import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, isApprovalRequestObservationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { callerInputSchema } from '@happier-dev/protocol/actions/executor/callerInput';
-import { isProjectFiniteActionIdV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
-import { readLocalServiceControlActionRequest } from '@happier-dev/protocol/actions/specs/localServices';
-import { MANAGED_MACHINE_ACTION_IDS_V1, ManagedAcquireInputV1Schema, ManagedMachineActionInputSchemasV1, isManagedRetainedControlInvocation, resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { readActionMachineSelectorIdsV1, readActionSessionSelectorIdsV1 } from '@happier-dev/protocol/actions/externalActionTargetSelectors';
+import { MANAGED_MACHINE_ACTION_IDS_V1, ManagedMachineActionInputSchemasV1, isManagedRetainedControlInvocation } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { SessionSpawnNewActionAgentAuthoringInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { ActionExecuteResult, ActionExecutorContext, ExternalActionTargetV1, ActionId, ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions';
 import { readActionSessionTargetField } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import { normalizeSessionTargetV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
-import { PluginSettingsAdministrationActionIdV1Schema, resolvePluginSettingsAdministrationTargetV1 } from '@happier-dev/protocol/plugins/settingsAdministration';
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, isDeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { readDeploymentExecutionMachineOperandV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { isManagedAccountNativeControlInvocationV1, readManagedProvisionerCredentialRootRoleV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { readManagedMachine } from '@/machines/managed/readManagedMachine';
 import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { MachinePresetActionInputSchemasV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import type { StoredCredentials } from '@/persistence';
 
-/**
- * The external ingress has one deliberately bounded selector vocabulary. It
- * reads canonical *parsed* Action input, never raw passthrough fields, so a
- * caller cannot steer placement through an incidental similarly named value.
- * New selector-shaped Action input must extend this owner and its architecture
- * test rather than gaining a route-local exception.
- */
-const NESTED_SESSION_SELECTOR_ACTION_IDS = new Set<ActionId>([
-  'session.continue_with_replay',
-]);
+export { readActionMachineSelectorIdsV1 as readMachineSelectorIds };
 
 /** Retained controls and image cleanup select their existing native executor. */
 export async function resolveManagedControlControllerTarget(input: Readonly<{
@@ -69,19 +56,6 @@ export function requiresManagedMachineDaemonIngress(actionId: ActionId,
         || readManagedProvisionerCredentialRootRoleV1(actionId) !== null);
 }
 
-// Only declared execution targets participate. Other nested Machine ids can
-// describe SOURCE data, reviewed evidence, or a resource on another Machine.
-const NESTED_MACHINE_SELECTOR_FIELDS: Readonly<Partial<Record<ActionId, string>>> = {
-  'projects.worker.status': 'destination',
-  'daemon.filesystem.copy': 'destination',
-  'projects.inspect': 'workspace',
-  'projects.manifest.update': 'workspace',
-  'projects.prepare': 'workspace',
-  'artifact.publish_from_file': 'workspace',
-  'peerMediation.observability.subscribe': 'scope',
-  'peerMediation.observability.unsubscribe': 'scope',
-};
-
 function readNonEmptyString(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
@@ -109,51 +83,6 @@ function parseActionTargetInput({ actionId, rawInput, context }: Readonly<{
   return schema.safeParse(rawInput);
 }
 
-function readSessionSelectorIds(
-  actionId: ActionId,
-  input: Readonly<Record<string, unknown>>,
-): readonly string[] {
-  const selectors = [
-    readNonEmptyString(input.sessionId),
-    readNonEmptyString(input.parentSessionId),
-  ];
-  if (NESTED_SESSION_SELECTOR_ACTION_IDS.has(actionId)) {
-    selectors.push(readNonEmptyString(asRecord(input.replay)?.previousSessionId));
-  }
-  return selectors.filter((selector): selector is string => selector !== null);
-}
-
-/** Reads semantic routing selectors from schema-admitted Action input only. */
-export function readMachineSelectorIds(actionId: ActionId, input: Readonly<Record<string, unknown>>): readonly string[] {
-  // The Action declaration owns runtime destinations, including nested input.
-  // Empty context reads authored selection without introducing ambient routing.
-  const runtimeDemand = getActionSpec(actionId).machineRuntimeDemandForInput?.(input, {});
-  const acquire = actionId === 'machines.managed.acquire' ? ManagedAcquireInputV1Schema.safeParse(input) : null;
-  const controllerMachineId = acquire?.success ? resolveManagedAcquireReviewV1(acquire.data).controller?.machineId ?? null
-    : actionId === 'machines.provisioners.list' || actionId === 'machines.provisioners.check' || actionId === 'machines.provisioners.options'
-      ? readNonEmptyString(asRecord(input.controller)?.machineId) : null;
-  const nestedField = NESTED_MACHINE_SELECTOR_FIELDS[actionId];
-  const projectChoice = isProjectFiniteActionIdV1(actionId) ? asRecord(input.choice) : null;
-  const exactProjectWorker = projectChoice?.kind === 'workers' ? asRecord(projectChoice.destination) : null;
-  const settingsActionId = PluginSettingsAdministrationActionIdV1Schema.safeParse(actionId);
-  const settingsTarget = settingsActionId.success
-    ? resolvePluginSettingsAdministrationTargetV1(settingsActionId.data, input) : null;
-  const selectors = [
-    runtimeDemand?.target.kind === 'machine' ? runtimeDemand.target.machineId : null,
-    controllerMachineId,
-    // Key preparation executes on the explicitly selected trusted key holder.
-    // Its qualified machineId addresses the managed Resource, not that holder.
-    actionId === 'machines.access.prepareKeys' || actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 ? null
-      : isDeploymentActionIdV1(actionId) ? readNonEmptyString(readDeploymentExecutionMachineOperandV1(actionId, input))
-      : readNonEmptyString(input.machineId),
-    nestedField ? readNonEmptyString(asRecord(input[nestedField])?.machineId) : null,
-    exactProjectWorker?.kind === 'machine' ? readNonEmptyString(exactProjectWorker.machineId) : null,
-    settingsTarget?.kind === 'daemon' ? settingsTarget.machineId : null,
-    readLocalServiceControlActionRequest(actionId, input)?.target.machineId ?? null,
-  ];
-  return selectors.filter((selector): selector is string => selector !== null);
-}
-
 /** Preserve an explicit semantic Machine before a caller considers automatic placement. */
 export function resolveSelectedExternalActionMachineTarget(input: Readonly<{
   actionId: ActionId;
@@ -164,7 +93,7 @@ export function resolveSelectedExternalActionMachineTarget(input: Readonly<{
 }>): ReturnType<typeof resolveExternalActionMachineTarget> | null {
   const parsed = parseActionTargetInput(input);
   if (!parsed.success) return null;
-  if (readMachineSelectorIds(input.actionId, asRecord(parsed.data) ?? {}).length === 0
+  if (readActionMachineSelectorIdsV1(input.actionId, asRecord(parsed.data) ?? {}).length === 0
     && !input.fallbackMachineId && !input.target) return null;
   return resolveExternalActionMachineTarget({ ...input, rawInput: parsed.data });
 }
@@ -256,7 +185,7 @@ export function reconcileExternalActionTarget(input: Readonly<{
     }
   }
 
-  const sessionSelectorIds = readSessionSelectorIds(input.actionId, parsedInput);
+  const sessionSelectorIds = readActionSessionSelectorIdsV1(input.actionId, parsedInput);
   const distinctSessionSelectorIds = [...new Set(sessionSelectorIds)];
   if (distinctSessionSelectorIds.length > 1) {
     return { kind: 'rejected', execution: targetNotLocal('target_session_selection') };
@@ -287,7 +216,7 @@ export function reconcileExternalActionTarget(input: Readonly<{
     : input.target;
 
   if (executionPlacement === 'machine' || sessionPlacementFromTarget && target?.kind === 'session' && input.currentMachineId) {
-    const machineSelectorIds = readMachineSelectorIds(input.actionId, parsedInput);
+    const machineSelectorIds = readActionMachineSelectorIdsV1(input.actionId, parsedInput);
     if (machineSelectorIds.some((machineId) => machineId !== input.currentMachineId)) {
       return { kind: 'rejected', execution: targetNotLocal('target_machine_locality') };
     }
@@ -356,7 +285,7 @@ export function resolveExternalActionMachineTarget(input: Readonly<{
   });
   const parsed = parseActionTargetInput(input);
   if (!parsed.success) return reject(actionInputValidationFailure(parsed.error));
-  const machineIds = readMachineSelectorIds(input.actionId, asRecord(parsed.data) ?? {});
+  const machineIds = readActionMachineSelectorIdsV1(input.actionId, asRecord(parsed.data) ?? {});
   const explicitMachineId = input.target?.kind === 'machine' ? input.target.machineId : null;
   const distinctMachineIds = new Set([...machineIds, ...(explicitMachineId ? [explicitMachineId] : [])]);
   if (distinctMachineIds.size > 1) return reject(targetNotLocal('target_machine_selection'));

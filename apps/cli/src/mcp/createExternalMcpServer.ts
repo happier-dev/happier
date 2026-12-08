@@ -326,8 +326,13 @@ export function createExternalMcpServer(params: Readonly<{
               && !requiresManagedMachineDaemonIngress(builtInActionId.data, executionPlacement, controlControllerTarget)
               && !REGISTRY_ACTION_IDS_V1.some(id => id === builtInActionId.data)
             )) {
-              return await pluginExecutor.execute(actionId, input, actionId === 'machines.command.run' && requestedTarget
-                ? { ...context, externalActionTarget: requestedTarget } : context);
+              return await pluginExecutor.execute(actionId, input, {
+                ...context,
+                authority: context?.authority ?? 'account_automation',
+                actionRequestId: context?.actionRequestId ?? randomUUID(),
+                ...(actionId === 'machines.command.run' && requestedTarget
+                  ? { externalActionTarget: requestedTarget } : {}),
+              });
             }
             // Delegate before local admission: this exact Home's daemon owns
             // client delivery and the admitted plugin registry occurrence.

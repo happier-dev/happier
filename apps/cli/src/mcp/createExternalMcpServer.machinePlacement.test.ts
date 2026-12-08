@@ -5,6 +5,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { Server } from 'socket.io';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ed25519 } from '@noble/curves/ed25519';
 import { z } from 'zod/mini';
 import { ACTION_IDS, accountSettingsParse, getActionSpec, isApprovalRequiredByActionsSettings, normalizeActionsSettingsV1, RPC_METHODS, SOCKET_RPC_EVENTS, V2SessionByIdResponseSchema } from '@happier-dev/protocol';
 import { createExternalMcpServer } from './createExternalMcpServer';
@@ -15,6 +16,8 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/f
 import { DaemonLocalServiceLauncherStartResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { createLocalServiceActionConfirmationNonceV1, LocalServiceActionRequestV1Schema,
   LocalServiceActionResultV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { configuration } from '@/configuration';
 import { daemonPost } from '@/daemon/controlHttp';
@@ -48,6 +51,7 @@ describe('standalone MCP machine placement', () => {
     ['computer.targets.list', 'action_execute'],
   ] as const)('routes named %s through current Machine transport under an explicit Account MCP approval setting', async (actionId, toolName) => {
     const requests: Array<{ method: string; params: unknown }> = [];
+    const actionRequests: Array<{ actionId: string; target: unknown; input: unknown }> = [];
     const approvalRequests: ApprovalRequestV2[] = [];
     let approvalArtifact: Readonly<{ id: string; header: string; body: string; dataEncryptionKey: string;
       ownerAccountId: string; access: 'owner'; encryptionMode: 'plain'; headerVersion: number; bodyVersion: number;
@@ -68,8 +72,12 @@ describe('standalone MCP machine placement', () => {
     const http = createServer(async (request, response) => {
       response.setHeader('content-type', 'application/json');
       if (request.url === '/v1/machines/addressed-machine') {
-        response.end(JSON.stringify({ machine: { id: 'addressed-machine', kind: 'persistent', storageMode: 'plain',
-          dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null, replacedByMachineId: null } }));
+        response.end(JSON.stringify({ machine: { id: 'addressed-machine', kind: 'persistent', active: true,
+          installationId: 'addressed-installation',
+          installationPublicKey: Buffer.from(ed25519.getPublicKey(new Uint8Array(32).fill(21))).toString('base64'),
+          storageMode: 'plain',
+          dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null, replacedByMachineId: null,
+          access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } } }));
       } else if (request.url === '/v1/account/encryption/currentness') {
         response.end(JSON.stringify({ mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null }));
       } else if (request.url === '/v1/account/encryption') {
@@ -93,6 +101,49 @@ describe('standalone MCP machine placement', () => {
           dataEncryptionKey: written.dataEncryptionKey, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain',
           headerVersion: 2, bodyVersion: 2, seq: 2, createdAt: 1, updatedAt: 2 };
         response.end(JSON.stringify({ id: written.id, headerVersion: 1, bodyVersion: 1 }));
+      } else if (request.method === 'POST' && request.url === '/v1/actions/localServices.actions.stopManaged/execution-authorization') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const carrier = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        response.end(JSON.stringify(ExternalActionExecutionAuthorizationV1Schema.parse({
+          v: 1,
+          token: 'stop-managed-home-proof',
+          binding: {
+            accountId: 'owner',
+            authentication: { kind: 'account', tokenEpoch: 1 },
+            accountEncryptionMode: 'plain',
+            serverIdentityId: 'srv_test_home',
+            custodianAccountId: 'owner',
+            machineId: 'addressed-machine',
+            installationId: 'addressed-installation',
+            actionId: 'localServices.actions.stopManaged',
+            requestId: carrier.envelope.requestId!,
+            target: carrier.envelope.target,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(carrier.envelope),
+          },
+        })));
+      } else if (request.method === 'POST' && request.url === '/v1/actions/localServices.actions.stopManaged') {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(Buffer.from(chunk));
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+          requestId?: string;
+          target?: unknown;
+          input?: unknown;
+          envelope?: { requestId?: string; target?: unknown; input?: unknown };
+        };
+        const envelope = body.envelope ?? body;
+        actionRequests.push({ actionId: 'localServices.actions.stopManaged', target: envelope.target, input: envelope.input });
+        response.end(JSON.stringify({
+          v: 1,
+          actionId: 'localServices.actions.stopManaged',
+          requestId: envelope.requestId,
+          execution: { ok: true, result: receipt },
+        }));
+      } else if (request.method === 'POST' && request.url === '/v2/sessions/lookup-by-tags') {
+        request.resume();
+        response.end(JSON.stringify({ sessions: [] }));
+      } else if (request.method === 'GET' && request.url?.startsWith('/v2/sessions')) {
+        response.end(JSON.stringify({ sessions: [], nextCursor: null, hasNext: false }));
       } else if (request.method === 'GET' && approvalArtifact && request.url === `/v1/artifacts/${approvalArtifact.id}`) {
         response.end(JSON.stringify(approvalArtifact));
       } else { response.statusCode = 404; response.end('{}'); }
@@ -106,7 +157,11 @@ describe('standalone MCP machine placement', () => {
     if (!address || typeof address === 'string') throw new Error('Missing Home address');
     const endpoint = `http://127.0.0.1:${address.port}`;
     // Credential-bound MCP reads the Account snapshot, not ambient CLI overrides.
-    const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    const token = `header.${Buffer.from(JSON.stringify({
+      sub: 'owner',
+      tokenEpoch: 1,
+      provenance: { v: 1, kind: 'account', authority: 'present_user' },
+    })).toString('base64url')}.signature`;
     publishAccountPolicy(token, { v: 1,
       approvalWaivedSurfaces: { [actionId]: ['mcp'] },
       actions: Object.fromEntries(ACTION_IDS.map(id => [id, { enabled: id === actionId, toolExposureModes: { mcp: 'direct' } }])) });
@@ -118,7 +173,7 @@ describe('standalone MCP machine placement', () => {
           actions: { enabled: true }, managed: { enabled: true } },
         browser: { enabled: true, viewTargets: { enabled: true } },
         computer: { enabled: true },
-      }, capabilities: {} }) },
+      }, capabilities: { serverIdentity: { serverIdentityId: 'srv_test_home' } } }) },
     }));
     const { mcp } = createStandaloneServer();
     const client = new Client({ name: 'service-machine-placement-test', version: '1' });
@@ -142,6 +197,14 @@ describe('standalone MCP machine placement', () => {
       expect(content?.type === 'text' ? JSON.parse(content.text) : null).toEqual(receipt);
       if (actionId === 'computer.targets.list') {
         expect(daemonPost).toHaveBeenCalledWith('/browser/runtime-actions/execute', expect.objectContaining({ actionId, input }), expect.anything());
+        expect(requests).toEqual([]);
+        expect(actionRequests).toEqual([]);
+      } else if (actionId === 'localServices.actions.stopManaged') {
+        expect(actionRequests).toEqual([expect.objectContaining({
+          actionId,
+          target: { kind: 'machine', machineId: 'addressed-machine' },
+          input,
+        })]);
         expect(requests).toEqual([]);
       } else expect(requests).toEqual([expect.objectContaining({ method: `addressed-machine:${getActionSpec(actionId).bindings?.rpcMethod}`,
         params: { v: 1, kind: 'targeted_action_rpc', input, target: { kind: 'machine', machineId: 'addressed-machine' },
@@ -170,9 +233,15 @@ describe('standalone MCP machine placement', () => {
           expect(approvalRequests[0]).toMatchObject({ actionId, status: 'open', requestedSurface: 'mcp' });
           expect(approvalRequests[0]?.actionArgs).toEqual(input);
           expect(approvalRequests[0]?.executionOriginV1).toMatchObject({
-            serverId: configuration.activeServerId, machineId: 'addressed-machine', actionId,
+            serverId: configuration.activeServerId,
+            ...(actionId === 'localServices.actions.stopManaged' ? {} : { machineId: 'addressed-machine' }),
+            actionId,
           });
-          expect(requests).toHaveLength(actionId === 'computer.targets.list' ? 0 : 1);
+          if (actionId === 'localServices.actions.stopManaged') {
+            expect(approvalRequests[0]?.executionOriginV1?.machineId).toBeUndefined();
+          }
+          expect(requests).toHaveLength(actionId === 'localServices.launcher.start' ? 1 : 0);
+          if (actionId === 'localServices.actions.stopManaged') expect(actionRequests).toHaveLength(1);
           if (actionId === 'computer.targets.list') expect(daemonPost).toHaveBeenCalledTimes(1);
         } finally {
           await askFirstClient.close(); await askFirstMcp.close();

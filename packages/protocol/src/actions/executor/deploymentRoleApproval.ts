@@ -94,10 +94,13 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
       spec: getActionSpec(actionId), input: params.input, context, deps,
       phase: params.approvalReplay ? 'replay' : 'prepare', isSameHome: params.isSameHome }));
   };
+  const hostSettings = deps.readActionsSettings?.(context) ?? context.actionsSettings;
+  const policyContext = hostSettings && hostSettings !== context.actionsSettings
+    ? { ...context, actionsSettings: hostSettings } : context;
   const invokePreparationChild = async (child: HostReviewedChildInvocationV1) => {
     const scope = await readParentScopeAdmission();
     if ('ok' in scope) return scope;
-    const policy = prepareHostReviewedChildPolicyV1(child, context, scope.approvalScope);
+    const policy = prepareHostReviewedChildPolicyV1(child, policyContext, scope.approvalScope);
     return invokeHostReviewedChildV1({ parent: parent(), context, child,
       // Explicit Require still enters ordinary review without an accepted parent.
       ...(policy && policy.requiredActionIds.length === 0 ? { admittedReview: policy } : {}),
@@ -217,7 +220,7 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
     const surface = resolveApprovalSurface(context);
     const policy = consumesReview && surface.kind !== 'ambiguous'
       ? { action: child.action, role: child.role, surface: surface.surface }
-      : prepareHostReviewedChildPolicyV1(child, context, scope?.approvalScope, params.reviewAdmitted);
+      : prepareHostReviewedChildPolicyV1(child, policyContext, scope?.approvalScope, params.reviewAdmitted);
     if (!policy) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
     policies.push(child.input !== undefined ? retainHostReviewedChildCredentialScopeAdmissionV1(policy, context) : policy);
   }

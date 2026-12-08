@@ -605,4 +605,165 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             await app.close();
         }
     });
+
+    it("resolves nested Machine controller targets for O-MACH actions and enforces machine-scoped PAT grants", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const machineScopedPat = await auth.createApiToken({
+            accountId: account.id,
+            tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Controller Scoped PAT"),
+            grant: ApiTokenGrantV1Schema.parse({
+                ...API_TOKEN_FULL_GRANT_V1,
+                actions: {
+                    families: [],
+                    ids: ["machines.provisioners.check", "machines.managed.acquire"],
+                },
+                targets: {
+                    machines: ["ctrl-allowed"],
+                    sessions: [],
+                },
+            }),
+        });
+
+        const dispatchedCalls: Array<{
+            actionId: string;
+            target: unknown;
+        }> = [];
+        const dispatch: ExternalActionDaemonDispatcher = async (req) => {
+            dispatchedCalls.push({
+                actionId: req.actionId,
+                target: req.envelope.target,
+            });
+            return {
+                kind: "response",
+                prepared: prepareExternalActionResponseEnvelopeV1({
+                    v: 1,
+                    actionId: req.actionId,
+                    requestId: req.envelope.requestId,
+                    execution: {
+                        ok: true,
+                        result: { ok: true },
+                    },
+                }),
+            };
+        };
+
+        const app = createTestApp(dispatch);
+        await app.ready();
+        try {
+            const provisionersCheckTool = findMcpToolNameForActionId("machines.provisioners.check");
+            const managedAcquireTool = findMcpToolNameForActionId("machines.managed.acquire");
+
+            const allowedCheck = await app.inject({
+                method: "POST",
+                url: "/mcp",
+                headers: {
+                    authorization: `Bearer ${machineScopedPat.token}`,
+                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
+                },
+                payload: {
+                    jsonrpc: "2.0",
+                    id: 60,
+                    method: "tools/call",
+                    params: {
+                        name: provisionersCheckTool,
+                        arguments: {
+                            homeId: "home-1",
+                            controller: {
+                                machineId: "ctrl-allowed",
+                                installationId: "inst-allowed",
+                            },
+                            provider: {
+                                pluginId: "acme.compute",
+                                localId: "cloud",
+                            },
+                        },
+                    },
+                },
+            });
+            expect(allowedCheck.statusCode).toBe(200);
+            const allowedCheckBody = allowedCheck.json();
+            expect(allowedCheckBody.result.isError).not.toBe(true);
+            expect(dispatchedCalls).toEqual([
+                {
+                    actionId: "machines.provisioners.check",
+                    target: { kind: "machine", machineId: "ctrl-allowed" },
+                },
+            ]);
+
+            const deniedCheck = await app.inject({
+                method: "POST",
+                url: "/mcp",
+                headers: {
+                    authorization: `Bearer ${machineScopedPat.token}`,
+                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
+                },
+                payload: {
+                    jsonrpc: "2.0",
+                    id: 61,
+                    method: "tools/call",
+                    params: {
+                        name: provisionersCheckTool,
+                        arguments: {
+                            homeId: "home-1",
+                            controller: {
+                                machineId: "ctrl-denied",
+                                installationId: "inst-denied",
+                            },
+                            provider: {
+                                pluginId: "acme.compute",
+                                localId: "cloud",
+                            },
+                        },
+                    },
+                },
+            });
+            expect(deniedCheck.statusCode).toBe(200);
+            const deniedCheckBody = deniedCheck.json();
+            expect(deniedCheckBody.result.isError).toBe(true);
+            expect(JSON.parse(deniedCheckBody.result.content[0].text)).toMatchObject({
+                errorCode: "credential_scope_denied",
+            });
+            expect(dispatchedCalls).toHaveLength(1);
+
+            const allowedAcquire = await app.inject({
+                method: "POST",
+                url: "/mcp",
+                headers: {
+                    authorization: `Bearer ${machineScopedPat.token}`,
+                    "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
+                },
+                payload: {
+                    jsonrpc: "2.0",
+                    id: 62,
+                    method: "tools/call",
+                    params: {
+                        name: managedAcquireTool,
+                        arguments: {
+                            homeId: "home-1",
+                            controller: {
+                                machineId: "ctrl-allowed",
+                                installationId: "inst-allowed",
+                            },
+                            provider: {
+                                pluginId: "acme.compute",
+                                localId: "cloud",
+                            },
+                            requestId: "req-acquire-1",
+                        },
+                    },
+                },
+            });
+            expect(allowedAcquire.statusCode).toBe(200);
+            const allowedAcquireBody = allowedAcquire.json();
+            expect(allowedAcquireBody.result.isError).not.toBe(true);
+            expect(dispatchedCalls).toHaveLength(2);
+            expect(dispatchedCalls[1]).toEqual({
+                actionId: "machines.managed.acquire",
+                target: { kind: "machine", machineId: "ctrl-allowed" },
+            });
+        } finally {
+            await app.close();
+        }
+    });
 });

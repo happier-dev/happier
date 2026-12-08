@@ -130,7 +130,11 @@ describe('machines list through the canonical Action', () => {
       kind: 'machines_list',
       data: { machines: [{ id: 'machine-1', active: false, replacedByMachineId: 'machine-2' }] },
     });
-    expect(requests).toContainEqual({ path: '/v1/machines', input: {}, authorization: 'Bearer token' });
+    expect(requests).toContainEqual({
+      path: '/v1/machines?daemonStateScope=active',
+      input: { daemonStateScope: 'active' },
+      authorization: 'Bearer token',
+    });
   });
 
   it.each([
