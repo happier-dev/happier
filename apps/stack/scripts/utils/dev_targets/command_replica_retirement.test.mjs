@@ -150,6 +150,31 @@ const exists = (path) =>
     () => false,
   );
 
+test('retirement handles the observed 1147 controller states and keeps a live checkout', async t => {
+  const f = await fixture(t);
+  // The controller accumulated 1147 states while recursive lock acquisition
+  // overflowed before reaching Mutagen. No worker replicas are needed here.
+  await rm(join(f.stackDir, 'commands-gone'), { recursive: true });
+  await rm(join(f.stackDir, 'commands-unmarked'), { recursive: true });
+  await rm(f.projectDir('gone'), { recursive: true });
+  const count = 1147;
+  for (let index = 0; index < count; index++) {
+    const directory = join(f.stackDir, `commands-retired-${index}`);
+    await mkdir(directory);
+    await writeFile(join(directory, 'dev-targets.json'), JSON.stringify({ version: 3, targets: [] }));
+  }
+  const result = await retireRemovedCommandRepositories({
+    stackDir: f.stackDir, executorRepoRoot: f.executorRepoRoot, env: f.env,
+  }, { runProcess: async request => {
+    assert.equal(request.command, 'mutagen');
+    return { code: 0, out: '[]', err: '' };
+  } });
+  assert.equal(result.retired.length, count);
+  assert.equal(await exists(join(f.stackDir, 'commands-retired-0')), false);
+  assert.equal(await exists(join(f.stackDir, `commands-retired-${count - 1}`)), false);
+  assert.equal(await exists(join(f.stackDir, 'commands-live')), true);
+});
+
 test('retirement evidence retains the latest attempt and projects target identity only', async t => {
   const f = await fixture(t);
   const manifest = join(f.stackDir, 'command-replica-retirement.manifest.jsonl');

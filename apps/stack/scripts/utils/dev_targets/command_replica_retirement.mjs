@@ -164,8 +164,14 @@ export async function withCommandReplicaLifecycle({ stackDir, sourceDirs, env = 
   // A stable order keeps batch retirement and simultaneous admissions from
   // acquiring the same source locks in opposite orders.
   const sources = [...new Set(sourceDirs.map(source => resolve(source)))].sort();
-  const acquire = index => index === sources.length ? fn()
-    : withCommandReplicaLifecycleLock({ stackBaseDir: stackDir, sourceDir: sources[index], env }, () => acquire(index + 1));
+  const acquire = async index => {
+    // Uncontended file locks enter their callback synchronously. Yield the
+    // call stack between locks so an accumulated controller inventory cannot
+    // overflow before retirement starts; keep the same ordered exclusion.
+    await Promise.resolve();
+    return index === sources.length ? fn()
+      : withCommandReplicaLifecycleLock({ stackBaseDir: stackDir, sourceDir: sources[index], env }, () => acquire(index + 1));
+  };
   return await acquire(0);
 }
 
