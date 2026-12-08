@@ -473,8 +473,6 @@ export const DeploymentEnvironmentDraft = React.memo(
       props.initialTargetKey ?? (stepped && props.initialMachineId ? OWN_SERVER_TARGET : null),
     );
     const lastUsedTargetKey = useDeployTargetLastUsed(stepped ? props.lifetime?.scope ?? null : null);
-    const lastUsedOffered = lastUsedTargetKey !== null && (lastUsedTargetKey === OWN_SERVER_TARGET
-      || platformTargets.some((target) => target.key === lastUsedTargetKey)) ? lastUsedTargetKey : null;
     const [platformProvider, setPlatformProvider] = React.useState<PreparedPlatformTargetLink | null>(null);
     const [platformWaitingFor, setPlatformWaitingFor] = React.useState<string | null>(null);
     // The sheet's own answer to "is the person making a new resource": Setup's press keeps that name while the new
@@ -607,32 +605,29 @@ export const DeploymentEnvironmentDraft = React.memo(
         : (hasCatalogApp ? { from: 'catalogApp' }
         : definitionKind ? { from: definitionKind } : { kind: 'repository' }),
     [copiedDefinition, hasCatalogApp, definitionKind]);
-    const recommendationInput: PublishTargetRecommendationInput = {
+    const explicitPlatformTarget = pickedTargetKey !== null && pickedTargetKey !== OWN_SERVER_TARGET && pickedTargetKey !== CONNECT_SERVER_TARGET
+      ? { id: pickedTargetKey, targetClass: 'platform' as const } : undefined;
+    const recommendation = resolvePublishTargetRecommendation({
       definition,
       targets: [{ id: OWN_SERVER_TARGET, targetClass: 'ownServer', availability: allMachines == null || chosenPresence === 'unknown' ? 'unknown'
         : chosenPresence === 'online' ? 'available' : 'unavailable',
         accepts: OWN_SERVER_DEPLOYMENT_TARGET_V1.accepts, needs: OWN_SERVER_DEPLOYMENT_TARGET_V1.needs },
         ...platformTargets.map(target => ({ id: target.key, targetClass: 'platform' as const, availability: 'unknown' as const,
           accepts: target.accepts, needs: target.needs }))],
-    };
+      explicitTarget: explicitPlatformTarget,
+    });
+    const { offeredTargetIds } = recommendation;
+    const lastUsedOffered = lastUsedTargetKey !== null && offeredTargetIds.includes(lastUsedTargetKey) ? lastUsedTargetKey : null;
     // Stepped, Where starts with nothing chosen when nothing was used before (lab dt10 where-none) and Continue waits for
-    // a pick; only a place that is the one this app can go is chosen for the person, once the platforms have answered.
-    const soleOfferedTarget = !stepped || pickedTargetKey !== null || lastUsedOffered !== null
-      // A stored definition (an image, a Compose file, a folder) never runs on a repository platform, so its one place is
-      // known before the platforms answer.
-      || (props.platformAvailable === true && platforms.state.status !== 'ready' && !storedDefinition) ? null
-      : (() => {
-          const offered = resolvePublishTargetRecommendation(recommendationInput).offeredTargetIds;
-          return offered.length === 1 ? offered[0] ?? null : null;
-        })();
+    // a pick unless there's only one place. A stored Compose file, image or folder doesn't wait for repository platforms.
+    const platformsPending = props.platformAvailable === true && platforms.state.status !== 'ready' && !storedDefinition;
+    const soleOfferedTarget = !platformsPending && offeredTargetIds.length === 1 ? offeredTargetIds[0] ?? null : null;
     const targetKey = pickedTargetKey ?? lastUsedOffered ?? (stepped ? soleOfferedTarget : OWN_SERVER_TARGET);
     const connectServerSelected = targetKey === CONNECT_SERVER_TARGET;
     const platformTarget = props.platformAvailable === true ? platformTargets.find((target) => target.key === targetKey) ?? null : null;
     React.useEffect(() => setPlatformProvider(null), [platformTarget?.key, source?.revision]);
-    const recommendation = resolvePublishTargetRecommendation({ ...recommendationInput,
-      explicitTarget: targetKey !== null && targetKey !== OWN_SERVER_TARGET && !connectServerSelected ? { id: targetKey, targetClass: 'platform' } : undefined });
-    const offeredPlatformTargets = platformTargets.filter(target => recommendation.offeredTargetIds.includes(target.key));
-    const onPlatform = targetKey !== null && recommendation.target?.targetClass === 'platform';
+    const offeredPlatformTargets = platformTargets.filter(target => offeredTargetIds.includes(target.key));
+    const onPlatform = explicitPlatformTarget !== undefined || platformTarget !== null;
     // The Home can also send a platform's deploys itself, with a token the person lets it read: offered on the active
     // Home for the requester's own repository Project (what the Home admits), for the platform's Git integration.
     const platformHomeDeployEligible = onPlatform && sourceId !== null && !props.copyFrom
@@ -684,7 +679,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const railpackBuilder = railpack ? machines.find(machine => machine.id === (railpackBuilderId ?? chosen?.id)) ?? null : null;
     const railpackDraft = readDeploymentRailpackDraft(railpackFields);
     const platformStatus = platforms.state.status;
-    const platformDefinitionAccepted = targetKey !== null && (connectServerSelected || recommendation.offeredTargetIds.includes(targetKey));
+    const platformDefinitionAccepted = targetKey !== null && (connectServerSelected || offeredTargetIds.includes(targetKey));
     const selectedPlatformUnavailable = onPlatform && targetKey !== null && !platformDefinitionAccepted
       && (props.platformAvailable !== true || platformStatus === 'ready');
     // The Configure preflight owner (DEPLOY-ACTIVITY-READ-1113) decides name and port syntax, as the server will.

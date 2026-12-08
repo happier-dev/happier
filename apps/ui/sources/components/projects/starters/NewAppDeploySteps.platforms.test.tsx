@@ -56,7 +56,7 @@ describe('Deploy an app reads the platforms for every source (journey-deploy whe
     standardCleanup();
   });
 
-  it('starts project and Team choice reads at Setup for a new Compose app', async () => {
+  it('starts project choices at Setup and Team choices when Owner opens for a new Compose app', async () => {
     const serverId = await homes.addHome({
       name: 'Deploy',
       serverUrl: 'https://deploy-steps-project-choices.test',
@@ -71,7 +71,7 @@ describe('Deploy an app reads the platforms for every source (journey-deploy whe
       homes.answer(serverId, 'GET /v1/projects/sources', {
         body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } },
       });
-      homes.answer(serverId, '/v1/teams/list', { body: { items: [], nextCursor: null } });
+      homes.answer(serverId, 'POST /v1/teams/list', { body: { ok: true, teams: [], nextCursor: null } });
       await publishMachineInventoryForTest(account.accountLifetime.scope, [
         createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() }),
       ]);
@@ -93,12 +93,16 @@ describe('Deploy an app reads the platforms for every source (journey-deploy whe
         await waitForHomeGovernance(() => expect(frame?.primary.disabled).toBe(false));
         await act(async () => frame?.press());
         await waitForHomeGovernance(() => expect(frame?.step).toBe('configure'));
+        await waitForHomeGovernance(() => expect(readsFor('/v1/projects/sources')).toBe(1));
+        await flushHookEffects({ cycles: 8 });
+        expect(selectorReads(), 'Setup selector requests before Owner opens').toEqual([1, 0]);
+        await screen.pressByTestIdAsync('project-deployments.draft.project.owner');
         await waitForHomeGovernance(() => expect(selectorReads()).toEqual([1, 1]));
       } finally { await screen.unmount(); }
     } finally { account.dispose(); storage.setState(previous); }
   });
 
-  it('explains the declared repository requirement for stored Compose without treating an unknown declaration as a refusal', async () => {
+  it('ignores a remembered repository platform for stored Compose and explains the declared requirement', async () => {
     const serverId = await homes.addHome({
       name: 'Deploy',
       serverUrl: 'https://deploy-steps-platforms.test',
@@ -142,6 +146,10 @@ describe('Deploy an app reads the platforms for every source (journey-deploy whe
           activeAt: Date.now(),
         }),
       ]);
+      const lastUsed = `${manifest.id}/pages`;
+      const targetMemory = await import('@/sync/domains/state/deployTargetUiState');
+      targetMemory.rememberDeployTargetLastUsed(account.accountLifetime.scope, lastUsed);
+      expect(targetMemory.readDeployTargetLastUsed(account.accountLifetime.scope)).toBe(lastUsed);
       const steps = { onFrame: () => {}, onExit: () => {} };
       const screen = await renderScreen(
         <NewAppDeploySteps
@@ -162,8 +170,10 @@ describe('Deploy an app reads the platforms for every source (journey-deploy whe
       );
       // Places that can't run this app stay in the grid, disabled, each saying why (lab deploy-target-step-1129 dt12).
       await waitForHomeGovernance(() =>
-        expect(screen.findHostByTestId(`project-deployments.draft.target:${manifest.id}/pages`)).not.toBeNull(),
+        expect(screen.findHostByTestId(`project-deployments.draft.target:${lastUsed}`)).not.toBeNull(),
       );
+      expect(screen.findHostByTestId('project-deployments.draft.target:own-server')?.props.accessibilityState?.checked,
+        'Where selects the only place that can run stored Compose').toBe(true);
       const text = screen.getTextContent();
       const { t } = await import('@/text');
       expect(text).toContain(t('projects.deployments.recommendation.requiresRepositoryMany'));
