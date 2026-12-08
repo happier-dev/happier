@@ -737,7 +737,7 @@ describe('canonical plugin manifest ingestion', () => {
         })),
       },
     });
-    const withPackHost = (host: string) => ingestPluginManifestV2(manifest({
+    const withPackHost = (host: string, family = 'modelPacks') => manifest({
       hostAccess: {
         required: [{
           id: 'model-downloads',
@@ -747,15 +747,22 @@ describe('canonical plugin manifest ingestion', () => {
         }],
         optional: [],
       },
-      contributes: { voiceModelPacks: [voiceModelPack(host)] },
-    }));
+      contributes: { [family]: [voiceModelPack(host)] },
+    });
 
-    expect(withPackHost('models.example.test')).toMatchObject({ ok: true });
-    expect(withPackHost('models.example.test.evil.example')).toMatchObject({
+    expect(ingestPluginManifestV2(withPackHost('models.example.test'))).toMatchObject({ ok: true });
+    expect(ingestPluginManifestV2(withPackHost('models.example.test.evil.example'))).toMatchObject({
       ok: false,
       diagnostics: expect.arrayContaining([
         expect.objectContaining({ code: 'plugin_manifest_dangling_reference' }),
       ]),
+    });
+
+    const stored = withPackHost('models.example.test', 'voiceModelPacks');
+    expect(ingestPluginManifestV2(stored)).toMatchObject({ ok: false });
+    expect(ingestPluginManifestV2(stored, { mode: 'load' })).toMatchObject({
+      ok: true,
+      manifest: { contributes: { modelPacks: [voiceModelPack('models.example.test')] } },
     });
   });
 

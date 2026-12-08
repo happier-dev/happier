@@ -5,7 +5,7 @@
  * regex, bound, and traversal-rejection policy.
  */
 
-import { readPortablePathSegmentViolation } from '../../filesystem/portablePathSegment.js';
+import { readPortablePathSegmentViolation } from '../filesystem/portablePathSegment.js';
 
 const PACK_ID_FILESYSTEM_SAFE_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 const PACK_ID_MAX_LENGTH = 256;

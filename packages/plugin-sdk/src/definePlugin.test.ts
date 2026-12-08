@@ -818,7 +818,7 @@ describe('definePlugin', () => {
         expect(policyFamilies).toEqual(sourceCatalogFamilies);
         expect(deriveDefinePluginDescriptorOnlyContributionFamilies(
             sourcePluginContributionCatalog,
-        )).toContain('voiceModelPacks');
+        )).toContain('modelPacks');
         expect(DEFINE_PLUGIN_FAMILY_POLICY_V2.composerReferences).toMatchObject({
             classification: 'adapter',
             authorKey: 'composer',
@@ -952,7 +952,7 @@ describe('definePlugin', () => {
                 classification: 'adapter',
                 authorKey: 'composer',
             },
-            voiceModelPacks: { classification: 'descriptor-only' },
+            modelPacks: { classification: 'descriptor-only' },
             openableContentViewers: { classification: 'descriptor-only' },
             accountCollections: { classification: 'descriptor-only' },
         });

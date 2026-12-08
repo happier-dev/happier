@@ -170,6 +170,12 @@
 | `.` | `HealthCheckTransitionV1ProtocolSchema` | value | any |
 | `.` | `HealthChecksService` | type | daemon |
 | `.` | `JsonValue` | type | any |
+| `.` | `LocalInferenceModel` | type | any |
+| `.` | `LocalInferenceProgress` | type | any |
+| `.` | `LocalInferenceRequest` | type | any |
+| `.` | `LocalInferenceResult` | type | any |
+| `.` | `LocalInferenceService` | type | any |
+| `.` | `LocalInferenceStatus` | type | any |
 | `.` | `LoggerService` | type | daemon |
 | `.` | `MAX_PLUGIN_SEARCH_ITEM_COMMAND_UTF8_BYTES_V1` | value | any |
 | `.` | `MachinePresetItemV1` | type | any |

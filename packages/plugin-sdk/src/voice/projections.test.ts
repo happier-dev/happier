@@ -23,7 +23,7 @@ import {
     VoiceModelPackSupportArtifactKindV1Schema as ProtocolVoiceModelPackSupportArtifactKindV1Schema,
     VoiceModelPackSupportArtifactV1Schema as ProtocolVoiceModelPackSupportArtifactV1Schema,
     VoiceModelPackTransducerArtifactsV1Schema as ProtocolVoiceModelPackTransducerArtifactsV1Schema,
-} from '@happier-dev/protocol/voice/modelPacks/contributionV1';
+} from '@happier-dev/protocol/modelPacks/contributionV1';
 import type {
     ConnectedAccountHttpHeadersRequest as ProtocolConnectedAccountHttpHeadersRequest,
     VoiceAvailabilityPlatform as ProtocolVoiceAvailabilityPlatform,
@@ -54,7 +54,7 @@ import type {
     VoiceModelPackSupportArtifactKindV1 as ProtocolVoiceModelPackSupportArtifactKindV1,
     VoiceModelPackSupportArtifactV1 as ProtocolVoiceModelPackSupportArtifactV1,
     VoiceModelPackTransducerArtifactsV1 as ProtocolVoiceModelPackTransducerArtifactsV1,
-} from '@happier-dev/protocol/voice/modelPacks/contributionV1';
+} from '@happier-dev/protocol/modelPacks/contributionV1';
 import type {
     VoiceRealtimeJsonValue as ProtocolVoiceRealtimeJsonValue,
     VoiceRealtimeToolCallV1 as ProtocolVoiceRealtimeToolCallV1,
@@ -258,7 +258,7 @@ const PROTOCOL_OWNED_VOICE_DTO_PROJECTIONS = [
         'VoiceModelPackTransducerArtifactsV1',
     ].map((name) => ({
         publicName: name,
-        ownerModule: '@happier-dev/protocol/voice/modelPacks/contributionV1',
+        ownerModule: '@happier-dev/protocol/modelPacks/contributionV1',
         ownerName: name,
     })),
     {
@@ -459,7 +459,7 @@ describe('Voice package-local publication projection', () => {
             readFile(new URL('./contracts.ts', import.meta.url), 'utf8'),
         ]);
         expect(source).toContain("} from '@happier-dev/protocol/plugins/contributions/voice';");
-        expect(source).toContain("} from '@happier-dev/protocol/voice/modelPacks/contributionV1';");
+        expect(source).toContain("} from '@happier-dev/protocol/modelPacks/contributionV1';");
         expect(contracts).toContain("from '@happier-dev/protocol/voice/realtime';");
         expect(contracts).toMatch(
             /import\s+type\s*\{[^}]*ConnectedAccountMaterializationRequest[^}]*\}\s*from\s*['"]@happier-dev\/protocol\/connect\/connected-account-purposes['"]/u,

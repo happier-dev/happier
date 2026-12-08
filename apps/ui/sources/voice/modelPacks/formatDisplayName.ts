@@ -1,4 +1,4 @@
-import type { ModelPackCatalogEntry } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import type { ModelPackCatalogEntry } from '@happier-dev/protocol/modelPacks/catalog';
 
 /** Speech pickers consume the catalog's human-readable identity. */
 export function formatModelPackDisplayName(entry: Pick<ModelPackCatalogEntry, 'displayName'>): string {

@@ -401,8 +401,32 @@ export function createDaemonMachineBootstrapRuntime(
     workspaceSyncReadiness = readiness;
     publishWorkspaceSyncEvent();
   };
+  let worker: VoiceInferenceWorkerHandle | null = null;
+  let workerMachineId: string | null = null;
+  function readOrStartInferenceWorker(runtimeMachineId: string, accountId: string | null): VoiceInferenceWorkerHandle {
+    if (worker && workerMachineId === runtimeMachineId) return worker;
+    if (worker) throw new Error('inference_worker_machine_identity_changed');
+    workerMachineId = runtimeMachineId;
+    worker = createDeferredVoiceInferenceWorker(async () => {
+        const [{ startVoiceInferenceWorker }, { createDaemonPublicVoiceModelPackRuntime }, { readVoiceInferencePaths }] = await Promise.all([
+          import('../voiceInference/voiceInferenceWorker'),
+          import('../voiceInference/publicModelPacks/runtime'),
+          import('../voiceInference/voiceInferencePaths'),
+        ]);
+        const publicModelPacks = accountId ? createDaemonPublicVoiceModelPackRuntime({
+          accountId, machineId: runtimeMachineId, happyHomeDir: configuration.happyHomeDir,
+          paths: readVoiceInferencePaths(),
+        }) : undefined;
+        const worker = await startVoiceInferenceWorker({ publicModelPacks });
+        return { worker, publicModelPacks: publicModelPacks ?? null };
+      }, params.onPublicVoiceModelPackRuntimeReady);
+    return worker;
+  }
   let workspaceSyncService: ApiMachineClientLifecycleDependencies['workspaceSync'];
   return {
+    readInferenceWorker: () => worker,
+    startSharedInferenceWorkerForMachine: readOrStartInferenceWorker,
+    stopInferenceWorker: async () => { await worker?.stop(); },
     // Routing attachment may fail after this client has accepted finite work.
     // Retire its existing custody even while attempt cleanup is still awaiting
     // another resource and the session-facing routing projection is null.
@@ -836,6 +860,8 @@ export function createDaemonMachineBootstrapRuntime(
         return await prepareMemoryWorker({
           credentials: params.credentials,
           machineId: runtimeMachineId,
+          acquireEmbeddingPack: async (presetId, signal) =>
+            (await import('../inference/acquireMemoryEmbeddingPack')).acquireMemoryEmbeddingPack(worker, presetId, signal),
           sessionLaunchActivity: params.sessionLaunchActivity,
           getServerFeaturesSnapshot: params.getServerFeaturesSnapshot,
         });
@@ -854,22 +880,9 @@ export function createDaemonMachineBootstrapRuntime(
         env: process.env,
         serverSnapshot: params.getServerFeaturesSnapshot?.(),
       }).state !== 'enabled') {
-        params.onPublicVoiceModelPackRuntimeReady?.(null, null);
         return null;
       }
-      return createDeferredVoiceInferenceWorker(async () => {
-        const [{ startVoiceInferenceWorker }, { createDaemonPublicVoiceModelPackRuntime }, { resolveVoiceInferencePaths }] = await Promise.all([
-          import('../voiceInference/voiceInferenceWorker'),
-          import('../voiceInference/publicModelPacks/runtime'),
-          import('../voiceInference/voiceInferencePaths'),
-        ]);
-        const publicModelPacks = accountId ? createDaemonPublicVoiceModelPackRuntime({
-          accountId, machineId: runtimeMachineId, happyHomeDir: configuration.happyHomeDir,
-          paths: resolveVoiceInferencePaths(),
-        }) : undefined;
-        const worker = await startVoiceInferenceWorker({ publicModelPacks });
-        return { worker, publicModelPacks: publicModelPacks ?? null };
-      }, params.onPublicVoiceModelPackRuntimeReady);
+      return readOrStartInferenceWorker(runtimeMachineId, accountId);
     },
     spawnSession: params.spawnSession,
     spawnSessionForInternalResume: params.spawnSessionForInternalResume,

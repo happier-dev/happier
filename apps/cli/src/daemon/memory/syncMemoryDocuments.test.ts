@@ -542,7 +542,7 @@ it('admits Project eligibility once before embedding and observes changed member
       resolveDocuments,
       embeddings: { enabled: true, mode: 'custom', presetId: null, providerKind: 'local_transformers', modelId: 'test',
         providerConfig: null, blend: { ftsWeight: 0.1, embeddingWeight: 0.9 } },
-      embedQuery: async () => { setSessionProject(2, 'other-project'); return new Float32Array([1]); },
+      embedQuery: async () => { setSessionProject(2, 'other-project'); return null; },
     });
     expect(admissions).toBe(1);
     expect(changedMembership).toMatchObject({ ok: true, project: { state: 'ready' } });
@@ -557,13 +557,13 @@ it('admits Project eligibility once before embedding and observes changed member
       signal: cancelled.signal,
       embeddings: { enabled: true, mode: 'custom', presetId: null, providerKind: 'local_transformers', modelId: 'test',
         providerConfig: null, blend: { ftsWeight: 0.1, embeddingWeight: 0.9 } },
-      embedQuery: async () => { cancelled.abort(stop); return new Float32Array([1]); },
+      embedQuery: async () => { cancelled.abort(stop); return null; },
     })).rejects.toBe(stop);
     const revoked = await searchTier2Memory({ dbPath, query, previewChars: 64,
       resolveDocuments: scope => prepare({ scope }),
       embeddings: { enabled: true, mode: 'custom', presetId: null, providerKind: 'local_transformers', modelId: 'test',
         providerConfig: null, blend: { ftsWeight: 0.1, embeddingWeight: 0.9 } },
-      embedQuery: async () => { setArtifactState('missing'); return new Float32Array([1]); },
+      embedQuery: async () => { setArtifactState('missing'); return null; },
     });
     expect(revoked).toMatchObject({ ok: true, project: { state: 'ready' } });
     expect(revoked.ok && revoked.hits.length).toBeGreaterThan(0);

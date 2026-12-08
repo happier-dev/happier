@@ -583,6 +583,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         }>;
         /** Daemon-owned live machine identity for host-stamped nested Action callers. */
         resolveCurrentMachineId?: () => string | null;
+        localInference?: import('@/daemon/inference/createLocalInferenceService').DaemonLocalInferenceService;
         /** Existing daemon Machine/Account attribution owner; no requester fallback. */
         readDaemonRequesterWorkAttribution?: () => RequesterWorkAttributionV1 | null;
         ensureEnvironmentServices?: import('@/plugins/runtime/invocation/services/environmentServiceRecovery').EnsureEnvironmentServices;
@@ -5177,7 +5178,24 @@ export async function resolveExecutablePluginRuntimeRegistry(
         readCurrentSourceCustody: readCurrentPluginSourceCustody,
         createServices: (seed, binding) => {
             const worktreeEnvironment = bindWorktreeEnvironment(seed, binding);
-            return invocationServiceOwners.createServices({ ...seed, databaseEngines, worktreeEnvironment }, binding);
+            const localInference = params?.localInference;
+            return invocationServiceOwners.createServices({ ...seed, databaseEngines, worktreeEnvironment,
+                localInference: localInference ? {
+                    status: localInference.status,
+                    run: (input, options) => {
+                        const signal = options?.signal ? AbortSignal.any([seed.signal, options.signal]) : seed.signal;
+                        return localInference.run(input, { ...options, signal }, {
+                            approvalContext: { ...seed.approvalContext, signal,
+                                externalActionExecutionAuthorization: seed.approvalContext?.externalActionExecutionAuthorization
+                                    ?? seed.externalActionContext?.externalActionExecutionAuthorization },
+                            requesterAccount: seed.requesterAccount,
+                            installedCredentials: sessionCredentials,
+                            machineId: params?.resolveCurrentMachineId?.(),
+                            serverId: sessionCredentialsServerId,
+                        });
+                    },
+                } : undefined,
+            }, binding);
         },
         resolveInvocationHostPolicy: invocationServiceOwners.resolveInvocationHostPolicy,
         beginDiagnosticScope: invocationServiceOwners.beginDiagnosticScope,

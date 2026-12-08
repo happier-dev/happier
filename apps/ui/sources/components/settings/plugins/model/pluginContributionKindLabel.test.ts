@@ -54,7 +54,7 @@ describe('what a listing adds', () => {
     });
     it('says the manifest families in people words, once each, and leaves plumbing families out', () => {
         expect(pluginListingAdds(['agents', 'skills', 'mcp']).map((row) => row.title)).toEqual(['Agents', 'Skills', 'MCP tools']);
-        expect(pluginListingAdds(['voiceProviders', 'actions', 'voiceModelPacks', 'settings']).map((row) => row.title)).toEqual(['Voice']);
+        expect(pluginListingAdds(['voiceProviders', 'actions', 'modelPacks', 'settings']).map((row) => row.title)).toEqual(['Voice', 'Model packs']);
         expect(pluginListingAdds(['actions', 'events'])).toEqual([]);
     });
 

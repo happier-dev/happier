@@ -113,7 +113,7 @@ async function installZipformerPluginFixture(params: Readonly<{
   await materializeZipformerVoiceModelPackPluginFixture(archiveRoot);
   const pluginJsonPath = join(archiveRoot, '.happier-plugin', 'plugin.json');
   type FixturePluginJson = {
-    contributes: { voiceModelPacks: Array<{ id: string; manifest: {
+    contributes: { modelPacks: Array<{ id: string; manifest: {
       license: {
         id: string;
         title: string;
@@ -130,14 +130,14 @@ async function installZipformerPluginFixture(params: Readonly<{
   };
   const pluginJson = JSON.parse(await readFile(pluginJsonPath, 'utf8')) as FixturePluginJson;
   if (params.requireLicenseAcceptance) {
-    pluginJson.contributes.voiceModelPacks[0]!.manifest.license = {
-      ...pluginJson.contributes.voiceModelPacks[0]!.manifest.license,
+    pluginJson.contributes.modelPacks[0]!.manifest.license = {
+      ...pluginJson.contributes.modelPacks[0]!.manifest.license,
       requiresAcceptance: true,
       text: 'Exact fixture model license terms.',
     };
   }
   const assets = new Map<string, Uint8Array>();
-  for (const file of pluginJson.contributes.voiceModelPacks[0]!.manifest.files) {
+  for (const file of pluginJson.contributes.modelPacks[0]!.manifest.files) {
     const bytes = new TextEncoder().encode(`fixture:${file.path}`);
     const encodedAssetPath = file.path.split('/').map(encodeURIComponent).join('/');
     file.url = `https://github.com/happier-dev/happier-assets/releases/download/test/${encodedAssetPath}`;
@@ -145,9 +145,9 @@ async function installZipformerPluginFixture(params: Readonly<{
     file.sizeBytes = bytes.byteLength;
     assets.set(file.url, bytes);
   }
-  const firstPack = pluginJson.contributes.voiceModelPacks[0]!;
+  const firstPack = pluginJson.contributes.modelPacks[0]!;
   for (let index = 1; index < (params.packCount ?? 1); index += 1) {
-    pluginJson.contributes.voiceModelPacks.push({ ...structuredClone(firstPack), id: `fixture-pack-${index}` });
+    pluginJson.contributes.modelPacks.push({ ...structuredClone(firstPack), id: `fixture-pack-${index}` });
   }
   await writeFile(pluginJsonPath, JSON.stringify(pluginJson, null, 2), 'utf8');
   await installVoiceModelPackPluginArchiveFixture({

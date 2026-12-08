@@ -40,6 +40,7 @@ import { buildUnavailableMemoryEmbeddingsDiagnostics, type OperationalMemoryEmbe
 import { syncMemoryDocuments, type MemoryDocumentSearchScope } from './syncMemoryDocuments';
 import { runMemoryHintsExecutionRun } from './hints/runMemoryHintsExecutionRun';
 import type { ConnectMemoryIndexer, MemoryIndexerConnection, MemoryIndexerHost, MemoryIndexerSnapshot, MemorySessionInventoryObservation } from './memoryIndexerBoundary';
+import type { MemoryQueryEmbedding } from './deepIndex/embeddings/embeddingsProviderTypes';
 import { applyMemoryIndexerPublication } from './memoryIndexerBoundary';
 import { isMemorySessionOnMachine, resolveMemoryInventorySessionEligibility } from './inventory/refreshMemoryInventory';
 
@@ -85,7 +86,7 @@ export type MemoryWorkerHandle = Readonly<{
   ) => Promise<void>;
   getSettings: () => MemorySettingsV1;
   getEmbeddingsDiagnostics: () => OperationalMemoryEmbeddingsDiagnostics;
-  embedQuery?: (text: string, signal?: AbortSignal) => Promise<Float32Array | null>;
+  embedQuery?: (text: string, signal?: AbortSignal) => Promise<MemoryQueryEmbedding<Float32Array> | null>;
   getWorkerStatus: () => MemoryWorkerStatusV1;
   borrowSearchIndexReaders: () => MemorySearchIndexReaders;
   getTier1DbPath: () => string | null;
@@ -102,6 +103,7 @@ export async function prepareMemoryWorker(params: Readonly<{
   machineId: string;
   sessionLaunchActivity?: SessionLaunchActivity;
   getServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined;
+  acquireEmbeddingPack?: MemoryIndexerHost['acquireEmbeddingPack'];
   env?: NodeJS.ProcessEnv;
   deps?: Readonly<{
     fetchDecryptedTranscriptPageAfterSeq?: (args: Readonly<{ sessionId: string; afterSeq: number; limit: number; signal?: AbortSignal }>) => Promise<DecryptedTranscriptRow[]>;
@@ -187,6 +189,7 @@ export async function prepareMemoryWorker(params: Readonly<{
     snapshot = { ...snapshot, worker: { ...snapshot.worker, state: 'error', currentSessionId: null, currentPhase: null, idleGraceUntilMs: null } };
   };
   const host: MemoryIndexerHost = {
+    ...(params.acquireEmbeddingPack ? { acquireEmbeddingPack: params.acquireEmbeddingPack } : {}),
     publish: next => {
       const priorDeadline = snapshot.nextWorkAtMs;
       snapshot = applyMemoryIndexerPublication(snapshot, next);
@@ -492,6 +495,7 @@ export async function prepareMemoryWorker(params: Readonly<{
       await observation.refresh(next, signal ?? new AbortController().signal);
       if (next.deleteOnDisable) {
         await Promise.allSettled([unappliedRevisionsWrite]);
+        // Built-in packs belong to Local Models. This directory owns the indexes and custom embedding cache.
         await rm(paths.memoryDir, { recursive: true, force: true });
         startupRetainedSessionIds.clear();
         pendingSessionChanges.clear();
@@ -574,7 +578,10 @@ export async function prepareMemoryWorker(params: Readonly<{
       assertCurrent: () => { if (stopped || desired !== basis) throw new Error('memory_document_scope_changed'); } });
   };
   const unsubscribeInstall = subscribeOptionalRuntimeInstallSuccess(key => {
-    if (key !== INSTALLABLE_KEYS.LOCAL_EMBEDDINGS || !desired.enabled || !connection) return;
+    const embeddings = snapshot.embeddings;
+    if (key !== INSTALLABLE_KEYS.LOCAL_EMBEDDINGS || !desired.enabled || !connection
+      || embeddings.providerKind !== 'local_transformers' || !embeddings.usingFallback
+      || embeddings.runtimeState === 'downloading') return;
     void call((indexer, signal) => indexer.retryEmbeddings(signal)).catch(markFailure);
   });
   const initialization = serializeSettings(async () => {
@@ -834,8 +841,8 @@ export async function prepareMemoryWorker(params: Readonly<{
     },
     embedQuery: async (text, signal) => {
       await waitForReady(signal);
-      const vector = await call((indexer, signal) => indexer.embedQuery(text, signal), signal);
-      return vector ? Float32Array.from(vector) : null;
+      const result = await call((indexer, signal) => indexer.embedQuery(text, signal), signal);
+      return result && { ...result, vector: Float32Array.from(result.vector) };
     },
     resolveDocumentSearchScope,
     removeSessions: ids => {

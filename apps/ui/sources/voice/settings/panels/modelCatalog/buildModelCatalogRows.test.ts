@@ -4,7 +4,7 @@ import type { DaemonVoiceInferenceModelStatus } from '@happier-dev/protocol/daem
 import {
   getDefaultModelPackId,
   listModelPackCatalogEntries,
-} from '@happier-dev/protocol/voice/modelPacks/catalog';
+} from '@happier-dev/protocol/modelPacks/catalog';
 
 import { buildModelCatalogRows } from './buildModelCatalogRows';
 

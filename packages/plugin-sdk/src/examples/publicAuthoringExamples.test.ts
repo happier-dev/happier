@@ -4217,7 +4217,9 @@ describe('public SDK authoring examples', { timeout: 60_000 }, () => {
             ingested.ok ? undefined : JSON.stringify(ingested.diagnostics),
         ).toBe(true);
         if (ingested.ok) {
-            expect(ingested.manifest.contributes.voiceModelPacks).toHaveLength(1);
+            expect(ingested.manifest.contributes.modelPacks).toMatchObject([
+                { id: 'english-small', task: 'automatic-speech-recognition' },
+            ]);
             expect(ingested.manifest.contributes.voiceProviders).toHaveLength(4);
             expect(ingested.manifest.contributes.voiceProviders[0]).toMatchObject({
                 id: 'credentialed-browser',

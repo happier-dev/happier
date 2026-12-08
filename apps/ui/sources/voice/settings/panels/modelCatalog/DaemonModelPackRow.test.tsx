@@ -6,7 +6,7 @@ import 'fake-indexeddb/auto';
 import { pressTestInstanceAsync, renderScreen, waitForTestEvent } from '@/dev/testkit';
 import { t } from '@/text';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
-import { listModelPackCatalogEntries } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { listModelPackCatalogEntries } from '@happier-dev/protocol/modelPacks/catalog';
 import { DaemonVoiceInferenceModelStatusSchema,
     DaemonVoiceInferenceModelsInstallResponseSchema } from '@happier-dev/protocol/daemon/voiceInference';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';

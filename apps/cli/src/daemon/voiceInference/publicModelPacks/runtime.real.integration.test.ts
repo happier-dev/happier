@@ -85,7 +85,7 @@ type FixturePluginJson = {
   id: string;
   version: string;
   contributes: {
-    voiceModelPacks: Array<{
+    modelPacks: Array<{
       id: string;
       manifest: {
         version: string;
@@ -253,7 +253,7 @@ async function materializePackedExternalPlugin(params: Readonly<{
 
   const pluginJsonPath = join(archiveRoot, '.happier-plugin', 'plugin.json');
   const pluginJson = JSON.parse(await readFile(pluginJsonPath, 'utf8')) as FixturePluginJson;
-  const contribution = pluginJson.contributes.voiceModelPacks[0]!;
+  const contribution = pluginJson.contributes.modelPacks[0]!;
   const exactLicenseText = await readFile(join(modelRoot, 'LICENSES', 'Apache-2.0.txt'), 'utf8');
   if (
     (process.platform !== 'darwin' && process.platform !== 'linux' && process.platform !== 'win32')
@@ -437,11 +437,11 @@ describe.runIf(integrationEnabled)('real daemon public Voice model-pack lifecycl
       },
       packVersion: '2023.2.17',
       manifestDigest: deriveVoiceModelPackManifestDigestV1(
-        packed.pluginJson.contributes.voiceModelPacks[0]!.manifest as Parameters<typeof deriveVoiceModelPackManifestDigestV1>[0],
+        packed.pluginJson.contributes.modelPacks[0]!.manifest as Parameters<typeof deriveVoiceModelPackManifestDigestV1>[0],
       ),
     });
     expect(installedEntry?.installedManifest?.files).toEqual(
-      packed.pluginJson.contributes.voiceModelPacks[0]!.manifest.files,
+      packed.pluginJson.contributes.modelPacks[0]!.manifest.files,
     );
 
     await mkdir(paths.tempDir, { recursive: true });

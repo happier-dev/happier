@@ -4,7 +4,7 @@ import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccount
 import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createVoiceSpeechOutputBoundary } from '@/dev/testkit/harness/voiceSpeechOutputBoundary';
-import { parseModelPackManifest } from '@happier-dev/protocol/voice/modelPacks/manifest';
+import { parseModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 import { DaemonVoiceSpeechSynthesizeRequestSchema } from '@happier-dev/protocol/daemon/voiceSpeech';
 import type { VoicePlaybackStopperRegistrar } from '@/voice/runtime/playback/VoicePlaybackController';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';

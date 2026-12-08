@@ -56,7 +56,11 @@ export async function runMemoryIndexerService(context: HostBackgroundServiceProc
       .finally(() => { notifications.delete(pending); });
     notifications.add(pending);
   };
+  const acquireEmbeddingPack = memory.host.acquireEmbeddingPack;
   const host: MemoryIndexerHost = {
+    ...(acquireEmbeddingPack ? {
+      acquireEmbeddingPack: presetId => acquireEmbeddingPack(presetId, context.signal),
+    } : {}),
     publish: snapshot => {
       latest = { settings: snapshot.settings, worker: snapshot.worker, embeddings: snapshot.embeddings };
       notify(memory.host.publish({ ...snapshot, worker: { ...snapshot.worker, idleGraceUntilMs,

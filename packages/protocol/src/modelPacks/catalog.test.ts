@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { ModelPackKindSchema } from './manifest.js';
+import { ModelPackKindSchema, ModelPackRuntimeFamilySchema, parseModelPackManifest } from './manifest.js';
 import { assertModelPackFilePathPortable, assertPackIdFilesystemSafe } from './pathSafety.js';
 import {
+  BIREFNET_LITE_MODEL_PACK_ID,
+  BIREFNET_GENERAL_MODEL_PACK_ID,
   KOKORO_DEFAULT_TTS_PACK_ID,
   MODEL_PACK_CATALOG,
   getModelPackCatalogEntry,
@@ -69,7 +71,24 @@ describe('MODEL_PACK_CATALOG', () => {
 
   it('declares an explicit runtime family for every catalog entry', () => {
     for (const entry of listModelPackCatalogEntries()) {
-      expect(entry.runtimeFamily, entry.packId).toMatch(/^sherpa_/);
+      expect(ModelPackRuntimeFamilySchema.safeParse(entry.runtimeFamily).success, entry.packId).toBe(true);
+    }
+  });
+
+  it('lists pinned BiRefNet downloads and defaults background removal to Lite', () => {
+    expect(getDefaultModelPackId('transformers_onnx')).toBe(BIREFNET_LITE_MODEL_PACK_ID);
+    const packs = listModelPackCatalogEntries().filter(entry => entry.task === 'background-removal');
+    expect(packs.map(entry => entry.packId)).toEqual([BIREFNET_LITE_MODEL_PACK_ID, BIREFNET_GENERAL_MODEL_PACK_ID]);
+    for (const pack of packs) {
+      expect(pack.runtimeFamily).toBe('transformers_onnx');
+      if (pack.runtimeFamily !== 'transformers_onnx') continue;
+      const manifest = parseModelPackManifest(pack.manifest);
+      expect(manifest.packId).toBe(pack.packId);
+      expect(manifest.task).toBe('background-removal');
+      expect(pack.license).toMatchObject({ id: 'MIT', requiresAcceptance: false });
+      expect(manifest.files.map(file => file.path)).toEqual(['onnx/model_fp16.onnx', 'config.json', 'preprocessor_config.json']);
+      expect(manifest.files.every(file => /\/resolve\/[a-f0-9]{40}\//.test(file.url))).toBe(true);
+      expect(pack.sizeBytes).toBe(manifest.files.reduce((sum, file) => sum + file.sizeBytes, 0));
     }
   });
 
@@ -157,7 +176,7 @@ describe('MODEL_PACK_CATALOG entry integrity', () => {
   it('uses filesystem-safe pack ids and required file paths for every entry', () => {
     for (const entry of MODEL_PACK_CATALOG) {
       expect(() => assertPackIdFilesystemSafe(entry.packId)).not.toThrow();
-      for (const rel of Object.values(entry.runtimeArtifacts).map((artifact) => artifact.path)) {
+      for (const rel of Object.values(entry.runtimeArtifacts).flatMap((artifact) => artifact ? [artifact.path] : [])) {
         expect(() => assertModelPackFilePathPortable(rel), `${entry.packId}:${rel}`).not.toThrow();
       }
     }
@@ -180,7 +199,7 @@ describe('MODEL_PACK_CATALOG entry integrity', () => {
       const entry = getModelPackCatalogEntry(packId);
       expect(entry?.kind).toBe('stt_sherpa');
       expect(entry?.streamingCapable).toBe(false);
-      expect(entry?.runtimeArtifacts.tokens.path).toBe('tokens.txt');
+      expect(entry?.runtimeFamily === 'sherpa_parakeet_offline' && entry.runtimeArtifacts.tokens.path).toBe('tokens.txt');
       expect(entry?.archiveUrl).toMatch(/^https:\/\/github\.com\/k2-fsa\/sherpa-onnx\//);
     }
   });

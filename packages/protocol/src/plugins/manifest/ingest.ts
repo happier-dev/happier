@@ -27,7 +27,7 @@ import { createPluginEventAutomationSetupResultV1JsonSchema } from '../../automa
 import { normalizeStrictJsonValue } from '../../json/strictJsonValue.js';
 import { isPortableRelativePath } from '../../filesystem/portablePathSegment.js';
 import type { core } from '../../zodRuntimePolicy.js';
-import { dropEmptyRetiredContributionFamilies, skipInvalidPluginContributions } from './contributionAdmission.js';
+import { normalizeStoredPluginContributionFamilies, skipInvalidPluginContributions } from './contributionAdmission.js';
 
 /** An upstream source exclusion, safe to project without authored values or credentials. */
 export type PluginUnavailableSourceDiagnostic = Readonly<{ pluginId: string; code: string }>;
@@ -1044,7 +1044,7 @@ function readBrandIconDiagnostics(
   return [];
 }
 
-function readVoiceModelPackOriginDiagnostics(manifest: ParsedPluginManifestV2): PluginManifestIngestionDiagnostic[] {
+function readModelPackOriginDiagnostics(manifest: ParsedPluginManifestV2): PluginManifestIngestionDiagnostic[] {
   const covered: string[] = [];
   const coveredHostSuffixes: string[] = [];
   for (const request of [...manifest.hostAccess.required, ...manifest.hostAccess.optional]) {
@@ -1054,7 +1054,7 @@ function readVoiceModelPackOriginDiagnostics(manifest: ParsedPluginManifestV2): 
       if (target.kind === 'httpsHostSuffix') coveredHostSuffixes.push(target.hostSuffix);
     }
   }
-  const packs = manifest.contributes.voiceModelPacks;
+  const packs = manifest.contributes.modelPacks;
   const diagnostics: PluginManifestIngestionDiagnostic[] = [];
   packs.forEach((pack, packIndex) => {
     const urls: Array<{ value: unknown; path: readonly (string | number)[] }> = [
@@ -1077,8 +1077,8 @@ function readVoiceModelPackOriginDiagnostics(manifest: ParsedPluginManifestV2): 
         hostSuffixes: coveredHostSuffixes,
       }, origin)) diagnostics.push({
         code: 'plugin_manifest_dangling_reference',
-        path: ['contributes', 'voiceModelPacks', packIndex, ...candidate.path],
-        message: `Voice model-pack HTTPS origin '${origin}' is not covered by hostAccess.network.`,
+        path: ['contributes', 'modelPacks', packIndex, ...candidate.path],
+        message: `Model-pack HTTPS origin '${origin}' is not covered by hostAccess.network.`,
       });
     }
   });
@@ -1154,7 +1154,7 @@ export function admitDecodedPluginManifestV2(input: unknown, options: PluginMani
     };
   }
   const skipped: PluginManifestIngestionDiagnostic[] = [];
-  let candidate = options.mode === 'load' ? dropEmptyRetiredContributionFamilies(input) : input;
+  let candidate = options.mode === 'load' ? normalizeStoredPluginContributionFamilies(input) : input;
   // Each retry removes at least one declaration. Settle dependency chains
   // iteratively rather than growing the JavaScript call stack with the graph.
   while (true) {
@@ -1212,7 +1212,7 @@ export function admitDecodedPluginManifestV2(input: unknown, options: PluginMani
     ...readComposerControlStateResourceDiagnostics(manifest),
     ...readRightSidebarCountResourceDiagnostics(manifest),
     ...readBrandIconDiagnostics(manifest),
-    ...readVoiceModelPackOriginDiagnostics(manifest),
+    ...readModelPackOriginDiagnostics(manifest),
     ...(options.referenceManifests ? (() => {
       const resolution = resolvePluginManifestSetReferencesV2([
         ...options.referenceManifests.filter(reference => reference.id !== manifest.id), manifest,

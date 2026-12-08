@@ -1177,7 +1177,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
-    "method": "daemon.voiceInference.models.list",
+    "method": "daemon.inference.models.list",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local installed/available model list read.",
     "routeClass": "direct_ephemeral",
@@ -1190,7 +1190,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
-    "method": "daemon.voiceInference.models.status",
+    "method": "daemon.inference.models.status",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local model status read.",
     "routeClass": "direct_ephemeral",
@@ -7075,7 +7075,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
-    "method": "daemon.voiceInference.models.install",
+    "method": "daemon.inference.models.install",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
     "routeClass": "server_required",
@@ -7089,7 +7089,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
-    "method": "daemon.voiceInference.models.license.accept",
+    "method": "daemon.inference.models.license.accept",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
     "routeClass": "server_required",
@@ -7103,7 +7103,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
-    "method": "daemon.voiceInference.models.remove",
+    "method": "daemon.inference.models.remove",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
     "routeClass": "server_required",
@@ -7117,7 +7117,7 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "manage",
   },
   {
-    "method": "daemon.voiceInference.models.warm",
+    "method": "daemon.inference.models.warm",
     "ownerPacket": "PMS-5",
     "rationale": "Daemon-local or repository mutation remains server-routed.",
     "routeClass": "server_required",

@@ -5,7 +5,7 @@ import { cpus, loadavg, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { resolveKokoroVoiceSid } from '@happier-dev/protocol/voice/modelPacks/kokoro';
+import { resolveKokoroVoiceSid } from '@happier-dev/protocol/modelPacks/kokoro';
 
 import { reloadConfiguration } from '@/configuration';
 import { createObservedForkedWorkerProcessTracker } from '@/daemon/inference/worker/processTracker.testkit';

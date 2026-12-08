@@ -1161,7 +1161,7 @@ describe('memoryWorker', () => {
       },
     }));
     const { writeMemorySettingsToDisk } = await import('@/settings/memorySettings');
-    await writeMemorySettingsToDisk({ v: 1, enabled: true, indexMode: 'deep', embeddings: { mode: 'preset', presetId: 'balanced' } });
+    await writeMemorySettingsToDisk({ v: 1, enabled: true, indexMode: 'deep', embeddings: { mode: 'custom', custom: { kind: 'local_transformers', modelId: 'Xenova/all-MiniLM-L6-v2' } } });
     const { startMemoryWorker } = await import('./testkit/startMemoryWorker');
     const starting = startMemoryWorker({ credentials: { token: 't', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) } }, machineId: 'machine_1' });
     const worker = await Promise.race([
@@ -1367,7 +1367,7 @@ describe('memoryWorker', () => {
           maxSessionsPerTick: 1,
           sessionListPageLimit: 10,
         },
-        embeddings: { mode: 'preset', presetId: 'balanced' },
+        embeddings: { mode: 'custom', custom: { kind: 'local_transformers', modelId: 'Xenova/all-MiniLM-L6-v2' } },
       });
 
       const { startMemoryWorker } = await import('./testkit/startMemoryWorker');
@@ -1430,6 +1430,13 @@ describe('memoryWorker', () => {
     });
 
     await worker.reloadSettings();
+    const { BUILTIN_MEMORY_EMBEDDING_PACKS } = await import('@happier-dev/protocol/modelPacks/embeddingPacks');
+    const { resolveVoiceInferencePaths } = await import('../voiceInference/voiceInferencePaths');
+    const { createVoiceInferenceWorkerLifecycle } = await import('../voiceInference/voiceInferenceWorker.lifecycle');
+    const { packId, manifest } = BUILTIN_MEMORY_EMBEDDING_PACKS.balanced;
+    const packDir = join(resolveVoiceInferencePaths().packsRootDir, packId);
+    await mkdir(packDir, { recursive: true });
+    await writeFile(join(packDir, 'pack.json'), JSON.stringify(manifest));
     const dummyCacheDir = join(configuration.activeServerDir, 'memory', 'models', 'transformers');
     await mkdir(dummyCacheDir, { recursive: true });
     await writeFile(join(dummyCacheDir, 'dummy.bin'), 'x', 'utf8');
@@ -1439,7 +1446,15 @@ describe('memoryWorker', () => {
     await expect(stat(join(configuration.activeServerDir, 'memory', 'memory.sqlite'))).rejects.toBeTruthy();
     await expect(stat(join(dummyCacheDir, 'dummy.bin'))).rejects.toBeTruthy();
     expect(worker.getWorkerStatus()).toMatchObject({ state: 'disabled', currentSessionId: null, currentPhase: null });
-    await worker.stop();
+    await expect(stat(join(packDir, 'pack.json'))).resolves.toBeTruthy();
+    const localModels = createVoiceInferenceWorkerLifecycle();
+    try {
+      await localModels.removeModel(packId);
+      await expect(stat(packDir)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await localModels.stop();
+      await worker.stop();
+    }
   });
 
   it('reports delete-on-disable filesystem failures to the settings caller', async () => {

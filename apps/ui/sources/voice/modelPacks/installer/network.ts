@@ -1,4 +1,4 @@
-import { parseModelPackManifest, type ModelPackManifest } from '@happier-dev/protocol/voice/modelPacks/manifest';
+import { parseModelPackManifest, type ModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 import { assertManifestUrlsAllowed, assertModelPackUrlAllowed, type ModelPackUrlPolicy } from '@happier-dev/model-packs';
 import { ModelPackInstallCancelledError } from './errors';
 

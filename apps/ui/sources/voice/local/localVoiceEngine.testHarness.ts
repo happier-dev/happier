@@ -42,7 +42,7 @@ import { VoiceLocalDirectSchema } from '@happier-dev/protocol/voice/settings/loc
 import { VoiceLocalConversationSchema } from '@happier-dev/protocol/voice/settings/localConversation';
 import { createVoiceSpeechOutputBoundary } from '@/dev/testkit/harness/voiceSpeechOutputBoundary';
 import type { HappierAudioStreamNativeEventMap } from '../../../../../packages/audio-stream-native/src/HappierAudioStreamNative.types';
-import { parseModelPackManifest } from '@happier-dev/protocol/voice/modelPacks/manifest';
+import { parseModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';

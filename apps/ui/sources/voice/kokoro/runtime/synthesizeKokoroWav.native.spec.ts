@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '@/dev/testkit';
 import { createHash } from 'node:crypto';
-import type { ModelPackManifest } from '@happier-dev/protocol/voice/modelPacks/manifest';
+import type { ModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 
 import {
   prepareKokoroTts,

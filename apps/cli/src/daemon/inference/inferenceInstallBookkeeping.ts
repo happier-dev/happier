@@ -55,6 +55,7 @@ function sanitizePersistedInstallModel(model: InstalledInferenceModel): Installe
 }
 
 export type InferenceInstallBookkeeping = Readonly<{
+  recover: () => Promise<void>;
   list: () => Promise<InstalledInferenceModel[]>;
   subscribeToModelChanges: (listener: (modelId: string) => void) => () => void;
   install: (params: Readonly<{
@@ -96,7 +97,7 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
   /** Zero persists every progress update immediately. */
   progressPersistenceIntervalMs?: number;
   /**
-   * Startup-only integrity decision for an install owned by a predecessor
+   * Recovery-only integrity decision for an install owned by a predecessor
    * process. The caller supplies the existing artifact verifier; bookkeeping
    * remains the sole owner of the durable presentation state.
    */
@@ -116,11 +117,12 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
   const listeners = new Set<(modelId: string) => void>();
 
   let initializationPromise: Promise<void> | null = null;
+  let recoveryPromise: Promise<void> | undefined;
+  let shouldRewriteSanitizedState = false;
   let state: PersistedInstallState = { modelsById: {} };
 
   async function ensureLoaded(): Promise<void> {
     initializationPromise ??= (async () => {
-      let shouldRewriteSanitizedState = false;
       try {
         const contents = await readStateFile(params.stateFilePath);
         const parsed = JSON.parse(contents);
@@ -134,62 +136,64 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
               ]),
             ),
           };
-          shouldRewriteSanitizedState =
-            JSON.stringify(state.modelsById) !== JSON.stringify(persistedModels);
-
-          if (params.verifyInterruptedInstall) {
-            const reconciledEntries = await Promise.all(
-              Object.entries(state.modelsById).map(async ([modelId, model]) => {
-                if (model.state !== 'installing') return [modelId, model] as const;
-                let outcome: 'installed' | 'interrupted' = 'interrupted';
-                try {
-                  outcome = await params.verifyInterruptedInstall!(model);
-                } catch {
-                  // Verification failure is the bounded interrupted outcome. The
-                  // original provider/filesystem prose must not cross this owner.
-                }
-                const reconciled: InstalledInferenceModel = outcome === 'installed'
-                  ? {
-                      ...model,
-                      state: 'installed',
-                      updatedAtMs: now(),
-                      progress: { phase: 'complete', progress: 1 },
-                      lastError: null,
-                    }
-                  : {
-                      ...model,
-                      state: 'error',
-                      updatedAtMs: now(),
-                      progress: {
-                        phase: 'error',
-                        progress: 1,
-                        message: INFERENCE_INSTALL_INTERRUPTED_DIAGNOSTIC,
-                      },
-                      lastError: INFERENCE_INSTALL_INTERRUPTED_DIAGNOSTIC,
-                    };
-                return [modelId, reconciled] as const;
-              }),
-            );
-            const reconciledModels = Object.fromEntries(reconciledEntries);
-            shouldRewriteSanitizedState ||= JSON.stringify(reconciledModels) !== JSON.stringify(state.modelsById);
-            state = { modelsById: reconciledModels };
-          }
+          shouldRewriteSanitizedState = JSON.stringify(state.modelsById) !== JSON.stringify(persistedModels);
         }
       } catch {
         state = { modelsById: {} };
-        return;
-      }
-      if (shouldRewriteSanitizedState) {
-        try {
-          await ensureParentDir(params.stateFilePath);
-          await writeStateFile(params.stateFilePath, JSON.stringify(state, null, 2));
-        } catch {
-          // A read-only legacy file must not make its sanitized in-memory status disappear.
-          // The same projection boundary will sanitize it again on the next load.
-        }
       }
     })();
     await initializationPromise;
+  }
+
+  function recover(): Promise<void> {
+    return recoveryPromise ??= (async () => {
+      await ensureLoaded();
+      const { verifyInterruptedInstall } = params;
+      if (verifyInterruptedInstall) {
+        const reconciledEntries = await Promise.all(
+          Object.entries(state.modelsById).map(async ([modelId, model]) => {
+            if (model.state !== 'installing') return [modelId, model] as const;
+            let outcome: 'installed' | 'interrupted' = 'interrupted';
+            try {
+              outcome = await verifyInterruptedInstall(model);
+            } catch {
+              // Verification failure is the bounded interrupted outcome. The
+              // original provider/filesystem prose must not cross this owner.
+            }
+            const reconciled: InstalledInferenceModel = outcome === 'installed'
+              ? {
+                  ...model,
+                  state: 'installed',
+                  updatedAtMs: now(),
+                  progress: { phase: 'complete', progress: 1 },
+                  lastError: null,
+                }
+              : {
+                  ...model,
+                  state: 'error',
+                  updatedAtMs: now(),
+                  progress: {
+                    phase: 'error',
+                    progress: 1,
+                    message: INFERENCE_INSTALL_INTERRUPTED_DIAGNOSTIC,
+                  },
+                  lastError: INFERENCE_INSTALL_INTERRUPTED_DIAGNOSTIC,
+                };
+            return [modelId, reconciled] as const;
+          }),
+        );
+        const reconciledModels = Object.fromEntries(reconciledEntries);
+        shouldRewriteSanitizedState ||= JSON.stringify(reconciledModels) !== JSON.stringify(state.modelsById);
+        state = { modelsById: reconciledModels };
+      }
+      if (shouldRewriteSanitizedState) {
+        try {
+          await save();
+        } catch {
+          // A read-only legacy file can still supply sanitized status.
+        }
+      }
+    })();
   }
 
   async function save(): Promise<void> {
@@ -216,6 +220,7 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
   }
 
   return {
+    recover,
     subscribeToModelChanges: (listener) => {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
@@ -225,7 +230,7 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
       return Object.values(state.modelsById);
     },
     install: async ({ modelId, version, manifestHash, kind = null, model = null, onProgress, performInstall }) => {
-      await ensureLoaded();
+      await recover();
       const previousModel = readModel(modelId);
       const preserveInstalledIdentity =
         previousModel.version !== null
@@ -352,7 +357,7 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
       }
     },
     remove: async (modelId) => {
-      await ensureLoaded();
+      await recover();
       const next = { ...state.modelsById };
       delete next[modelId];
       state = { modelsById: next };

@@ -14,6 +14,7 @@ import { designPreviewActions, designPreviewSources } from './actions/designPrev
 import { designProposalActions } from './actions/designProposalActions.js';
 import { designRepoActions } from './actions/designRepoActions.js';
 import { designMediaActions } from './actions/designMediaActions.js';
+import { designBackgroundRemovalActions } from './actions/designBackgroundRemoval.js';
 import { designExportActions } from './actions/designExportActions.js';
 import { designFigmaImportActions } from './actions/designFigmaImportActions.js';
 import { designMixActions, DESIGN_MIX_ATTACHMENT_ID, DESIGN_MIX_ATTACHMENT } from './actions/designMixActions.js';
@@ -66,6 +67,7 @@ export const plugin = definePlugin({
         ...designActions,
         ...designRepoActions,
         ...designMediaActions,
+        ...designBackgroundRemovalActions,
         ...designExportActions,
         ...designFigmaImportActions,
         ...designCommentActions,

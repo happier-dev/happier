@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import type { ModelPackManifest } from '@happier-dev/protocol/voice/modelPacks/manifest';
-import { VOICE_MODEL_PACK_CONTRIBUTION_MAX_FILES_V1 } from '@happier-dev/protocol/voice/modelPacks/contributionV1';
+import type { ModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
+import { VOICE_MODEL_PACK_CONTRIBUTION_MAX_FILES_V1 } from '@happier-dev/protocol/modelPacks/contributionV1';
 
 import { deriveModelPackStagingPlan, installModelPackWithHost } from './installerCore.js';
 import { createMemoryModelPackInstallerHost, type MemoryHostState } from './installerCore.testHost.js';

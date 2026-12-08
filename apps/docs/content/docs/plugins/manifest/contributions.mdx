@@ -110,7 +110,7 @@ added declaration. See the maintained
 | MCP discovery | Runtime MCP discovery | `mcp.discoverySources.<id>.discover` |
 | UI | Host-rendered descriptors or React Native surfaces; hosted web availability is reported per host, and an unavailable host reports a typed reason | generated artifact tree where executable UI is declared |
 | `managedDependencies` | Host-managed tool/runtime dependencies | declarative descriptor only; the host owns resolution, installation, validation, update, and removal |
-| `voiceModelPacks` | Immutable STT/TTS model and voice assets for host-owned engines | none; declarative data only |
+| `modelPacks` | Immutable model assets for host-owned inference runtimes | Declarative data |
 | `voiceProviders` | Conversation, STT, and TTS providers with strict settings, catalogs, limits, and credential declarations | `voiceProviders.<id>.runtime` when the declared realm needs one |
 | `sessionHeaderActions` | Declarative Session-header actions | manifest action reference |
 | `searchProviders` | Declarative universal-Search providers | manifest action reference |
@@ -1485,11 +1485,11 @@ Agent-native commands, model lists, active account state, transcript lines, runt
 - [Webhooks](/plugins/guides/webhooks) covers verified ingress declarations,
   Actions, and fixtures without taking endpoint or secret ownership.
 
-## Voice model packs
+## Model packs
 
-`contributes.voiceModelPacks` is a versioned declarative asset contract. A V1 row declares a plugin-local id, the daemon and/or native-device execution hosts, the built-in runtime family and ABI it requires, compatible host/platform/architecture facts, immutable file SHA-256 digests and byte counts, provenance, and license metadata. The host combines the local id with the installed plugin id; plugins must not construct filesystem paths or attempt to override built-in/default packs.
+`contributes.modelPacks` is a versioned declarative asset contract. A V1 row declares a plugin-local id, the inference `task`, the daemon and/or native-device execution hosts, the built-in runtime family and ABI it requires, compatible host/platform/architecture facts, immutable file SHA-256 digests and byte counts, provenance, and license metadata. The host combines the local id with the installed plugin id and assigns the on-disk location. Each built-in or default pack has a reserved identity. Existing speech declarations may omit `task`, which the host derives from the STT or TTS kind. This contract is available in 0.3 development builds.
 
-Artifact roles are an explicit family-discriminated ABI. `sherpa_zipformer_streaming` and `sherpa_parakeet_offline` require file roles `encoder`, `decoder`, `joiner`, and `tokens`. `sherpa_kokoro_offline` requires file roles `model`, `voices`, and `tokens`, plus a `data` role whose `type` is `directory_prefix`. Each role declares its safe relative path; every listed file must have exactly one role owner, and a directory prefix must own at least one listed child. The host never guesses meaning from filenames or `files[]` order. Unknown/missing/duplicate/overlapping/unowned roles fail before network access. Unsupported families such as Moonshine, VAD, and semantic endpointing are not valid public V1 declarations.
+Artifact roles are an explicit family-discriminated ABI. `sherpa_zipformer_streaming` and `sherpa_parakeet_offline` require file roles `encoder`, `decoder`, `joiner`, and `tokens`. `sherpa_kokoro_offline` requires file roles `model`, `voices`, and `tokens`, plus a `data` role whose `type` is `directory_prefix`. For `transformers_onnx`, every pack declares `model` and `config`. The `feature-extraction` task also requires `tokenizer`. Each role declares its safe relative path. The `background-removal` task uses the Transformers.js FP16 layout on the daemon. Declare the `model` at `onnx/model_fp16.onnx`, `config` at `config.json`, and `processor` at `preprocessor_config.json`. Every listed file must have exactly one role owner, and a directory prefix must own at least one listed child. The host never guesses meaning from filenames or `files[]` order. Unknown/missing/duplicate/overlapping/unowned roles fail before network access. Unsupported families such as Moonshine, VAD, and semantic endpointing are not valid public V1 declarations.
 
 File paths use canonical NFC POSIX-relative spelling and a portable filesystem
 subset. The host rejects parent/child file conflicts, case or Unicode aliases,

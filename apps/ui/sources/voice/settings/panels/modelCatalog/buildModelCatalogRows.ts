@@ -1,17 +1,17 @@
 import type {
   DaemonVoiceInferenceModelStatus} from '@happier-dev/protocol/daemon/voiceInference';
 import type {
-  ModelPackCatalogEntry} from '@happier-dev/protocol/voice/modelPacks/catalog';
+  ModelPackCatalogEntry} from '@happier-dev/protocol/modelPacks/catalog';
 import type {
   ModelPackKind,
-} from '@happier-dev/protocol/voice/modelPacks/manifest';
+} from '@happier-dev/protocol/modelPacks/manifest';
 import {
   getDefaultModelPackId,
   getModelPackCatalogEntry,
   isPublishedModelPackCatalogEntry,
   listModelPackCatalogEntries,
   resolveCanonicalModelPackId,
-} from '@happier-dev/protocol/voice/modelPacks/catalog';
+} from '@happier-dev/protocol/modelPacks/catalog';
 import { formatModelPackDisplayName } from '@/voice/modelPacks/formatDisplayName';
 
 /**

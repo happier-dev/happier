@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { VoiceModelPackArtifactBindingV1Schema } from '@happier-dev/protocol/voice/modelPacks/artifactBindingV1';
+import { VoiceModelPackArtifactBindingV1Schema } from '@happier-dev/protocol/modelPacks/artifactBindingV1';
 
 import {
   parseVoiceModelPackArtifactBindingV1,

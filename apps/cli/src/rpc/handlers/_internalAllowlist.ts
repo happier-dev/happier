@@ -113,12 +113,12 @@ export const INTERNAL_ONLY_RPC_METHODS = Object.freeze([
         ownerPacket: 'PMS-5',
     },
     {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_LIST,
+        method: RPC_METHODS.DAEMON_INFERENCE_MODELS_LIST,
         rationale: 'PMS-5 direct-eligible daemon read projection; remains internal transport, not a public action surface.',
         ownerPacket: 'PMS-5',
     },
     {
-        method: RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_STATUS,
+        method: RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS,
         rationale: 'PMS-5 direct-eligible daemon read projection; remains internal transport, not a public action surface.',
         ownerPacket: 'PMS-5',
     },

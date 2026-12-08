@@ -14,8 +14,8 @@ import type {
     VoiceRawCredentialGrantDeclaration,
     VoiceSettingReadinessDeclaration,
 } from '@happier-dev/protocol/plugins/contributions/voice';
-import { VoiceModelPackContributionV1Schema as canonicalVoiceModelPackContributionV1Schema, VoiceModelPackExecutionHostV1Schema as canonicalVoiceModelPackExecutionHostV1Schema, VoiceModelPackLicenseV1Schema as canonicalVoiceModelPackLicenseV1Schema, VoiceModelPackLocalIdV1Schema as canonicalVoiceModelPackLocalIdV1Schema, VoiceModelPackManifestV1Schema as canonicalVoiceModelPackManifestV1Schema, VoiceModelPackRuntimeV1Schema as canonicalVoiceModelPackRuntimeV1Schema } from '@happier-dev/protocol/voice/modelPacks/contributionV1';
-import { VoiceModelPackDirectoryArtifactV1Schema as canonicalVoiceModelPackDirectoryArtifactV1Schema, VoiceModelPackFileArtifactV1Schema as canonicalVoiceModelPackFileArtifactV1Schema, VoiceModelPackKokoroArtifactsV1Schema as canonicalVoiceModelPackKokoroArtifactsV1Schema, VoiceModelPackSupportArtifactKindV1Schema as canonicalVoiceModelPackSupportArtifactKindV1Schema, VoiceModelPackSupportArtifactV1Schema as canonicalVoiceModelPackSupportArtifactV1Schema, VoiceModelPackTransducerArtifactsV1Schema as canonicalVoiceModelPackTransducerArtifactsV1Schema } from '@happier-dev/protocol/voice/modelPacks/artifactRolesV1';
+import { VoiceModelPackContributionV1Schema as canonicalVoiceModelPackContributionV1Schema, VoiceModelPackExecutionHostV1Schema as canonicalVoiceModelPackExecutionHostV1Schema, VoiceModelPackLicenseV1Schema as canonicalVoiceModelPackLicenseV1Schema, VoiceModelPackLocalIdV1Schema as canonicalVoiceModelPackLocalIdV1Schema, VoiceModelPackManifestV1Schema as canonicalVoiceModelPackManifestV1Schema, VoiceModelPackRuntimeV1Schema as canonicalVoiceModelPackRuntimeV1Schema } from '@happier-dev/protocol/modelPacks/contributionV1';
+import { VoiceModelPackDirectoryArtifactV1Schema as canonicalVoiceModelPackDirectoryArtifactV1Schema, VoiceModelPackFileArtifactV1Schema as canonicalVoiceModelPackFileArtifactV1Schema, VoiceModelPackKokoroArtifactsV1Schema as canonicalVoiceModelPackKokoroArtifactsV1Schema, VoiceModelPackSupportArtifactKindV1Schema as canonicalVoiceModelPackSupportArtifactKindV1Schema, VoiceModelPackSupportArtifactV1Schema as canonicalVoiceModelPackSupportArtifactV1Schema, VoiceModelPackTransducerArtifactsV1Schema as canonicalVoiceModelPackTransducerArtifactsV1Schema } from '@happier-dev/protocol/modelPacks/artifactRolesV1';
 import type {
     VoiceModelPackContributionV1,
     VoiceModelPackDirectoryArtifactV1,
@@ -28,7 +28,7 @@ import type {
     VoiceModelPackSupportArtifactKindV1,
     VoiceModelPackSupportArtifactV1,
     VoiceModelPackTransducerArtifactsV1,
-} from '@happier-dev/protocol/voice/modelPacks/contributionV1';
+} from '@happier-dev/protocol/modelPacks/contributionV1';
 import * as z from 'zod/mini';
 export {
     VoiceAttemptFailureKindSchema, VoiceAttemptRecoveryActionSchema, VoiceAttemptPresentationSchema,
@@ -154,7 +154,7 @@ export type {
     VoiceModelPackSupportArtifactKindV1,
     VoiceModelPackSupportArtifactV1,
     VoiceModelPackTransducerArtifactsV1,
-} from '@happier-dev/protocol/voice/modelPacks/contributionV1';
+} from '@happier-dev/protocol/modelPacks/contributionV1';
 export const classifyVoiceProviderHttpFailure: (
     status: number,
 ) => 'credential_unavailable' | 'rate_limited' | 'provider_response_invalid' | null = canonicalClassifyVoiceProviderHttpFailure;

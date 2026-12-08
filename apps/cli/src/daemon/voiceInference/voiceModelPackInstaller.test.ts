@@ -7,7 +7,7 @@ import { createServer as createHttpsServer, request as httpsRequest } from 'node
 import { describe, expect, it, vi } from 'vitest';
 
 import { fetchVoiceModelPackManifest, hashVoiceModelPackManifest, installVoiceModelPack, readInstalledVoiceModelPackManifest, removeInstalledVoiceModelPack } from './voiceModelPackInstaller';
-import { parseModelPackManifest } from '@happier-dev/protocol/voice/modelPacks/manifest';
+import { parseModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 import type { NodeModelPackDownloadTransport } from './nodeModelPackInstallerHost';
 import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { bindProcessLogger, Logger } from '../../ui/logger';

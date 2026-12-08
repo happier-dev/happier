@@ -120,7 +120,7 @@ describe('registerMachineVoiceInferenceRpcHandlers transfer lifecycle', () => {
     const worker = await createWorker();
     const manager = createRpcHandlerManager();
     registrations.push(registerMachineVoiceInferenceRpcHandlers({ rpcHandlerManager: manager, voiceInferenceWorker: worker }));
-    const method = RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_STATUS;
+    const method = RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS;
     const [initial] = await worker.getModelsStatus([packId]);
     if (!initial) throw new Error('Missing installed test fixture');
     const input = {

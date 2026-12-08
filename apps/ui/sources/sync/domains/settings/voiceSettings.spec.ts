@@ -13,7 +13,7 @@ import {
 import { DEFAULT_ELEVENLABS_VOICE_ID } from '../../../../../../packages/plugins/elevenlabs/src/protocol/voice/index';
 import { settingsParse } from './settings';
 import { resolveVoiceTurnStreamReadConfig } from '@/voice/agent/resolveVoiceTurnStreamReadConfig';
-import { getDefaultModelPackId } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { getDefaultModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
 
 describe('voiceSettings', () => {
   it('round-trips a Local Voice connected account or pool without changing absent defaults', () => {

@@ -221,6 +221,7 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
   publishDaemonDeclarations?: true;
   /** Daemon-owned live machine identity for host-stamped nested Action callers. */
   resolveCurrentMachineId?: () => string | null;
+  localInference?: import('@/daemon/inference/createLocalInferenceService').DaemonLocalInferenceService;
   readDaemonRequesterWorkAttribution?: () => RequesterWorkAttributionV1 | null;
   ensureEnvironmentServices?: import('@/plugins/runtime/invocation/services/environmentServiceRecovery').EnsureEnvironmentServices;
   acquireServiceExportForward?: import('@/deployments/targets/ownServer/ownServerDeploymentHostRuntime').OwnServerDeploymentRuntimeHostInput['acquireServiceExportForward'];
@@ -484,6 +485,7 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
           ...(params.readDaemonRequesterWorkAttribution
             ? { readDaemonRequesterWorkAttribution: params.readDaemonRequesterWorkAttribution }
             : {}),
+          ...(params.localInference ? { localInference: params.localInference } : {}),
           ...(params.ensureEnvironmentServices ? { ensureEnvironmentServices: params.ensureEnvironmentServices } : {}),
           ...(params.acquireServiceExportForward ? { acquireServiceExportForward: params.acquireServiceExportForward } : {}),
           ...(params.machineAdmissionTransport

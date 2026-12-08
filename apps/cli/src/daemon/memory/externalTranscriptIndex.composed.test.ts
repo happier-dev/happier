@@ -1023,20 +1023,19 @@ describe('external memory transcript ingestion', () => {
       await appendFile(path, row('third', 'topaz embedding service outage', 'second'));
       await expect(syncExternalMemoryTranscriptOnce({ source, native, db, settings: fullSettings,
         nowMs: Date.now(), signal: new AbortController().signal,
-        embeddings: { providerKind: 'fixture', modelId: 'fixture' },
-        embedDocuments: async () => { throw new Error('embedding service unavailable'); },
+        embeddings: { providerKind: 'local_transformers', modelId: 'fixture',
+          embedDocuments: async () => { throw new Error('embedding service unavailable'); } },
       })).resolves.toBe('current');
       expect(search('topaz')).toHaveLength(1);
       db.deleteSessionIndexData({ sessionId: externalMemoryStorageId(source) });
       const stoppedDuringEmbedding = new AbortController();
       await expect(syncExternalMemoryTranscriptOnce({ source, native, db, settings: fullSettings,
         nowMs: Date.now(), signal: stoppedDuringEmbedding.signal,
-        embeddings: { providerKind: 'fixture', modelId: 'fixture' },
-        embedDocuments: async () => {
+        embeddings: { providerKind: 'local_transformers', modelId: 'fixture', embedDocuments: async () => {
           stoppedDuringEmbedding.abort(new Error('Stopped during embedding'));
           stoppedDuringEmbedding.signal.throwIfAborted();
           return [];
-        },
+        } },
       })).rejects.toThrow('Stopped during embedding');
       expect(search('topaz')).toHaveLength(1);
       expect(db.getExternalSourceState({ sessionId: externalMemoryStorageId(source) })).not.toBeNull();

@@ -3,7 +3,7 @@ import { createReadStream } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { filePathParts } from '@happier-dev/protocol/voice/modelPacks/pathSafety';
+import { filePathParts } from '@happier-dev/protocol/modelPacks/pathSafety';
 import type { InstalledModelPackIntegrityHost } from '@happier-dev/model-packs';
 
 import { assertVoiceInferencePackIdFilesystemSafe } from './voiceInferenceWorker.shared';

@@ -39,7 +39,7 @@ async function warmDaemonVoiceInferenceModels(
     const parsed = DaemonVoiceInferenceModelsWarmResponseSchema.safeParse(
         await machineRpcWithServerScope({
             machineId,
-            method: RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM,
+            method: RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM,
             payload: { packIds },
             timeoutMs: VOICE_RUNTIME_WARM_DEFAULTS.warmRequestTimeoutMs,
             ...(signal ? { signal } : {}),

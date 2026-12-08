@@ -35,7 +35,7 @@ import { fetchSessionsPage } from '@/session/transport/http/sessionsHttp';
 import { syncMemoryHintsForSessionsOnce } from './syncMemoryHintsForSessionsOnce';
 import { logServerEndpointFailure } from '@/api/client/serverEndpointFailureLog';
 import { syncDeepIndexForSessionsOnce } from './deepIndex/syncDeepIndexForSessionsOnce';
-import { createEmbeddingsProviderCache, resolveEmbeddingsProvider } from './deepIndex/embeddings/resolveEmbeddingsProvider';
+import { resolveEmbeddingsProvider } from './deepIndex/embeddings/resolveEmbeddingsProvider';
 import { ensurePrivateInferenceDirectory, resolveInferenceCacheDir } from '@/daemon/inference/inferencePaths';
 import {
   buildUnavailableMemoryEmbeddingsDiagnostics,
@@ -166,11 +166,7 @@ export async function createMemoryIndexer(params: Readonly<{
   const sessionCryptoContextCache = new Map<string, SessionStoredContentCryptoContext & { agentTargetKey: string | null }>();
   const sessionLocality = createMemorySessionLocalityReader(params);
   const settingsSecretsReadKeys = deriveSettingsSecretsReadKeysForCredentials(params.credentials);
-  const embeddingsProviderCache = createEmbeddingsProviderCache();
-  let embeddingsResolutionEpoch: Readonly<{
-    settings: MemorySettingsV1;
-    promise: Promise<EmbeddingsProviderResolution | null>;
-  }> | null = null;
+  let embeddingsResolution: Promise<EmbeddingsProviderResolution | null> | null = null;
   let embeddingsDiagnostics: OperationalMemoryEmbeddingsDiagnostics =
     buildUnavailableMemoryEmbeddingsDiagnostics(DEFAULT_MEMORY_SETTINGS.embeddings);
   let workerStatus: MemoryWorkerStatusV1 = {
@@ -223,17 +219,15 @@ export async function createMemoryIndexer(params: Readonly<{
     return resolved;
   };
 
-  const resolveEmbeddingsDiagnosticsForSettings = async (
+  const loadEmbeddingsProviderForSettings = async (
     requestedSettings: MemorySettingsV1,
   ): Promise<EmbeddingsProviderResolution | null> => {
+    if (!requestedSettings.enabled) return null;
     const embeddings = resolveOperationalMemoryEmbeddingsSettings(requestedSettings.embeddings);
-    if (!embeddings?.enabled || !embeddings.providerConfig || !embeddings.providerKind || !embeddings.modelId) {
-      embeddingsDiagnostics = buildUnavailableMemoryEmbeddingsDiagnostics(requestedSettings.embeddings);
-      publishSnapshot();
-      return null;
-    }
+    if (!embeddings) return null;
 
-    if (embeddings.providerKind === 'local_transformers') {
+    const usesCustomLocalModel = embeddings.mode === 'custom' && embeddings.providerKind === 'local_transformers';
+    if (usesCustomLocalModel) {
       embeddingsDiagnostics = {
         mode: embeddings.mode,
         presetId: embeddings.presetId,
@@ -250,48 +244,52 @@ export async function createMemoryIndexer(params: Readonly<{
       modelsRootDir: paths.modelsDir,
       runtimeId: 'transformers',
     });
-    ensurePrivateInferenceDirectory(cacheDir);
-
-    const resolution = await resolveEmbeddingsProvider({
+    if (usesCustomLocalModel) ensurePrivateInferenceDirectory(cacheDir);
+    return await resolveEmbeddingsProvider({
       settings: embeddings,
       cacheDir,
       settingsSecretsReadKeys,
-      cache: embeddingsProviderCache,
+      acquireEmbeddingPack: params.host.acquireEmbeddingPack,
     });
-    if (stopped) return null;
-    if (settings !== requestedSettings) {
-      // Model initialization can finish writing after disable removed its cache.
-      // Reuse disabled-settings cleanup without restoring obsolete diagnostics.
-      if (!settings.enabled && settings.deleteOnDisable) await applySettings(settings);
-      return null;
-    }
-    embeddingsDiagnostics = {
-      mode: resolution.mode,
-      presetId: resolution.presetId,
-      providerKind: resolution.providerKind,
-      modelId: resolution.modelId,
-      runtimeState: resolution.runtimeState,
-      usingFallback: resolution.usingFallback,
-      lastError: resolution.lastError,
-    };
-    publishSnapshot();
-    return resolution;
   };
 
   const refreshEmbeddingsDiagnostics = (
     signal?: AbortSignal,
   ): Promise<EmbeddingsProviderResolution | null> => {
-    const requestedSettings = settings;
-    // A loaded memory-settings object is one provider-resolution epoch. Periodic
-    // indexing reuses its settled failure; explicit refresh and owner events
-    // below are the deliberate retry boundaries.
-    if (embeddingsResolutionEpoch?.settings !== requestedSettings) {
-      embeddingsResolutionEpoch = {
-        settings: requestedSettings,
-        promise: resolveEmbeddingsDiagnosticsForSettings(requestedSettings),
-      };
+    if (!embeddingsResolution) {
+      const requestedSettings = settings;
+      const pending: Promise<EmbeddingsProviderResolution | null> = loadEmbeddingsProviderForSettings(requestedSettings)
+        .then(async resolution => {
+          if (stopped) return null;
+          if (embeddingsResolution !== pending) {
+            // A custom hub load can finish writing after disable removed its cache.
+            if (!settings.enabled && settings.deleteOnDisable) await applySettings(settings);
+            return null;
+          }
+          if (resolution) {
+            const { provider: _provider, ...diagnostics } = resolution;
+            embeddingsDiagnostics = diagnostics;
+          } else {
+            embeddingsDiagnostics = buildUnavailableMemoryEmbeddingsDiagnostics(requestedSettings.embeddings);
+          }
+          publishSnapshot();
+          return resolution;
+        });
+      embeddingsResolution = pending;
     }
-    return awaitEmbeddingsResolutionEpoch(embeddingsResolutionEpoch.promise, signal);
+    return awaitEmbeddingsResolutionEpoch(embeddingsResolution, signal);
+  };
+
+  const retryEmbeddings = async (signal?: AbortSignal): Promise<void> => {
+    const previous = embeddingsResolution;
+    if (previous) {
+      const resolution = await awaitEmbeddingsResolutionEpoch(previous, signal);
+      if (embeddingsResolution === previous) {
+        if (resolution?.provider) return;
+        embeddingsResolution = null;
+      }
+    }
+    await refreshEmbeddingsDiagnostics(signal);
   };
 
   const deps: NonNullable<typeof params.deps> =
@@ -364,8 +362,7 @@ export async function createMemoryIndexer(params: Readonly<{
         // best-effort
       }
       deep = null;
-      embeddingsProviderCache.clear();
-      embeddingsResolutionEpoch = null;
+      embeddingsResolution = null;
     })();
     return stopPromise;
   };
@@ -778,8 +775,7 @@ export async function createMemoryIndexer(params: Readonly<{
     observedSnapshotSeqBySessionId?: ReadonlyMap<string, number>): Promise<ReadonlySet<string>> => {
     if (stopped || !settings.enabled || settings.indexMode !== 'deep' || !tier1 || !deep || sessionIds.length === 0) return new Set();
 
-    const embeddings = resolveOperationalMemoryEmbeddingsSettings(settings.embeddings);
-    const embeddingsResolution = await refreshEmbeddingsDiagnostics(signal);
+    const embeddings = (await refreshEmbeddingsDiagnostics(signal))?.provider;
 
     return await syncDeepIndexForSessionsOnce({
       sessionIds,
@@ -803,13 +799,12 @@ export async function createMemoryIndexer(params: Readonly<{
           ? { ...settings.contentPolicy, includeToolOutputs: true }
           : settings.contentPolicy,
         forceSnapshot,
-        ...(embeddings ? { embeddings } : {}),
       },
       now: () => Date.now(),
       fetchDecryptedTranscriptPageAfterSeq: deps.fetchDecryptedTranscriptPageAfterSeq,
       fetchRecentDecryptedRows,
       observedSnapshotSeqBySessionId,
-      ...(embeddingsResolution?.provider ? { embedDocuments: embeddingsResolution.provider.embedDocuments } : {}),
+      ...(embeddings ? { embeddings } : {}),
       ...(signal ? { signal } : {}),
     });
   };
@@ -997,8 +992,9 @@ export async function createMemoryIndexer(params: Readonly<{
       await Promise.allSettled([...activeIndexOperations].map((operation) => operation.promise));
       signal?.throwIfAborted();
     }
-    if (JSON.stringify(settings.embeddings) !== JSON.stringify(next.embeddings)) {
-      embeddingsProviderCache.clear();
+    if (settings.enabled !== next.enabled || JSON.stringify(settings.embeddings) !== JSON.stringify(next.embeddings)) {
+      embeddingsResolution = null;
+      embeddingsDiagnostics = buildUnavailableMemoryEmbeddingsDiagnostics(next.embeddings);
     }
     settings = next;
     if (externalPolicyChanged) externalSourcesNeedRefresh = true;
@@ -1006,8 +1002,6 @@ export async function createMemoryIndexer(params: Readonly<{
 
     if (!settings.enabled) {
       indexesQualified = false;
-      embeddingsProviderCache.clear();
-      embeddingsDiagnostics = buildUnavailableMemoryEmbeddingsDiagnostics(settings.embeddings);
       // Nothing is searchable while memory is disabled, so no exclusion is
       // outstanding.
       archivedExclusionPending = false;
@@ -1173,9 +1167,9 @@ export async function createMemoryIndexer(params: Readonly<{
       }
     }
 
-    // Provider resolution shares initialization through the worker-owned cache.
-    // Daemon RPC registration and settings responses must not wait for downloads.
-    void refreshEmbeddingsDiagnostics().catch((error: unknown) => {
+    // Custom models retain their initialization diagnostics. Presets acquire a
+    // daemon pack only when indexing or search calls for an embedding.
+    if (settings.embeddings.mode === 'custom') void refreshEmbeddingsDiagnostics().catch((error: unknown) => {
       if (stopped || settings !== next) return;
       const message = error instanceof Error ? error.message : String(error);
       embeddingsDiagnostics = { ...embeddingsDiagnostics, runtimeState: 'error', usingFallback: true, lastError: message };
@@ -1361,17 +1355,16 @@ export async function createMemoryIndexer(params: Readonly<{
       }
     }
     if (maxSources === 0) return;
-    const embeddings = resolveOperationalMemoryEmbeddingsSettings(settings.embeddings);
-    const resolution = embeddings?.enabled ? await refreshEmbeddingsDiagnostics(signal) : null;
-    await syncExternalMemoryTranscriptsBatch({ candidates: externalSources.take(maxSources), db: deep, tier1, settings, nowMs: Date.now(), signal,
+    const candidates = externalSources.take(maxSources);
+    if (candidates.length === 0) return;
+    const embeddings = (await refreshEmbeddingsDiagnostics(signal))?.provider;
+    await syncExternalMemoryTranscriptsBatch({ candidates, db: deep, tier1, settings, nowMs: Date.now(), signal,
         onSourceResult: (source, state, failure) => {
           externalSources.noteSyncResult(source, state, failure);
           externalPublicationPending = true;
           deadlinePublicationPending = true;
         },
-        ...(resolution?.provider ? { embedDocuments: resolution.provider.embedDocuments } : {}),
-        ...(embeddings?.enabled && embeddings.providerKind && embeddings.modelId
-          ? { embeddings: { providerKind: embeddings.providerKind, modelId: embeddings.modelId } } : {}) });
+        ...(embeddings ? { embeddings } : {}) });
   };
 
   const syncExternalSources = async (signal: AbortSignal, maxSources = Math.max(1, Math.trunc(settings.worker.maxSessionsPerTick))): Promise<void> => {
@@ -1406,8 +1399,8 @@ export async function createMemoryIndexer(params: Readonly<{
       // Removal must own the complete exact operation, including authorized
       // reads and observer transport, not just its eventual transcript writes.
       await runTrackedSessionOperation({ sessionIds: [_sessionId], signal }, async (included, operationSignal) => {
-        embeddingsResolutionEpoch = null;
-        await refreshEmbeddingsDiagnostics(operationSignal);
+        const preset = settings.embeddings.mode === 'preset';
+        if (!preset) await retryEmbeddings(operationSignal);
         operationSignal.throwIfAborted();
         const session = await fetchSessionById({ reason: 'memory-change', projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, token: params.credentials.token, sessionId: _sessionId, signal: operationSignal });
         const accountEncryptionMode = (await readRequesterAccountEncryptionCurrentness({ token: params.credentials.token, signal: operationSignal })).mode;
@@ -1417,6 +1410,7 @@ export async function createMemoryIndexer(params: Readonly<{
             includeArchivedSessions: settings.includeArchivedSessions, enabledAtMs: settings.enabledAtMs ?? 0, nowMs: Date.now() })
           : null;
         if (!eligibility) { excluded = true; return; }
+        if (preset && settings.indexMode === 'deep') await retryEmbeddings(operationSignal);
         await applySessionObservations([{ sessionId: _sessionId, eligibility }], operationSignal, included);
       });
       // Do not make an operation join its own removal. An ineligible read owns
@@ -1426,8 +1420,7 @@ export async function createMemoryIndexer(params: Readonly<{
     }
     // Explicit refresh is a deliberate retry boundary, unlike a background
     // scheduler turn or an unchanged settings read.
-    embeddingsResolutionEpoch = null;
-    await refreshEmbeddingsDiagnostics(signal);
+    if (settings.embeddings.mode !== 'preset' || settings.indexMode === 'deep') await retryEmbeddings(signal);
     externalSources.retryIncompleteInventory();
     await syncExternalSources(signal ?? new AbortController().signal);
     // Same eligibility/inventory owner as the background loop, so an
@@ -1447,7 +1440,7 @@ export async function createMemoryIndexer(params: Readonly<{
     applySettings,
     inventory,
     tick,
-    awaitModelInitialization: async () => { await embeddingsResolutionEpoch?.promise.catch(() => {}); },
+    awaitModelInitialization: async () => { await embeddingsResolution?.catch(() => {}); },
     runUntilSettled: async signal => {
       if (!schedulerAdmitted) return;
       while (!stopped && settings.enabled && tier1 && indexesQualified) {
@@ -1495,7 +1488,7 @@ export async function createMemoryIndexer(params: Readonly<{
       for (const document of update.documents) deep.replaceDocumentIndexData(document);
       if (update.prune) deep.pruneDocumentIndexData({ eligibleDocuments: update.documents });
     },
-    retryEmbeddings: async signal => { embeddingsResolutionEpoch = null; await refreshEmbeddingsDiagnostics(signal); },
+    retryEmbeddings,
     ensureUpToDate,
     noteSessionTranscriptRevised: async ({ sessionId }) => {
       if (stopped) return;

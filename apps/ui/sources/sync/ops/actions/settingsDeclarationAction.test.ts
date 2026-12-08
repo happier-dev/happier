@@ -61,7 +61,7 @@ import { readSettingsPageGate } from '@/components/settings/catalog/pageCatalog'
 import { ActionsSettingsV1Schema, type ActionsSettingsV1} from '@happier-dev/protocol/actions/actionSettings';
 import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
 import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
-import { getModelPackCatalogEntry} from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { getModelPackCatalogEntry} from '@happier-dev/protocol/modelPacks/catalog';
 import { isApprovalRequiredByActionsSettings} from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { VoiceProviderContributionSchema} from '@happier-dev/protocol/plugins/contributions/voice';
 import { type AutomationV3Settings } from '@happier-dev/protocol/automations/automationApiV3';
@@ -2326,8 +2326,8 @@ describe('declared settings owner', () => {
             progress: null, lastError: null, updatedAtMs: 0 };
         settingsMachineRpc.mockImplementation(async request => {
             if (request.machineId !== 'voice-machine') throw new Error('wrong_machine');
-            if (request.method === 'daemon.voiceInference.models.status') return { ok: true, models: [status] };
-            if (request.method === 'daemon.voiceInference.models.install') return { ok: true, model: { ...status, installState: 'installed' } };
+            if (request.method === 'daemon.inference.models.status') return { ok: true, models: [status] };
+            if (request.method === 'daemon.inference.models.install') return { ok: true, model: { ...status, installState: 'installed' } };
             throw new Error('unexpected_machine_operation');
         });
         let current = true;
@@ -2337,10 +2337,10 @@ describe('declared settings owner', () => {
         });
         const result = await executor.execute('settings.invoke', { anchor: 'voiceAdvanced.installSpeechModel', input: { kind: 'model_pack', packId, machineId: 'voice-machine' } }, { surface: 'ui', authority: 'present_user' });
         expect(settingsMachineRpc.mock.calls.map(([request]) => request.method))
-            .toEqual(['daemon.voiceInference.models.status', 'daemon.voiceInference.models.install']);
+            .toEqual(['daemon.inference.models.status', 'daemon.inference.models.install']);
         expect(result).toEqual({ ok: true, result: { anchor: 'voiceAdvanced.installSpeechModel', status: 'completed', value: { packId } } });
         settingsMachineRpc.mockImplementation(async request => {
-            if (request.method === 'daemon.voiceInference.models.status') return { ok: true, models: [status] };
+            if (request.method === 'daemon.inference.models.status') return { ok: true, models: [status] };
             current = false;
             return { ok: true, model: { ...status, installState: 'installed' } };
         });
@@ -2391,8 +2391,8 @@ describe('declared settings owner', () => {
         const observation = captureDaemonVoiceModelCatalogObservation('voice-machine');
         settingsMachineRpc.mockImplementation(async request => {
             if (request.machineId !== 'voice-machine') throw new Error('wrong_machine');
-            if (request.method === 'daemon.voiceInference.models.status') return { ok: true, models: [status] };
-            if (request.method === 'daemon.voiceInference.models.install') {
+            if (request.method === 'daemon.inference.models.status') return { ok: true, models: [status] };
+            if (request.method === 'daemon.inference.models.install') {
                 expect(observation.getSnapshot()).toMatchObject({ statuses: [status] });
                 return { ok: true, model: status };
             }
@@ -2402,7 +2402,7 @@ describe('declared settings owner', () => {
         const result = await throughActionExecutor(owner.action).execute('settings.invoke', { anchor }, { surface: 'ui', authority: 'present_user' });
         expect(result).toEqual({ ok: true, result: { anchor, status: 'completed', value: { packId } } });
         expect(settingsMachineRpc.mock.calls.map(([request]) => request.method))
-            .toEqual(['daemon.voiceInference.models.status', 'daemon.voiceInference.models.install']);
+            .toEqual(['daemon.inference.models.status', 'daemon.inference.models.install']);
         expect(observation.getSnapshot()).toMatchObject({ stale: true, statuses: [] });
         expect(owner.openedInteractions).toEqual([]);
     });
@@ -2517,7 +2517,7 @@ describe('declared settings owner', () => {
         }) };
         primeServerFeaturesSnapshot({ serverId, snapshot: featureSnapshot });
         settingsMachineRpc.mockImplementation(async request => {
-            if (request.method !== 'daemon.voiceInference.models.status') throw new Error('Unexpected readiness operation');
+            if (request.method !== 'daemon.inference.models.status') throw new Error('Unexpected readiness operation');
             expect(request).toMatchObject({ machineId: 'voice-machine', payload: { packIds: [packId] } });
             return { ok: true, models: [{ packId, pluginIdentity: null, kind: entry.kind, model: entry.model, version: null,
                 executionSupport: ['daemon'], runtimeFamily: entry.runtimeFamily, runtimeSupported: true,

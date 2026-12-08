@@ -10,8 +10,8 @@ import { DaemonVoiceModelCatalogProvider } from '@/voice/settings/panels/modelCa
 import { DaemonVoiceInferenceModelStatusSchema, DaemonVoiceInferenceModelsListResponseSchema,
   DaemonVoiceInferenceModelsStatusResponseSchema } from '@happier-dev/protocol/daemon/voiceInference';
 import { createDeferred, createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit';
-import { parseModelPackManifest } from '@happier-dev/protocol/voice/modelPacks/manifest';
-import { KOKORO_DEFAULT_TTS_PACK_ID } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { parseModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
+import { KOKORO_DEFAULT_TTS_PACK_ID } from '@happier-dev/protocol/modelPacks/catalog';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 
 
@@ -504,8 +504,8 @@ describe('LocalNeuralTtsSettings (native)', () => {
           defaultVoiceId: 'bright',
         });
     boundary.machineRpc.mockImplementation(async request => {
-      if (request.method === 'daemon.voiceInference.models.list') return DaemonVoiceInferenceModelsListResponseSchema.parse({ ok: true, models: [status] });
-      if (request.method === 'daemon.voiceInference.models.status') return DaemonVoiceInferenceModelsStatusResponseSchema.parse({ ok: true, models: [] });
+      if (request.method === 'daemon.inference.models.list') return DaemonVoiceInferenceModelsListResponseSchema.parse({ ok: true, models: [status] });
+      if (request.method === 'daemon.inference.models.status') return DaemonVoiceInferenceModelsStatusResponseSchema.parse({ ok: true, models: [] });
       throw new Error(`Unexpected model catalog RPC: ${request.method}`);
     });
     function DaemonSettings() {

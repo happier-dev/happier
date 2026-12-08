@@ -20,7 +20,7 @@ import {
     DaemonVoiceInferenceModelsListResponseSchema, DaemonVoiceInferenceModelsStatusResponseSchema, type DaemonVoiceInferenceModelStatus,
 } from '@happier-dev/protocol/daemon/voiceInference';
 import {
-    getDefaultModelPackId, getModelPackCatalogEntry, listModelPackCatalogEntries} from '@happier-dev/protocol/voice/modelPacks/catalog';
+    getDefaultModelPackId, getModelPackCatalogEntry, listModelPackCatalogEntries} from '@happier-dev/protocol/modelPacks/catalog';
 import {
     tryWriteServerEnabledBitInPlace} from '@happier-dev/protocol/features/serverEnabledBit';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -48,10 +48,10 @@ const DIRECT_TTS_PACK_ID = getDefaultModelPackId('tts_sherpa')!;
 let statuses: DaemonVoiceInferenceModelStatus[] = [];
 const requests = installSessionActionRpcBoundary(request => {
     const method = request.method.slice(request.method.indexOf(':') + 1);
-    if (method === RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_LIST) {
+    if (method === RPC_METHODS.DAEMON_INFERENCE_MODELS_LIST) {
         return DaemonVoiceInferenceModelsListResponseSchema.parse({ ok: true, models: statuses });
     }
-    if (method === RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_STATUS) {
+    if (method === RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS) {
         return DaemonVoiceInferenceModelsStatusResponseSchema.parse({ ok: true, models: statuses });
     }
     if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: {} };
@@ -133,13 +133,14 @@ function render(screen: React.ReactElement) {
     return renderSettingsView(<InjectedAuthProvider credentials={account.credentials}>{screen}</InjectedAuthProvider>);
 }
 function catalogRequests() {
-    return requests.filter(request => [RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_LIST, RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_STATUS]
+    return requests.filter(request => [RPC_METHODS.DAEMON_INFERENCE_MODELS_LIST, RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS]
         .some(method => request.method.endsWith(`:${method}`)));
 }
 function expectCatalogFor(machineId: string) {
     expect(catalogRequests()).toEqual(expect.arrayContaining([
-        { method: `${machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_LIST}`, params: {} },
-        { method: `${machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_STATUS}`, params: { packIds: listModelPackCatalogEntries().map(entry => entry.packId) } },
+        { method: `${machineId}:${RPC_METHODS.DAEMON_INFERENCE_MODELS_LIST}`, params: {} },
+        { method: `${machineId}:${RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS}`, params: { packIds: listModelPackCatalogEntries()
+            .filter(entry => entry.kind === 'tts_sherpa' || entry.kind === 'stt_sherpa').map(entry => entry.packId) } },
     ]));
     expect(catalogRequests().every(request => request.method.startsWith(`${machineId}:`))).toBe(true);
 }

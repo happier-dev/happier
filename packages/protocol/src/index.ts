@@ -3972,22 +3972,28 @@ export * from './daemon/voiceSpeech.js';
 export {
   VOICE_MODEL_PACK_CONTRIBUTION_MAX_COMPONENT_BYTES_V1,
   VOICE_MODEL_PACK_CONTRIBUTION_MAX_FILES_V1,
+  ModelPackContributionV1Schema,
+  ModelPackLicenseV1Schema,
+  ModelPackRuntimeV1Schema,
   VoiceModelPackContributionV1Schema,
   VoiceModelPackExecutionHostV1Schema,
   VoiceModelPackLicenseV1Schema,
   VoiceModelPackManifestV1Schema,
   VoiceModelPackRuntimeV1Schema,
   VoiceModelPackLocalIdV1Schema,
+  type ModelPackContributionV1,
+  type ModelPackLicenseV1,
+  type ModelPackRuntimeV1,
   type VoiceModelPackContributionV1,
   type VoiceModelPackExecutionHostV1,
   type VoiceModelPackLicenseV1,
   type VoiceModelPackManifestV1,
   type VoiceModelPackRuntimeV1,
-} from './voice/modelPacks/contributionV1.js';
+} from './modelPacks/contributionV1.js';
 export {
   VoiceModelPackIdentityV1Schema,
   type VoiceModelPackIdentityV1,
-} from './voice/modelPacks/identityV1.js';
+} from './modelPacks/identityV1.js';
 export {
   VoiceModelPackDirectoryArtifactV1Schema,
   VoiceModelPackFileArtifactV1Schema,
@@ -4004,30 +4010,37 @@ export {
   type VoiceModelPackSupportArtifactKindV1,
   type VoiceModelPackSupportArtifactV1,
   type VoiceModelPackTransducerArtifactsV1,
-} from './voice/modelPacks/artifactRolesV1.js';
+} from './modelPacks/artifactRolesV1.js';
 export {
   ModelPackKindSchema,
+  ModelPackTaskSchema,
+  TransformersModelPackTaskSchema,
+  getVoiceModelPackTask,
   ModelPackRuntimeFamilySchema,
   ModelPackManifestSchema,
   ModelPackVoiceCatalogEntrySchema,
   parseModelPackManifest,
   type ModelPackKind,
+  type ModelPackTask,
+  type TransformersModelPackTask,
   type ModelPackRuntimeFamily,
   type ModelPackManifest,
   type ModelPackVoiceCatalogEntry,
-} from './voice/modelPacks/manifest.js';
+} from './modelPacks/manifest.js';
 export {
   resolveKokoroModelConfig,
   getKokoroVoiceCatalog,
   resolveKokoroVoiceSid,
   type KokoroModelConfig,
-} from './voice/modelPacks/kokoro.js';
+} from './modelPacks/kokoro.js';
 export {
   assertManifestPathsSafe,
   assertPackIdFilesystemSafe,
   filePathParts,
-} from './voice/modelPacks/pathSafety.js';
+} from './modelPacks/pathSafety.js';
 export {
+  BIREFNET_LITE_MODEL_PACK_ID,
+  BIREFNET_GENERAL_MODEL_PACK_ID,
   KOKORO_DEFAULT_TTS_PACK_ID,
   MODEL_PACK_CATALOG,
   getDefaultModelPackId,
@@ -4036,7 +4049,7 @@ export {
   listModelPackCatalogEntries,
   resolveCanonicalModelPackId,
   type ModelPackCatalogEntry,
-} from './voice/modelPacks/catalog.js';
+} from './modelPacks/catalog.js';
 export {
   VOICE_RUNTIME_ACCEPTED_STT_INPUT_FORMATS,
   VOICE_RUNTIME_DAEMON_STT_PCM_FORMAT,

@@ -33,12 +33,14 @@ function createStdioTransport(): VoiceInferenceWorkerTransport {
   };
 }
 
-export async function runVoiceInferenceWorkerChild(): Promise<void> {
+export async function runVoiceInferenceWorkerChild(family?: 'transformers_onnx'): Promise<void> {
   // Pre-load the engine so a fundamentally unavailable runtime fails fast and is visible in
   // daemon logs, but do not crash the child — request handlers map it to runtime_unavailable.
   const runner: VoiceInferenceWorkerRunner = createVoiceInferenceWorkerRunner({
     transport: createStdioTransport(),
-    loadRuntime: loadDefaultVoiceInferenceRuntime,
+    loadRuntime: family === 'transformers_onnx'
+      ? async () => (await import('../tasks/backgroundRemovalRuntime')).createBackgroundRemovalRuntime()
+      : loadDefaultVoiceInferenceRuntime,
     onError: (message, payload) => {
       process.stderr.write(`${message} ${payload instanceof Error ? payload.message : ''}\n`);
     },

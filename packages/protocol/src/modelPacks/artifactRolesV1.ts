@@ -1,7 +1,14 @@
-import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from '../../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { z } from '../zodRuntimePolicy.js';
 
 import { assertManifestPathsSafe, assertModelPackFilePathPortable } from './pathSafety.js';
+
+// The Transformers.js FP16 image-segmentation pipeline discovers these files by name.
+export const BACKGROUND_REMOVAL_TRANSFORMERS_LAYOUT_V1 = {
+  model: 'onnx/model_fp16.onnx',
+  config: 'config.json',
+  processor: 'preprocessor_config.json',
+} as const;
 
 const ArtifactPathV1Schema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(512), z.superRefine((path, ctx) => {
   try {
@@ -64,9 +71,24 @@ export const VoiceModelPackKokoroArtifactContractV1Schema = lazyZodSchema(() => 
   artifacts: VoiceModelPackKokoroArtifactsV1Schema,
 }));
 
+export const TransformersModelPackArtifactsV1Schema = lazyZodSchema(() => z.strictObject({
+  model: VoiceModelPackFileArtifactV1Schema,
+  config: VoiceModelPackFileArtifactV1Schema,
+  processor: z.optional(VoiceModelPackFileArtifactV1Schema),
+  tokenizer: z.optional(VoiceModelPackFileArtifactV1Schema),
+  tokenizerConfig: z.optional(VoiceModelPackFileArtifactV1Schema),
+}));
+export type TransformersModelPackArtifactsV1 = z.infer<typeof TransformersModelPackArtifactsV1Schema>;
+
+export const TransformersModelPackArtifactContractV1Schema = lazyZodSchema(() => z.strictObject({
+  family: z.literal('transformers_onnx'),
+  artifacts: TransformersModelPackArtifactsV1Schema,
+}));
+
 export const VoiceModelPackArtifactContractV1Schema = lazyZodSchema(() => z.discriminatedUnion('family', [
   VoiceModelPackTransducerArtifactContractV1Schema,
   VoiceModelPackKokoroArtifactContractV1Schema,
+  TransformersModelPackArtifactContractV1Schema,
 ]));
 
 export type VoiceModelPackArtifactContractV1 = z.infer<typeof VoiceModelPackArtifactContractV1Schema>;
@@ -79,6 +101,10 @@ export type ResolvedVoiceModelPackArtifactsV1 =
   | Readonly<{
       family: 'sherpa_kokoro_offline';
       files: Readonly<{ model: string; voices: string; tokens: string; dataDir: string }>;
+    }>
+  | Readonly<{
+      family: 'transformers_onnx';
+      files: Readonly<{ model: string; config: string; processor?: string; tokenizer?: string; tokenizerConfig?: string }>;
     }>;
 
 type ManifestFilePath = Readonly<{ path: string }>;
@@ -96,6 +122,20 @@ function readVoiceModelPackArtifactRolePathsV1(
         voices: kokoro.voices.path,
         tokens: kokoro.tokens.path,
         dataDir: kokoro.data.path,
+      },
+    };
+  }
+
+  if (runtime.family === 'transformers_onnx') {
+    const { model, config, processor, tokenizer, tokenizerConfig } = runtime.artifacts;
+    return {
+      family: runtime.family,
+      files: {
+        model: model.path,
+        config: config.path,
+        ...(processor ? { processor: processor.path } : {}),
+        ...(tokenizer ? { tokenizer: tokenizer.path } : {}),
+        ...(tokenizerConfig ? { tokenizerConfig: tokenizerConfig.path } : {}),
       },
     };
   }
@@ -131,7 +171,11 @@ export function resolveVoiceModelPackArtifactsV1(
   assertManifestPathsSafe({ files });
 
   const artifacts = parsedRuntime.artifacts;
-  const runtimeRoles = Object.entries(artifacts) as readonly [string, VoiceModelPackFileArtifactV1 | VoiceModelPackDirectoryArtifactV1][];
+  const runtimeRoles = (Object.entries(artifacts) as readonly [
+    string, VoiceModelPackFileArtifactV1 | VoiceModelPackDirectoryArtifactV1 | undefined,
+  ][]).filter((entry): entry is [string, VoiceModelPackFileArtifactV1 | VoiceModelPackDirectoryArtifactV1] => (
+    entry[1] !== undefined
+  ));
   const supportRoles = parsedSupportArtifacts.map((artifact, index) => [`support:${index}`, artifact] as const);
   const roles: readonly (readonly [string, VoiceModelPackFileArtifactV1 | VoiceModelPackDirectoryArtifactV1])[] = [
     ...runtimeRoles,

@@ -110,6 +110,7 @@ type _ServiceIdsMustBeExact = AssertTrue<Equal<
     | 'deploymentDatabases'
     | 'databaseEngines'
     | 'worktreeEnvironment'
+    | 'localInference'
     | 'machineProvisioners'
     | 'sessions'
     | 'resources'

@@ -1496,11 +1496,60 @@ describe('Memory process placement composition', () => {
         apiKey: { _isSecretValue: true, value: 'fixture-key' },
       },
     } });
-    expect(await connection.embedQuery('selected query')).toEqual([0.25, 0.5, 0.75]);
+    expect(await connection.embedQuery('selected query')).toEqual({
+      vector: [0.25, 0.5, 0.75], providerKind: 'openai_compatible', modelId: 'fixture-model',
+    });
     await expireChildGrace();
     expect(requests).toEqual(['https://embeddings.example.test/v1/embeddings']);
     expect(boundary.children).toHaveLength(1);
     expect(boundary.children[0]?.closed).toBe(true);
+  });
+
+  it('resolves built-in packs through the daemon on first use and after the child exits', async () => {
+    const localPath = join(home, 'installed-embedding-pack');
+    const runtimePath = join(home, 'installed-runtime.mjs');
+    await mkdir(localPath);
+    await writeFile(join(localPath, 'config.json'), '{"dimensions": 3}');
+    await writeFile(runtimePath, `
+      import { readFile } from 'node:fs/promises';
+      import { join } from 'node:path';
+      export const env = Object.freeze({ allowLocalModels: true, allowRemoteModels: true });
+      export async function pipeline(task, path, options) {
+        if (task !== 'feature-extraction' || options?.local_files_only !== true || options.dtype !== 'fp32' || options.cache_dir !== path) {
+          throw new Error('Expected the installed full-precision model');
+        }
+        const { dimensions } = JSON.parse(await readFile(join(path, 'config.json'), 'utf8'));
+        return async (_text, options) => {
+          if (options?.pooling !== 'mean' || options.normalize !== true) throw new Error('Expected normalized mean pooling');
+          return { data: new Float32Array([0.25, 0.5, 0.75]), dims: [1, dimensions] };
+        };
+      }
+    `);
+    const acquireEmbeddingPack = vi.fn<NonNullable<MemoryIndexerHost['acquireEmbeddingPack']>>(
+      async () => ({ ok: false, code: 'model_pack_license_acceptance_required' }),
+    );
+    const { DEFAULT_MEMORY_SETTINGS } = await import('@/settings/memorySettings');
+    const { connection, boundary } = await setup({ acquireEmbeddingPack }, {
+      enabled: true, indexMode: 'deep', embeddings: { ...DEFAULT_MEMORY_SETTINGS.embeddings, mode: 'preset', presetId: 'balanced' },
+    });
+    await connection.removeSessions(['absent']);
+    expect(acquireEmbeddingPack).not.toHaveBeenCalled();
+    await expect(connection.embedQuery('unavailable')).resolves.toBeNull();
+    expect(acquireEmbeddingPack).toHaveBeenCalledTimes(1);
+
+    const installed = { ok: true as const, localPath, runtimePath, modelIdentity: 'memory-test@digest' };
+    acquireEmbeddingPack.mockResolvedValueOnce(installed);
+    await connection.retryEmbeddings();
+    await expect(connection.embedQuery('recovered')).resolves.toEqual({
+      vector: [0.25, 0.5, 0.75], providerKind: 'local_transformers', modelId: installed.modelIdentity,
+    });
+    expect(acquireEmbeddingPack).toHaveBeenCalledTimes(2);
+    await expireChildGrace();
+    expect(boundary.children[0]?.closed).toBe(true);
+
+    acquireEmbeddingPack.mockResolvedValueOnce(installed);
+    await expect(connection.embedQuery('new child')).resolves.toMatchObject({ modelId: installed.modelIdentity });
+    expect(acquireEmbeddingPack).toHaveBeenCalledTimes(3);
   });
 
   it('preserves native query ordinals and windows against the same in-process traversal', async () => {

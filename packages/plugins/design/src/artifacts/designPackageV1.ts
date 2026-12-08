@@ -72,7 +72,7 @@ export function includeDesignWorkAssetIds(work: DesignWorkV1, assetIds: Iterable
 }
 
 /** Add content-addressed media while preserving the Work snapshot and existing package members. */
-export function mergeDesignWorkMedia(
+export function prepareDesignWorkMedia(
     work: DesignWorkV1,
     existing: Pick<ReturnType<typeof decodeDesignPackageV1>, 'assets' | 'fontFaces'> | undefined,
     added: Readonly<{ assets: readonly DesignPackageAssetV1[]; faces: readonly DesignPackageFontFaceV1[] }>,
@@ -88,9 +88,16 @@ export function mergeDesignWorkMedia(
     }
     const assetIds = [...new Set(added.assets.map(asset => asset.assetId))];
     const snapshot = includeDesignWorkAssetIds(work, assetIds);
+    return { snapshot, assetIds, assets, fontFaces };
+}
+
+export function mergeDesignWorkMedia(...args: Parameters<typeof prepareDesignWorkMedia>) {
+    const media = prepareDesignWorkMedia(...args);
     return {
-        snapshot, assetIds, assets, fontFaces,
-        bytes: encodeDesignPackageV1({ snapshot: JSON.stringify(snapshot), assets: [...assets.values()], fontFaces }),
+        ...media,
+        bytes: encodeDesignPackageV1({
+            snapshot: JSON.stringify(media.snapshot), assets: [...media.assets.values()], fontFaces: media.fontFaces,
+        }),
     };
 }
 

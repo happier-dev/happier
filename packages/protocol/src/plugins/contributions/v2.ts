@@ -116,7 +116,7 @@ import {
   definePluginContributionFamilyV2,
 } from './families.js';
 import { ProviderContributionV1Schema } from '../../providers/contributions/v1.js';
-import { VoiceModelPackContributionV1Schema } from '../../voice/modelPacks/contributionV1.js';
+import { createModelPackContributionV1Schema } from '../../modelPacks/contributionV1.js';
 import { VoiceProviderContributionSchema } from './voiceProviders.js';
 import { PluginUiContributionsV2Schema } from './ui/v2.js';
 import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';
@@ -183,7 +183,9 @@ import {
   validateTargetedContributionEnvelopeBoundsV1,
 } from './targetedContributions.js';
 
-const PluginVoiceModelPackContributionV2Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(VoiceModelPackContributionV1Schema, { id: true }), { id: asProtocolZod(PluginContributionLocalIdSchema) })));
+const PluginModelPackContributionV2Schema = lazyZodSchema(() => createModelPackContributionV1Schema(
+  asProtocolZod(PluginContributionLocalIdSchema),
+));
 
 const PluginHookRegistrationFilterV1Schema = lazyZodSchema(() => z.strictObject({
   agentId: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -415,7 +417,7 @@ export type PluginCoreContributionFamiliesV2 = readonly [
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.promptAssets, typeof PluginPromptAssetContributionV1Schema>,
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.hooks, typeof PluginHookContributionV2Schema>,
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.requestInterceptors, typeof PluginRequestInterceptorContributionV1Schema>,
-  import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.voiceModelPacks, typeof PluginVoiceModelPackContributionV2Schema>,
+  import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.modelPacks, typeof PluginModelPackContributionV2Schema>,
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.voiceProviders, typeof VoiceProviderContributionSchema>,
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.backgroundServices, typeof BackgroundServiceContributionSchema>,
   import('./families.js').PluginContributionFamilyDescriptorV2<typeof PLUGIN_CONTRIBUTION_FAMILY_V2.machineRoles, typeof MachineRoleDeclarationV1Schema>,
@@ -483,7 +485,7 @@ export const PLUGIN_CORE_CONTRIBUTION_FAMILIES_V2: PluginCoreContributionFamilie
   definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.promptAssets, schema: PluginPromptAssetContributionV1Schema }),
   definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.hooks, schema: PluginHookContributionV2Schema }),
   definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.requestInterceptors, schema: PluginRequestInterceptorContributionV1Schema }),
-  definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.voiceModelPacks, schema: PluginVoiceModelPackContributionV2Schema }),
+  definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.modelPacks, schema: PluginModelPackContributionV2Schema }),
   definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.voiceProviders, schema: VoiceProviderContributionSchema }),
   definePluginContributionFamilyV2({ family: PLUGIN_CONTRIBUTION_FAMILY_V2.backgroundServices, schema: BackgroundServiceContributionSchema }),
   // Machine roles (OWNER-RULINGS 2026-11-12): the same declaration shape as the core role catalog.

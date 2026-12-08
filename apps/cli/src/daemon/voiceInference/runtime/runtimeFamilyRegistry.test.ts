@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { getModelPackCatalogEntry } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { getModelPackCatalogEntry } from '@happier-dev/protocol/modelPacks/catalog';
 
 import {
   assertDaemonVoiceRuntimeManifestCompatible,
@@ -49,6 +49,7 @@ describe('daemon voice runtime-family registry', () => {
   it('owns the advertised ABI capability map for every supported runtime family', () => {
     const capabilities = resolveDaemonVoiceRuntimeFamilyCapabilities();
     expect(capabilities).toEqual({
+      transformers_onnx: { abiVersion: 1 },
       sherpa_zipformer_streaming: { abiVersion: 1 },
       sherpa_kokoro_offline: { abiVersion: 1 },
       sherpa_parakeet_offline: { abiVersion: 1 },

@@ -46,6 +46,8 @@ export function createDeferredVoiceInferenceWorker(
     listModels: async () => (await getWorker()).listModels(),
     getModelsStatus: async (...args) => (await getWorker()).getModelsStatus(...args),
     waitForModelInstallChange: async (...args) => (await getWorker()).waitForModelInstallChange(...args),
+    runBackgroundRemoval: async (...args) => (await getWorker()).runBackgroundRemoval(...args),
+    resolveInstalledPack: async (...args) => (await getWorker()).resolveInstalledPack(...args),
     installModel: async (...args) => (await getWorker()).installModel(...args),
     acceptModelPackLicense: async (...args) => (await getWorker()).acceptModelPackLicense(...args),
     removeModel: async (...args) => (await getWorker()).removeModel(...args),

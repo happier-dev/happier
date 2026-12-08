@@ -49,9 +49,9 @@ export function bindMemoryIndexerConnection(engine: MemoryIndexerEngine, options
     archive: (change, signal) => invoke(signal => engine.applySessionArchivedState(change), signal),
     readExternalPage: (request, signal) => invoke(signal => engine.readExternalTranscriptPage(request, signal), signal),
     embedQuery: (text, signal) => invoke(async signal => {
-      const resolution = await engine.resolveEmbeddingsProvider(signal);
-      if (!resolution?.provider) return null;
-      return [...await resolution.provider.embedQuery(text, signal)];
+      const provider = (await engine.resolveEmbeddingsProvider(signal))?.provider;
+      if (!provider) return null;
+      return { providerKind: provider.providerKind, modelId: provider.modelId, vector: [...await provider.embedQuery(text, signal)] };
     }, signal),
     indexDocuments: (update, signal) => invoke(signal => engine.indexDocuments(update, signal), signal),
     retryEmbeddings: signal => invoke(signal => engine.retryEmbeddings(signal), signal),

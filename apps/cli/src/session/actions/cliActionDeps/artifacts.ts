@@ -43,13 +43,26 @@ export function createCliArtifactsActionDeps(
   return {
     artifactAction: async (args) => {
       const authorization = args.context.externalActionExecutionAuthorization;
+      const expectedHomeServerId = args.context.artifactBinaryTransfer?.expectedHomeServerId;
+      if (expectedHomeServerId !== undefined) {
+        const admittedHome = authorization?.binding.serverIdentityId ?? args.context.serverIdentityId ?? params.serverId;
+        const { resolveAdmittedServerProfileHomeIdentityId } = await import('@/server/serverProfiles');
+        if (!admittedHome || !await resolveAdmittedServerProfileHomeIdentityId(admittedHome, expectedHomeServerId)) {
+          return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
+        }
+      }
       const setupDecision = authorization?.binding.actionId === PROJECT_SETUP_SET_ACTION_ID_V1;
       const handoff = args.context.artifactBinaryTransfer?.scheduledMediaHandoff;
-      const requesterStore = setupDecision || handoff && authorization?.binding.accountId === handoff.request.requesterAccountId
+      const requesterStore = setupDecision || (expectedHomeServerId !== undefined && authorization) || handoff && authorization?.binding.accountId === handoff.request.requesterAccountId
         ? readRequesterDeploymentArtifactStore(authorization) : null;
       if (setupDecision && !requesterStore) return { ok: false, errorCode: 'project_requester_authority_unavailable', error: 'project_requester_authority_unavailable' };
       if (handoff && handoff.request.requesterAccountId !== homeAccountId && !requesterStore)
         return { ok: false, errorCode: 'artifact_encryption_material_unavailable', error: 'artifact_encryption_material_unavailable' };
+      if (expectedHomeServerId !== undefined && !requesterStore
+        && (authorization || args.context.externalActionCredential
+          || args.context.runtimeAccountId && args.context.runtimeAccountId !== homeAccountId)) {
+        return { ok: false, errorCode: 'artifact_encryption_material_unavailable', error: 'artifact_encryption_material_unavailable' };
+      }
       const store = requesterStore ?? roleArtifactStore;
       if (!store) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       // The captured content owner also supplies new revision attribution.

@@ -12,12 +12,20 @@ const deferredDaemonModules = new Set([
     '/daemon/startup/startDaemonMachineRegistrationRuntime.ts',
     '/session/actions/createCliActionDeps.ts',
     '/channels-protocol/src/index.ts',
+    '/daemon/inference/createLocalInferenceService.ts',
+    '/daemon/inference/worker/workerEntry.ts',
+    '/daemon/inference/tasks/backgroundRemovalRuntime.ts',
+    '/daemon/inference/tasks/backgroundRemoval.ts',
 ]);
 const loadedDaemonModules = new Set();
+const loadedInferenceDependencies = new Set();
 registerHooks({
     load(url, context, nextLoad) {
         for (const suffix of deferredDaemonModules) {
             if (url.endsWith(suffix)) loadedDaemonModules.add(suffix);
+        }
+        for (const dependency of ['@huggingface/transformers', 'onnxruntime-node', 'sharp']) {
+            if (url.includes(`/node_modules/${dependency}/`)) loadedInferenceDependencies.add(dependency);
         }
         if (url.includes('/node_modules/@zip.js/zip.js/')) archiveModules.add(url);
         if (url.includes('/node_modules/parse5/')) htmlParserModules.add(url);
@@ -33,6 +41,7 @@ const idleHtmlParserModules = htmlParserModules.size;
 const idleMachineSecurity = machineSecurityLoaded;
 const idleRailpackArchive = railpackArchiveLoaded;
 const idleDaemonModules = [...loadedDaemonModules];
+const idleInferenceDependencies = [...loadedInferenceDependencies];
 
 // Demand the real canonical archive owner to prove both the observer and the
 // deferred producer/consumer remain reachable after daemon startup imports.
@@ -76,10 +85,11 @@ const idleGraphs = [
     ...(idleRailpackArchive ? ['railpack-archive'] : []),
 ];
 process.stdout.write(`${JSON.stringify({
-    idleGraphs, idleDaemonModules,
+    idleGraphs, idleDaemonModules, idleInferenceDependencies,
     demandedArchiveModules: archiveModules.size,
     demandedHtmlParserModules: htmlParserModules.size,
 })}\n`);
 assert.deepEqual(idleGraphs, [], 'Idle daemon composition loaded optional demand code');
 assert.deepEqual(idleDaemonModules, [], 'Importing the daemon loaded post-admission or on-demand runtimes');
+assert.deepEqual(idleInferenceDependencies, [], 'Importing the daemon loaded native inference dependencies');
 process.exit(0);

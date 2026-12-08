@@ -1,9 +1,9 @@
-import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from '../../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { z } from '../zodRuntimePolicy.js';
 
-import { PluginIdSchema } from '../../plugins/pluginId.js';
+import { PluginIdSchema } from '../plugins/pluginId.js';
 import { VoiceModelPackLocalIdV1Schema } from './contributionV1.js';
-import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.js";
+import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
 
 /** Semantic identity for a public plugin-contributed model pack. */
 export const VoiceModelPackIdentityV1Schema = lazyZodSchema(() => z.strictObject({

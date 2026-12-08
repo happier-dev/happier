@@ -2,7 +2,7 @@ import { Platform } from 'react-native';
 import { primeWebAudioPlayback } from '@/voice/output/webAudioContext';
 import { HAPPIER_PRIVACY_POLICY_URL } from '@/constants/legalUrls';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { getDefaultModelPackId, resolveCanonicalModelPackId } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { getDefaultModelPackId, resolveCanonicalModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
 import type { SettingOperationContext, SettingOperationResult } from '@/components/settings/catalog/settingDeclarations';
 import { Modal } from '@/modal';
 import { readLocalConversationVoiceSettings, readVoiceDiagnosticsSettings, voiceSettingsParse, writeVoiceDiagnosticsSettings } from '@/sync/domains/settings/voiceSettings';

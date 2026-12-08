@@ -1,5 +1,5 @@
 import { readActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { listModelPackCatalogEntries, resolveCanonicalModelPackId } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { listModelPackCatalogEntries, resolveCanonicalModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
 import {
     hasDaemonVoiceInferenceInstallChanged,
     type DaemonVoiceInferenceInstallObservation,

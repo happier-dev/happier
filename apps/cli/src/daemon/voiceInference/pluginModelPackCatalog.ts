@@ -125,7 +125,7 @@ export async function projectInstalledDaemonPluginVoiceModelPackCatalogV1(params
       artifactBinding,
       enabled: plugin.enabled,
       authorization,
-      contributions: Object.freeze((plugin.manifest.contributes.voiceModelPacks ?? []).filter((contribution) => (
+      contributions: Object.freeze((plugin.manifest.contributes.modelPacks ?? []).filter((contribution) => (
         !params.packKeys || params.packKeys.has(buildQualifiedPluginContributionKey({
           pluginId: plugin.pluginId, localId: contribution.id,
         }))

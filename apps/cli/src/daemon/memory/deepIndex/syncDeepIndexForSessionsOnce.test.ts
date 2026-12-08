@@ -380,23 +380,18 @@ describe('syncDeepIndexForSessionsOnce', () => {
             failureBackoffBaseMs: 0,
             failureBackoffMaxMs: 0,
           },
-          embeddings: {
-            enabled: true,
-            mode: 'custom',
-            presetId: null,
-            providerKind: 'test',
-            modelId: 'm1',
-            blend: { ftsWeight: 0.7, embeddingWeight: 0.3 },
-            providerConfig: null,
-          },
         },
-        embedDocuments: async () => [new Float32Array([0.25, 0.5])],
+        embeddings: {
+          providerKind: 'local_transformers',
+          modelId: 'm1',
+          embedDocuments: async () => [new Float32Array([0.25, 0.5])],
+        },
         fetchDecryptedTranscriptPageAfterSeq: async ({ afterSeq }: { afterSeq: number }) =>
           allRows.filter((r) => r.seq > afterSeq) as any,
       });
 
       const embeddingMap = deep.loadEmbeddings({
-        provider: 'test',
+        provider: 'local_transformers',
         modelId: 'm1',
         keys: [{ sessionId: 'sess-1', seqFrom: 1, seqTo: 2 }],
       });
@@ -461,22 +456,17 @@ describe('syncDeepIndexForSessionsOnce', () => {
             failureBackoffBaseMs: 0,
             failureBackoffMaxMs: 0,
           },
-          embeddings: {
-            enabled: true,
-            mode: 'custom',
-            presetId: null,
-            providerKind: 'test',
-            modelId: 'm1',
-            blend: { ftsWeight: 0.7, embeddingWeight: 0.3 },
-            providerConfig: null,
-          },
         },
-        embedDocuments: async () => [new Float32Array([0.25, 0.5])],
+        embeddings: {
+          providerKind: 'local_transformers',
+          modelId: 'm1',
+          embedDocuments: async () => [new Float32Array([0.25, 0.5])],
+        },
         fetchDecryptedTranscriptPageAfterSeq: async () => [],
       });
 
       const embeddingMap = deep.loadEmbeddings({
-        provider: 'test',
+        provider: 'local_transformers',
         modelId: 'm1',
         keys: [{ sessionId: 'sess-1', seqFrom: 1, seqTo: 2 }],
       });

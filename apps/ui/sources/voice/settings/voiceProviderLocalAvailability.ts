@@ -3,7 +3,7 @@ import { Platform } from 'react-native';
 
 import { MachineLiveStreamRelayDisabledReasonSchema, readMachineLiveStreamRelayCaps } from '@happier-dev/protocol/features/payload/capabilities/machineLiveStreamCapabilities';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { getDefaultModelPackId, getModelPackCatalogEntry, resolveCanonicalModelPackId } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { getDefaultModelPackId, getModelPackCatalogEntry, resolveCanonicalModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { resolveMachineRpcRelayFallbackDecision, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import type {
@@ -13,7 +13,7 @@ import type {
 import type {
     MachineLiveStreamRelayDisabledReason} from '@happier-dev/protocol/features/payload/capabilities/machineLiveStreamCapabilities';
 import type {
-    ModelPackKind} from '@happier-dev/protocol/voice/modelPacks/manifest';
+    ModelPackKind} from '@happier-dev/protocol/modelPacks/manifest';
 import type {
     VoiceReadinessRole,
 } from '@happier-dev/protocol/voice/realtime/capabilities';

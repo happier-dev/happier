@@ -236,7 +236,7 @@ describe('public declarative voice model-pack authoring integration fixture', ()
         ?.filter(entry => entry.pluginId === pluginId)
         .map(entry => entry.definition)).toEqual(manifest.contributes.settings);
       expect(enabled.projection.settingsById).toHaveProperty(qualifiedSettingsId);
-      expect(enabled.projection.familiesById.voiceModelPacks?.entriesById).toHaveProperty(qualifiedPackId);
+      expect(enabled.projection.familiesById.modelPacks?.entriesById).toHaveProperty(qualifiedPackId);
       expect(enabled.catalog).toEqual([
         expect.objectContaining({
           status: 'available',
@@ -261,7 +261,7 @@ describe('public declarative voice model-pack authoring integration fixture', ()
       const disabled = await projectLoadedPlugins(fixture.happyHomeDir, fixture.controller);
 
       expect(disabled.projection.settingsById).not.toHaveProperty(qualifiedSettingsId);
-      expect(disabled.projection.familiesById.voiceModelPacks?.entriesById ?? {}).not.toHaveProperty(qualifiedPackId);
+      expect(disabled.projection.familiesById.modelPacks?.entriesById ?? {}).not.toHaveProperty(qualifiedPackId);
       expect(disabled.projection.familiesById.voiceProviders?.entriesById ?? {}).not.toHaveProperty(
         qualifiedVoiceProviderId,
       );

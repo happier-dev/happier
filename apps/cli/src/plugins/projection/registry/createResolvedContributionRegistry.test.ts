@@ -12,7 +12,6 @@ import {
 import { createResolvedContributionRegistry, resolveMergedContributionRegistry } from './createResolvedContributionRegistry';
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 import {
-  PluginContributesV2Schema,
   PluginManifestV2Schema,
   createPluginContributionIdentity,
 } from '@happier-dev/protocol';
@@ -123,40 +122,6 @@ describe('getResolvedContributionRegistry', () => {
     }))).toThrow("Duplicate UI renderer binding 'acme.review:renderer'");
   });
 
-  it('preserves declarative voice model packs through the resolved registry', () => {
-    const voiceModelPack = PluginContributesV2Schema.parse({ voiceModelPacks: [{
-      id: 'english-small', schemaVersion: 1, executionHosts: ['daemon'],
-      manifest: {
-        schemaVersion: 1, kind: 'stt_sherpa', model: 'english-small', version: '1.0.0',
-        runtime: {
-          family: 'sherpa_zipformer_streaming',
-          artifacts: {
-            encoder: { type: 'file', path: 'encoder.onnx' }, decoder: { type: 'file', path: 'decoder.onnx' },
-            joiner: { type: 'file', path: 'joiner.onnx' }, tokens: { type: 'file', path: 'tokens.txt' },
-          },
-          abiVersion: 1, minHostVersion: '1.0.0', platforms: ['darwin'], architectures: ['arm64'],
-        },
-        provenance: { source: 'https://models.example.test/english-small', publisher: 'Acme' },
-        license: { id: 'Apache-2.0', title: 'Apache License 2.0', url: 'https://models.example.test/license', requiresAcceptance: false },
-        files: ['encoder.onnx', 'decoder.onnx', 'joiner.onnx', 'tokens.txt'].map((path, index) => ({
-          path, url: `https://models.example.test/english-small/${path}`, sha256: String(index + 1).repeat(64), sizeBytes: 4,
-        })),
-      },
-    }] }).voiceModelPacks[0]!;
-    const common = {
-      provenance: 'external' as const,
-      source: { kind: 'path' as const },
-      pluginId: 'com.acme.voice',
-      manifestPath: '/plugins/com.acme.voice/plugin.json',
-      daemonEntryPath: '/plugins/com.acme.voice/daemon.js',
-    };
-    const registry = createResolvedContributionRegistry({
-      agents: [],       voiceModelPacks: [{ ...common, identity: createPluginContributionIdentity({ pluginId: common.pluginId, localId: voiceModelPack.id }), definition: voiceModelPack }],
-    });
-
-    expect(registry.voiceModelPacks).toHaveLength(1);
-    expect(registry.voiceProviders).toEqual([]);
-  });
   it('indexes provider contributions by qualified contribution identity without colliding local ids', () => {
     const providerDefinition = {
       v: 1 as const,

@@ -1,4 +1,4 @@
-import { parseModelPackManifest, type ModelPackKind, type ModelPackManifest } from '@happier-dev/protocol/voice/modelPacks/manifest';
+import { parseModelPackManifest, type ModelPackKind, type ModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 import { getOptionalHappierSherpaNativeModule } from '@happier-dev/sherpa-native';
 import { hashModelPackManifest, installModelPackWithHost, ModelPackInstallError, type ModelPackCoreProgress, type ModelPackPromotionPriorInstallV1 } from '@happier-dev/model-packs';
 

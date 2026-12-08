@@ -736,9 +736,10 @@ export const publicAuthoringDefinition: PublicAuthoringDefinition = {
             resourceId: 'i18n-en',
         }],
     },
-    voiceModelPacks: {
+    modelPacks: {
         'english-small': {
             schemaVersion: 1,
+            task: 'automatic-speech-recognition',
             executionHosts: ['daemon'],
             manifest: {
                 schemaVersion: 1,

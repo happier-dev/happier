@@ -1,3 +1,5 @@
+import type { LocalInferenceService } from './localInference.js';
+export type { LocalInferenceModel, LocalInferenceProgress, LocalInferenceRequest, LocalInferenceResult, LocalInferenceService, LocalInferenceStatus } from './localInference.js';
 import type { DatabaseWorktreeTargetV1 } from '../database/index.js';
 import type { DatabaseEnginesServiceV1 } from '../databaseEngines.js';
 /** @moduleRealm daemon */
@@ -361,6 +363,7 @@ export type PluginServiceId =
     | 'deploymentTelemetry'
     | 'databaseEngines'
     | 'worktreeEnvironment'
+    | 'localInference'
     | 'sessions'
     | 'resources'
     | 'mcp'
@@ -441,6 +444,7 @@ export interface PluginServices {
     readonly deploymentSource: DeploymentSourceMaterializationPortV1;
     readonly deploymentExecEnv: DeploymentExecEnvPortV1;
     readonly databaseEngines?: DatabaseEnginesServiceV1;
+    readonly localInference?: LocalInferenceService;
     readonly worktreeEnvironment?: WorktreeEnvironmentServiceV1;
     readonly deploymentDatabases?: DeploymentDatabasesServiceV1;
     readonly deploymentTelemetry: DeploymentTelemetryServiceV1;

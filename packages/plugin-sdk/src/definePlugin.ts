@@ -996,9 +996,9 @@ export type DefinePluginInput<
             PluginContributionLocalId,
             Omit<NonNullable<NonNullable<PluginManifest['contributes']>['systemTools']>[number], 'id'>
         >>;
-        voiceModelPacks?: Readonly<Record<
+        modelPacks?: Readonly<Record<
             PluginContributionLocalId,
-            Omit<NonNullable<NonNullable<PluginManifest['contributes']>['voiceModelPacks']>[number], 'id'>
+            Omit<NonNullable<NonNullable<PluginManifest['contributes']>['modelPacks']>[number], 'id'>
         >>;
         openableContentViewers?: Readonly<Record<
             PluginContributionLocalId,
@@ -2445,7 +2445,7 @@ const LANGUAGE_SERVERS_ADAPTER = descriptorFamilyAdapter('languageServers');
 const MACHINE_PROVISIONERS_ADAPTER = descriptorFamilyAdapter('machineProvisioners');
 const ACCESS_PROVIDERS_ADAPTER = descriptorFamilyAdapter('accessProviders');
 const SYSTEM_TOOLS_ADAPTER = descriptorFamilyAdapter('systemTools');
-const VOICE_MODEL_PACKS_ADAPTER = descriptorFamilyAdapter('voiceModelPacks');
+const MODEL_PACKS_ADAPTER = descriptorFamilyAdapter('modelPacks');
 const OPENABLE_CONTENT_VIEWERS_ADAPTER = descriptorFamilyAdapter('openableContentViewers');
 function isPluginAccountCollectionAuthorRecord(
     value: unknown,
@@ -2668,7 +2668,7 @@ export const DEFINE_PLUGIN_FAMILY_POLICY_V2 = Object.freeze({
     machineProvisioners: { classification: 'descriptor-only', authorKey: 'machineProvisioners', inputShape: 'descriptor', adapter: MACHINE_PROVISIONERS_ADAPTER },
     accessProviders: { classification: 'descriptor-only', authorKey: 'accessProviders', inputShape: 'descriptor', adapter: ACCESS_PROVIDERS_ADAPTER },
     systemTools: { classification: 'descriptor-only', authorKey: 'systemTools', inputShape: 'descriptor', adapter: SYSTEM_TOOLS_ADAPTER },
-    voiceModelPacks: { classification: 'descriptor-only', authorKey: 'voiceModelPacks', inputShape: 'descriptor', adapter: VOICE_MODEL_PACKS_ADAPTER },
+    modelPacks: { classification: 'descriptor-only', authorKey: 'modelPacks', inputShape: 'descriptor', adapter: MODEL_PACKS_ADAPTER },
     openableContentViewers: { classification: 'descriptor-only', authorKey: 'openableContentViewers', inputShape: 'descriptor', adapter: OPENABLE_CONTENT_VIEWERS_ADAPTER },
     accountCollections: { classification: 'descriptor-only', authorKey: 'accountCollections', inputShape: 'descriptor', adapter: ACCOUNT_COLLECTIONS_ADAPTER },
     daemonDatabases: { classification: 'descriptor-only', authorKey: 'daemonDatabases', inputShape: 'descriptor', adapter: DAEMON_DATABASES_ADAPTER },

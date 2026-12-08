@@ -125,19 +125,19 @@ type WorkActionContext = Pick<PluginInvocationContext, 'signal'> & {
 };
 
 /** The Artifact owner opens the selected body and passes its decoded Blob to the local caller. */
-export async function openDesignWorkContent(context: WorkActionContext, artifactId: string, options?: DesignPackageReadOptionsV1) {
-    const { artifact, bytes } = await openDesignArtifact(context, artifactId);
+export async function openDesignWorkContent(context: WorkActionContext, artifactId: string, options?: DesignPackageReadOptionsV1, expectedHomeServerId?: string) {
+    const { artifact, bytes } = await openDesignArtifact(context, artifactId, undefined, expectedHomeServerId);
     return decodeDesignWorkContent(artifact, bytes, options);
 }
 
 export async function openDesignArtifact(context: WorkActionContext, artifactId: string,
-    selected?: { bodyVersion: number; headerVersion?: number }) {
+    selected?: { bodyVersion: number; headerVersion?: number }, expectedHomeServerId?: string) {
     let bytes: Uint8Array | undefined;
     const { artifact } = completed(await context.services.actions.execute('artifact.get', {
         artifactId, ...(selected ? { revision: selected } : {}),
     }, {
         signal: context.signal,
-        artifactBinaryTransfer: { opened: (id, value) => { if (id === artifactId) bytes = value; } },
+        artifactBinaryTransfer: { expectedHomeServerId, opened: (id, value) => { if (id === artifactId) bytes = value; } },
     }));
     if (!artifact) fail('design_content_unavailable', 'The Design Artifact could not be opened.');
     return { artifact, bytes };
@@ -229,9 +229,10 @@ export async function save(context: PluginAccountActionContext, basis: WorkMutat
 }
 
 function designPackageUpload(context: WorkActionContext, artifactId: string, bytes: Uint8Array,
-    expectedRevision?: OpenArtifactWork['artifact']['revision']) {
+    expectedRevision?: OpenArtifactWork['artifact']['revision'], expectedHomeServerId?: string) {
     const uploadHandle = globalThis.crypto.randomUUID();
     const artifactBinaryTransfer: NonNullable<import('@happier-dev/plugin-sdk/actions').ActionExecutionOptions['artifactBinaryTransfer']> = {
+        expectedHomeServerId,
         consume(input) {
             if (context.signal.aborted || input.artifactId !== artifactId || input.uploadHandle !== uploadHandle
                 || (input.expectedRevision !== expectedRevision
@@ -245,8 +246,8 @@ function designPackageUpload(context: WorkActionContext, artifactId: string, byt
     return { uploadHandle, options: { signal: context.signal, artifactBinaryTransfer } };
 }
 
-export async function saveDesignPackageContent(context: WorkActionContext, artifact: OpenArtifactWork['artifact'], bytes: Uint8Array, title?: string) {
-    const { uploadHandle, options } = designPackageUpload(context, artifact.artifactId, bytes, artifact.revision);
+export async function saveDesignPackageContent(context: WorkActionContext, artifact: OpenArtifactWork['artifact'], bytes: Uint8Array, title?: string, expectedHomeServerId?: string) {
+    const { uploadHandle, options } = designPackageUpload(context, artifact.artifactId, bytes, artifact.revision, expectedHomeServerId);
     return completed(await context.services.actions.execute('artifact.update', {
         artifactId: artifact.artifactId, expectedRevision: artifact.revision, uploadHandle,
         header: { ...artifact.header, ...(title === undefined ? {} : { title }) },

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { setPreferredLanguageFromSettings } from '@/text';
 import { preloadTranslations } from '@/text/i18n';
-import { getDefaultModelPackId, listModelPackCatalogEntries } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { getDefaultModelPackId, listModelPackCatalogEntries } from '@happier-dev/protocol/modelPacks/catalog';
 
 import { getSherpaStreamingSttPackOptions, getSherpaSttPackOptions } from './sherpaStreamingSttPacks';
 

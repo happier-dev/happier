@@ -28,19 +28,6 @@ vi.mock('@huggingface/transformers', () => ({
   },
 }));
 
-function createPresetOperationalSettings() {
-  const settings = resolveOperationalMemoryEmbeddingsSettings({
-    mode: 'preset',
-    presetId: 'balanced',
-    custom: null,
-    blend: { ftsWeight: 0.7, embeddingWeight: 0.3 },
-  });
-  if (!settings) {
-    throw new Error('expected preset embeddings settings to resolve');
-  }
-  return settings;
-}
-
 function createRemoteOperationalSettings() {
   const settings = resolveOperationalMemoryEmbeddingsSettings({
     mode: 'custom',
@@ -148,7 +135,7 @@ describe('resolveEmbeddingsProvider', () => {
     const { logger } = await import('@/ui/logger');
     const warning = vi.spyOn(logger, 'warn').mockImplementation(() => {});
 
-    const resolution = await resolveEmbeddingsProvider({ settings: createPresetOperationalSettings(), cacheDir: '/tmp/happier-memory-embeddings-test' });
+    const resolution = await resolveEmbeddingsProvider({ settings: createCustomLocalOperationalSettings(null), cacheDir: '/tmp/happier-memory-embeddings-test' });
 
     expect(resolution.provider).toBeNull();
     expect(resolution.runtimeState).toBe('error');
@@ -158,33 +145,18 @@ describe('resolveEmbeddingsProvider', () => {
   });
 
   it('retries provider initialization after a previous failure', async () => {
-    const { createEmbeddingsProviderCache, resolveEmbeddingsProvider } = await import('./resolveEmbeddingsProvider');
-    const cache = createEmbeddingsProviderCache();
+    const { resolveEmbeddingsProvider } = await import('./resolveEmbeddingsProvider');
 
     transformersState.failPipelineInit = true;
-    const failed = await resolveEmbeddingsProvider({ settings: createPresetOperationalSettings(), cacheDir: '/tmp/happier-memory-embeddings-test', cache });
+    const failed = await resolveEmbeddingsProvider({ settings: createCustomLocalOperationalSettings(null), cacheDir: '/tmp/happier-memory-embeddings-test' });
 
     transformersState.failPipelineInit = false;
-    const recovered = await resolveEmbeddingsProvider({ settings: createPresetOperationalSettings(), cacheDir: '/tmp/happier-memory-embeddings-test', cache });
+    const recovered = await resolveEmbeddingsProvider({ settings: createCustomLocalOperationalSettings(null), cacheDir: '/tmp/happier-memory-embeddings-test' });
 
     expect(failed.provider).toBeNull();
     expect(failed.runtimeState).toBe('error');
     expect(recovered.provider).not.toBeNull();
     expect(recovered.runtimeState).toBe('ready');
-  });
-
-  it('retires cached provider closures with their owning worker lifecycle', async () => {
-    const { createEmbeddingsProviderCache, resolveEmbeddingsProvider } = await import('./resolveEmbeddingsProvider');
-    const cache = createEmbeddingsProviderCache();
-    const settings = createPresetOperationalSettings();
-
-    const first = await resolveEmbeddingsProvider({ settings, cacheDir: '/tmp/happier-memory-embeddings-test', cache });
-    const reused = await resolveEmbeddingsProvider({ settings, cacheDir: '/tmp/happier-memory-embeddings-test', cache });
-    expect(reused.provider).toBe(first.provider);
-
-    cache.clear();
-    const replacement = await resolveEmbeddingsProvider({ settings, cacheDir: '/tmp/happier-memory-embeddings-test', cache });
-    expect(replacement.provider).not.toBe(first.provider);
   });
 
   it('preserves tensor tolist binding when extracting embeddings', async () => {
@@ -201,7 +173,7 @@ describe('resolveEmbeddingsProvider', () => {
 
     const { resolveEmbeddingsProvider } = await import('./resolveEmbeddingsProvider');
 
-    const resolution = await resolveEmbeddingsProvider({ settings: createPresetOperationalSettings(), cacheDir: '/tmp/happier-memory-embeddings-test' });
+    const resolution = await resolveEmbeddingsProvider({ settings: createCustomLocalOperationalSettings(null), cacheDir: '/tmp/happier-memory-embeddings-test' });
 
     await expect(resolution.provider?.embedDocuments(['hello'])).resolves.toEqual([new Float32Array([0.5, 0.25])]);
   });
@@ -226,7 +198,7 @@ describe('resolveEmbeddingsProvider', () => {
       resolveCliRuntimeAssetPath: (...segments: string[]) => join(runtimeRoot as string, ...segments),
     }));
 
-    const { importTransformersModuleWithFallback } = await import('./resolveEmbeddingsProvider');
+    const { importTransformersModuleWithFallback } = await import('@/daemon/inference/tasks/loadTransformersRuntime');
 
     const runtimeImport = vi.fn(async () => ({
       env: {},
@@ -271,7 +243,7 @@ describe('resolveEmbeddingsProvider', () => {
       resolveCliRuntimeAssetPath: (...segments: string[]) => join(runtimeRoot as string, ...segments),
     }));
 
-    const { importTransformersModuleWithFallback } = await import('./resolveEmbeddingsProvider');
+    const { importTransformersModuleWithFallback } = await import('@/daemon/inference/tasks/loadTransformersRuntime');
 
     const runtimeImport = vi.fn(async () => ({
       env: {},
@@ -315,7 +287,7 @@ describe('resolveEmbeddingsProvider', () => {
       resolveCliRuntimeAssetPath: (...segments: string[]) => join(runtimeRoot as string, ...segments),
     }));
 
-    const { createFeatureExtractionPipelineWithFallback } = await import('./resolveEmbeddingsProvider');
+    const { createFeatureExtractionPipelineWithFallback } = await import('./createLocalTransformersEmbeddingsProvider');
 
     const runtimeImport = vi.fn(async () => ({
       env: {},
@@ -367,7 +339,7 @@ describe('resolveEmbeddingsProvider', () => {
       resolveCliRuntimeAssetPath: (...segments: string[]) => join(runtimeRoot as string, ...segments),
     }));
 
-    const { createFeatureExtractionPipelineWithFallback } = await import('./resolveEmbeddingsProvider');
+    const { createFeatureExtractionPipelineWithFallback } = await import('./createLocalTransformersEmbeddingsProvider');
 
     const runtimeImport = vi.fn(async (moduleUrl: string) => {
       if (moduleUrl.includes('/scripts/runtime/loadTransformersFromRuntime.mjs')) {
@@ -539,7 +511,7 @@ describe('resolveEmbeddingsProvider', () => {
     );
   });
 
-  it('refreshes the cached remote provider when the API key changes', async () => {
+  it('uses the API key from the supplied remote configuration', async () => {
     const fetchMock = vi.fn(async () => ({
       ok: true,
       json: async () => ({
@@ -548,11 +520,9 @@ describe('resolveEmbeddingsProvider', () => {
     }));
     vi.stubGlobal('fetch', fetchMock);
 
-    const { createEmbeddingsProviderCache, resolveEmbeddingsProvider } = await import('./resolveEmbeddingsProvider');
-    const cache = createEmbeddingsProviderCache();
+    const { resolveEmbeddingsProvider } = await import('./resolveEmbeddingsProvider');
 
     const first = await resolveEmbeddingsProvider({
-      cache,
       settings: createRemoteOperationalSettings(),
       cacheDir: '/tmp/happier-memory-embeddings-test',
       settingsSecretsReadKeys: [],
@@ -576,7 +546,6 @@ describe('resolveEmbeddingsProvider', () => {
     }
 
     const second = await resolveEmbeddingsProvider({
-      cache,
       settings: secondSettings,
       cacheDir: '/tmp/happier-memory-embeddings-test',
       settingsSecretsReadKeys: [],
@@ -623,12 +592,10 @@ describe('resolveEmbeddingsProvider', () => {
     );
   });
 
-  it('refreshes the cached local provider when custom query prefixes change', async () => {
-    const { createEmbeddingsProviderCache, resolveEmbeddingsProvider } = await import('./resolveEmbeddingsProvider');
-    const cache = createEmbeddingsProviderCache();
+  it('uses the query prefix from the supplied local configuration', async () => {
+    const { resolveEmbeddingsProvider } = await import('./resolveEmbeddingsProvider');
 
     const first = await resolveEmbeddingsProvider({
-      cache,
       settings: createCustomLocalOperationalSettings('query: '),
       cacheDir: '/tmp/happier-memory-embeddings-test',
     });
@@ -636,7 +603,6 @@ describe('resolveEmbeddingsProvider', () => {
     expect(transformersState.lastInputs[0]).toBe('query:hello');
 
     const second = await resolveEmbeddingsProvider({
-      cache,
       settings: createCustomLocalOperationalSettings('search: '),
       cacheDir: '/tmp/happier-memory-embeddings-test',
     });

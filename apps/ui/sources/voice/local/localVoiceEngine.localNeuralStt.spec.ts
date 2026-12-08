@@ -7,7 +7,7 @@ import { StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/pr
 import { RawRecordSchema } from '@happier-dev/session-core/raw';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { VoiceLocalSttSchema } from '@/sync/domains/settings/voiceLocalSttSettings';
-import { parseModelPackManifest } from '@happier-dev/protocol/voice/modelPacks/manifest';
+import { parseModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 import { installVoiceWebRtcBrowserBoundary } from '@/dev/testkit/harness/voiceWebRtcHarness';
 import { resolveVoiceSurfaceState } from '@/components/voice/surface/resolveVoiceSurfaceState';
 import { waitForTestEvent } from '@/dev/testkit';

@@ -5,7 +5,7 @@ import 'fake-indexeddb/auto';
 
 import { createDeferred, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import { createVoiceSpeechOutputBoundary } from '@/dev/testkit/harness/voiceSpeechOutputBoundary';
-import { KOKORO_DEFAULT_TTS_PACK_ID } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { KOKORO_DEFAULT_TTS_PACK_ID } from '@happier-dev/protocol/modelPacks/catalog';
 vi.mock('socket.io-client', async original =>
   (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 const boundary = createVoiceSpeechOutputBoundary({ getAccount: () => {

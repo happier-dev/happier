@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
-import { listModelPackCatalogEntries } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { listModelPackCatalogEntries } from '@happier-dev/protocol/modelPacks/catalog';
 import {
     DaemonVoiceInferenceModelStatusSchema, DaemonVoiceInferenceModelsListResponseSchema,
     DaemonVoiceInferenceModelsStatusResponseSchema, DaemonVoiceInferenceModelsInstallResponseSchema,
@@ -188,7 +188,7 @@ describe('useDaemonVoiceModelCatalogState', () => {
         const wait = createDeferred<ReturnType<typeof modelStatus>>();
         const waitSignals: AbortSignal[] = [];
         respond = (request, context) => {
-            if (request.method.endsWith(RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_STATUS)
+            if (request.method.endsWith(RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS)
                 && request.params && typeof request.params === 'object' && 'waitForInstallChange' in request.params) {
                 waitSignals.push(context.signal);
                 return wait.promise;

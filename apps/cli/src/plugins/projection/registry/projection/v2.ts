@@ -48,7 +48,7 @@ import { collectResolvedGeneratedReactNativeClientContributionArtifactOwners } f
 import { pluginBrowserProjectionFamily } from '../browser';
 import { providerProjectionFamily } from '../providers';
 import { connectedAccountProjectionFamily } from '../connectedAccounts';
-import { voiceModelPackProjectionFamily, voiceProviderProjectionFamily } from '../voiceDeclarations';
+import { voiceProviderProjectionFamily } from '../voiceDeclarations';
 import { rolesProjectionFamily } from '../roles';
 import { systemToolsProjectionFamily } from '../systemTools';
 import { workflowsProjectionFamily } from '../workflows';
@@ -1266,7 +1266,6 @@ export function buildPluginProjectionV2(params: Readonly<{
         mcpProjectionFamily,
         pluginUiProjectionFamily,
         pluginBrowserProjectionFamily,
-        voiceModelPackProjectionFamily,
         rolesProjectionFamily,
         systemToolsProjectionFamily,
         workflowsProjectionFamily,

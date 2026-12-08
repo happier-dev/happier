@@ -55,7 +55,6 @@ import type {
   PluginManagedDependencyContributionV2,
   ScmBackendContribution,
   ProviderContributionV1,
-  VoiceModelPackContributionV1,
   VoiceProviderContribution,
   NormalizedPluginAccountCollectionContractV1,
   PluginCollectionMigrationArtifactReferenceV1,
@@ -219,7 +218,6 @@ export type PluginContributionRegistry = Readonly<{
   managedDependencies: readonly PluginOwnedContribution<PluginManagedDependencyContributionV2>[];
   systemTools: readonly PluginOwnedContribution<PluginSystemToolContributionV1>[];
   requestInterceptors: readonly PluginOwnedContribution<PluginRequestInterceptorContributionV1>[];
-  voiceModelPacks: readonly PluginOwnedContribution<VoiceModelPackContributionV1>[];
   voiceProviders: readonly PluginOwnedVoiceProviderContribution[];
   accountCollections: readonly PluginOwnedAccountCollectionContribution[];
   pluginContributionPoints: readonly PluginOwnedContributionPoint[];
@@ -459,7 +457,6 @@ export function projectPluginContributionRegistry(params: Readonly<{
   const managedDependencies: PluginOwnedContribution<PluginManagedDependencyContributionV2>[] = [];
   const systemTools: PluginOwnedContribution<PluginSystemToolContributionV1>[] = [];
   const requestInterceptors: PluginOwnedContribution<PluginRequestInterceptorContributionV1>[] = [];
-  const voiceModelPacks: PluginOwnedContribution<VoiceModelPackContributionV1>[] = [];
   const voiceProviders: PluginOwnedVoiceProviderContribution[] = [];
   const accountCollections: PluginOwnedAccountCollectionContribution[] = [];
   const pluginContributionPoints: PluginOwnedContributionPoint[] = [];
@@ -1291,19 +1288,6 @@ export function projectPluginContributionRegistry(params: Readonly<{
       });
     }
 
-    for (const definition of readSemanticDefinitions<VoiceModelPackContributionV1>('voiceModelPacks')) {
-      voiceModelPacks.push({
-        pluginId: plugin.pluginId,
-        identity: createPluginContributionIdentity({ pluginId: plugin.pluginId, localId: definition.id }),
-        pluginRootPath: plugin.pluginRootPath,
-        manifestPath: plugin.manifestPath,
-        daemonEntryPath: plugin.daemonEntryPath,
-        devDaemonEntryPath: plugin.devDaemonEntryPath,
-        sourceSpec: plugin.sourceSpec,
-        definition,
-      });
-    }
-
     for (const definition of readSemanticDefinitions<VoiceProviderContribution>('voiceProviders')) {
       voiceProviders.push({
         pluginId: plugin.pluginId,
@@ -1387,7 +1371,6 @@ export function projectPluginContributionRegistry(params: Readonly<{
     managedDependencies: Object.freeze(managedDependencies),
     systemTools: Object.freeze(systemTools),
     requestInterceptors: Object.freeze(requestInterceptors),
-    voiceModelPacks: Object.freeze(voiceModelPacks),
     voiceProviders: Object.freeze(voiceProviders),
     accountCollections: Object.freeze(accountCollections),
     pluginContributionPoints: Object.freeze(pluginContributionPoints),

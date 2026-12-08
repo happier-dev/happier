@@ -49,7 +49,6 @@ import type {
     ResolvedUiSettingsPageV2Contribution,
     ResolvedUiTranslationBundleV2Contribution,
     ResolvedActivationTarget,
-    ResolvedVoiceModelPackContribution,
     ResolvedVoiceProviderContribution,
     ResolvedPluginContributionPointDeclaration,
     ResolvedTargetedPluginContributionDeclaration,
@@ -238,7 +237,6 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
     const scmBackends = scmBackendsResult.backends;
     const connectedAccountDescriptors = Object.freeze([...(inputs.connectedAccountDescriptors ?? [])].sort(compareConnectedAccountDescriptorContributes));
     const requestInterceptors = Object.freeze([...(inputs.requestInterceptors ?? [])].sort(compareRequestInterceptorContributes));
-    const voiceModelPacks = Object.freeze([...(inputs.voiceModelPacks ?? [])].sort(compareVoiceModelPackContributes));
     const roles = Object.freeze([...(inputs.roles ?? [])].sort((left, right) =>
         buildQualifiedPluginContributionKey(left.identity).localeCompare(buildQualifiedPluginContributionKey(right.identity))));
     const workflows = Object.freeze([...(inputs.workflows ?? [])].sort((left, right) =>
@@ -532,7 +530,6 @@ export function createResolvedContributionRegistry(inputs: ResolvedContributionI
         scmBackends,
         connectedAccountDescriptors,
         requestInterceptors,
-        voiceModelPacks,
         roles,
         workflows,
         botTemplates,
@@ -1100,7 +1097,6 @@ export function createMergedContributionRegistry(
         scmHostingProviders: Object.freeze([...(builtIn.scmHostingProviders ?? []), ...(plugin.scmHostingProviders ?? [])]),
         scmBackends: Object.freeze([...(builtIn.scmBackends ?? []), ...(plugin.scmBackends ?? [])]),
         connectedAccountDescriptors: Object.freeze([...(builtIn.connectedAccountDescriptors ?? []), ...(plugin.connectedAccountDescriptors ?? [])]),
-        voiceModelPacks: Object.freeze([...(builtIn.voiceModelPacks ?? []), ...(plugin.voiceModelPacks ?? [])]),
         roles: Object.freeze([...(builtIn.roles ?? []), ...(plugin.roles ?? [])]),
         workflows: Object.freeze([...(builtIn.workflows ?? []), ...(plugin.workflows ?? [])]),
         botTemplates: Object.freeze([...(builtIn.botTemplates ?? []), ...(plugin.botTemplates ?? [])]),
@@ -1390,14 +1386,6 @@ function compareConnectedAccountDescriptorContributes(
     right: ResolvedConnectedAccountDescriptorContribution,
 ): number {
     return left.definition.id.localeCompare(right.definition.id);
-}
-
-function compareVoiceModelPackContributes(
-    left: ResolvedVoiceModelPackContribution,
-    right: ResolvedVoiceModelPackContribution,
-): number {
-    return buildQualifiedPluginContributionKey(left.identity)
-        .localeCompare(buildQualifiedPluginContributionKey(right.identity));
 }
 
 function compareExecutionRunProfileContributes(

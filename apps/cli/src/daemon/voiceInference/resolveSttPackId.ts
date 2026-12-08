@@ -1,4 +1,4 @@
-import { getModelPackCatalogEntry, listModelPackCatalogEntries } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { getModelPackCatalogEntry, listModelPackCatalogEntries } from '@happier-dev/protocol/modelPacks/catalog';
 
 import { createVoiceInferenceError, normalizePackId } from './voiceInferenceWorker.shared';
 

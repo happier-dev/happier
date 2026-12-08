@@ -85,7 +85,6 @@ type RequestCancellationState = {
 };
 
 export function createVoiceInferenceWorkerExecution(params: VoiceInferenceExecutionDeps): Readonly<VoiceInferenceWorkerExecutionHandle & Readonly<{ abortAllRequests: () => Promise<void> }>> {
-  const paths = resolveVoiceInferencePaths();
   const ttsCancellationState = createRequestCancellationState();
   const sttCancellationState = createRequestCancellationState();
 
@@ -186,7 +185,7 @@ export function createVoiceInferenceWorkerExecution(params: VoiceInferenceExecut
   }
 
   async function assertTempUploadPath(filePath: string): Promise<void> {
-    const resolvedTempDir = await realpath(paths.tempDir);
+    const resolvedTempDir = await realpath(resolveVoiceInferencePaths().tempDir);
     const fileStats = await lstat(filePath).catch(() => {
       throw createVoiceInferenceError('invalid_audio_input', 'voice_inference_invalid_upload_path');
     });

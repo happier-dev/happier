@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { getDefaultModelPackId } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { getDefaultModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
 import { useSetting } from '@/sync/store/settingsReadHooks';
 import { parseLocalVoiceSttSettings, resolveLocalVoiceAdapterSettings } from '@/voice/local/localVoiceSettings';
 import { resolveLocalNeuralExecutionPolicy } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';

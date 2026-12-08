@@ -56,7 +56,7 @@ describe('quota presentation from the local Agent controller', () => {
         const machine = machineRpcWithServerScope.getMockImplementation();
         const session = sessionRpcWithServerScope.getMockImplementation();
         if (!machine || !session) throw new Error('Local Voice transport boundary unavailable');
-        machineRpcWithServerScope.mockImplementation(request => request.method === RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM
+        machineRpcWithServerScope.mockImplementation(request => request.method === RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM
             ? Promise.resolve(DaemonVoiceInferenceModelsWarmResponseSchema.parse({ ok: true, models: [] })) : machine(request));
         sessionRpcWithServerScope.mockImplementation(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ
             ? Promise.resolve(ExecutionRunTurnStreamReadResponseSchema.parse({

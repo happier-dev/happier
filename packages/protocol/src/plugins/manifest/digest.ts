@@ -9,5 +9,11 @@ export function computePluginManifestDigestV2(manifest: ParsedPluginManifestV2):
   // declaration projections cannot carry it; they compute their own identity.
   const precomputed = readPrecomputedDeclarationField(manifest, 'canonicalDeclarationDigest');
   if (precomputed && typeof precomputed.value === 'string' && isPluginUiArtifactDigestV1(precomputed.value)) return precomputed.value;
-  return computePluginUiArtifactSha256DigestV1(new TextEncoder().encode(createCanonicalJsonSigningInput(manifest)));
+  const { modelPacks, ...otherContributions } = manifest.contributes;
+  // Empty families and Voice packs without an explicit task existed before the
+  // rename. Preserve their exact declaration identity for stored claims.
+  const preimage = modelPacks?.every(pack => pack.task === undefined)
+    ? { ...manifest, contributes: { ...otherContributions, voiceModelPacks: modelPacks } }
+    : manifest;
+  return computePluginUiArtifactSha256DigestV1(new TextEncoder().encode(createCanonicalJsonSigningInput(preimage)));
 }

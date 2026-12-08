@@ -6,6 +6,7 @@ import { isAgentExternalSessionsFailureCode } from '@happier-dev/plugin-sdk/sess
 import { EXTERNAL_SESSIONS_INVOCATION_POLICY, type BoundedAgentExternalSessionsContribution } from '@/session/external/agentExternalSessionsInvocation';
 import type { AgentExternalSessionSource } from '@happier-dev/plugin-sdk/sessions/external';
 import type { DeepIndexDbHandle } from './deepIndex/deepIndexDb';
+import type { MemoryDocumentEmbeddingsProvider } from './deepIndex/embeddings/embeddingsProviderTypes';
 import type { SummaryShardIndexDbHandle } from './summaryShardIndexDb';
 import { logger } from '@/ui/logger';
 import { setImmediate } from 'node:timers/promises';
@@ -133,8 +134,7 @@ export async function syncExternalMemoryTranscriptOnce(input: Readonly<{
   settings: MemorySettingsV1;
   nowMs: number;
   signal: AbortSignal;
-  embedDocuments?: (texts: readonly string[], signal?: AbortSignal) => Promise<Float32Array[]>;
-  embeddings?: Readonly<{ providerKind: string; modelId: string }> | null;
+  embeddings?: MemoryDocumentEmbeddingsProvider;
 }>): Promise<'current' | 'more' | 'removed'> {
   input.signal.throwIfAborted();
   const sessionId = externalMemoryStorageId(input.source);
@@ -244,16 +244,16 @@ export async function syncExternalMemoryTranscriptOnce(input: Readonly<{
   // Text and opaque page progress belong to the source projection, not to
   // optional embedding-service custody. Stop during embeddings keeps both.
   input.db.setExternalSourceState({ sessionId, source: input.source, cursor: JSON.stringify(nextFrontier), nextOrdinal: nextOrdinal + semanticItems.length });
-  if (input.embedDocuments && input.embeddings) {
-    const chunks = input.db.listChunksWithoutEmbeddings({ sessionId, provider: input.embeddings.providerKind,
-      modelId: input.embeddings.modelId, limit: operation.maxItems });
+  if (input.embeddings) {
+    const { providerKind: provider, modelId, embedDocuments } = input.embeddings;
+    const chunks = input.db.listChunksWithoutEmbeddings({ sessionId, provider, modelId, limit: operation.maxItems });
     try {
-      const vectors = chunks.length ? await input.embedDocuments(chunks.map(chunk => chunk.text), input.signal) : [];
+      const vectors = chunks.length ? await embedDocuments(chunks.map(chunk => chunk.text), input.signal) : [];
       input.signal.throwIfAborted();
       if (vectors.length === chunks.length) chunks.forEach((chunk, index) => {
         const embedding = vectors[index];
         if (embedding instanceof Float32Array && embedding.length) input.db.upsertEmbedding({ ...chunk,
-          provider: input.embeddings!.providerKind, modelId: input.embeddings!.modelId, embedding, updatedAtMs: input.nowMs });
+          provider, modelId, embedding, updatedAtMs: input.nowMs });
       });
     } catch (error) {
       input.signal.throwIfAborted();

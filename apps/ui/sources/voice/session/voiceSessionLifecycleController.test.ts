@@ -1490,7 +1490,7 @@ describe('createVoiceSessionLifecycleController', () => {
             const incumbent = machineRpcWithServerScope.getMockImplementation();
             if (!incumbent) throw new Error('Actual local Voice Socket responder missing');
             machineRpcWithServerScope.mockImplementation((request: Readonly<{ method: string }>) => (
-                request.method === RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM
+                request.method === RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM
                     ? Promise.resolve(DaemonVoiceInferenceModelsWarmResponseSchema.parse({ ok: true, models: [] }))
                     : incumbent(request)
             ));

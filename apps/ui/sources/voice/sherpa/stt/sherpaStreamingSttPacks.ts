@@ -1,4 +1,4 @@
-import { getDefaultModelPackId, listModelPackCatalogEntries } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { getDefaultModelPackId, listModelPackCatalogEntries } from '@happier-dev/protocol/modelPacks/catalog';
 import { formatModelPackDisplayName } from '@/voice/modelPacks/formatDisplayName';
 import { t } from '@/text';
 import { z } from 'zod/mini';

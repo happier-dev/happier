@@ -6,9 +6,11 @@ import { TransferSessionIdSchema } from '../transfers/sessions/transferSessionId
 import {
   ModelPackKindSchema,
   ModelPackRuntimeFamilySchema,
+  ModelPackTaskSchema,
+  modelPackTaskMatchesKind,
   ModelPackVoiceCatalogEntrySchema,
-} from '../voice/modelPacks/manifest.js';
-import { VoiceModelPackIdentityV1Schema } from '../voice/modelPacks/identityV1.js';
+} from '../modelPacks/manifest.js';
+import { VoiceModelPackIdentityV1Schema } from '../modelPacks/identityV1.js';
 import { VOICE_RUNTIME_DAEMON_STT_PCM_FORMAT } from '../voice/runtimeConfig.js';
 import { VoiceSpeechDiagnosticsCaptureContextV1Schema } from '../voice/diagnostics.js';
 import { buildQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
@@ -125,6 +127,7 @@ export const DaemonVoiceInferenceModelStatusSchema = lazyZodSchema(() => z.objec
   /** Null is the built-in/legacy namespace; non-null is a structured public-plugin identity. */
   pluginIdentity: z._default(z.nullable(VoiceModelPackIdentityV1Schema), null),
   kind: ModelPackKindSchema,
+  task: z.optional(ModelPackTaskSchema),
   model: z.string().check(z.minLength(1)),
   version: z._default(z.nullable(z.string().check(z.minLength(1))), null),
   executionSupport: z.array(LocalNeuralExecutionSchema).check(z.minLength(1)),
@@ -149,6 +152,9 @@ export const DaemonVoiceInferenceModelStatusSchema = lazyZodSchema(() => z.objec
   /** Resolved explicit catalog default (or the first declared voice for legacy manifests). */
   defaultVoiceId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
 }).check(z.superRefine((status, ctx) => {
+  if (!modelPackTaskMatchesKind(status.kind, status.task)) {
+    ctx.addIssue({ code: 'custom', path: ['task'], message: 'Model-pack task must match its kind.' });
+  }
   if (status.pluginIdentity && buildQualifiedPluginContributionKey({
     pluginId: status.pluginIdentity.pluginId,
     localId: status.pluginIdentity.packId,

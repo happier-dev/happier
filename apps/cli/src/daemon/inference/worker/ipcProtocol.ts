@@ -19,8 +19,8 @@
  */
 
 import { DaemonVoiceInferenceAudioOutputSchema, DaemonVoiceInferenceModelRuntimeStateSchema, DaemonVoiceInferenceNormalizationDecisionSchema, DaemonVoiceInferenceSttStreamEventSchema, DaemonVoiceInferenceSttStreamPcmFormatSchema } from '@happier-dev/protocol/daemon/voiceInference';
-import { VoiceModelPackRuntimeV1Schema } from '@happier-dev/protocol/voice/modelPacks/contributionV1';
-import { VoiceModelPackSupportArtifactV1Schema } from '@happier-dev/protocol/voice/modelPacks/artifactRolesV1';
+import { VoiceModelPackRuntimeV1Schema } from '@happier-dev/protocol/modelPacks/contributionV1';
+import { VoiceModelPackSupportArtifactV1Schema } from '@happier-dev/protocol/modelPacks/artifactRolesV1';
 import type { DaemonVoiceInferenceAudioOutput, DaemonVoiceInferenceModelRuntimeState, DaemonVoiceInferenceNormalizationDecision, DaemonVoiceInferenceSttStreamEvent, DaemonVoiceInferenceSttStreamPcmFormat, ModelPackManifest, VoiceModelPackRuntimeV1, VoiceModelPackSupportArtifactV1 } from '@happier-dev/protocol';
 import { z } from 'zod/mini';
 import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -34,6 +34,7 @@ type VoiceInferenceWorkerPackContract = Readonly<{
 
 /** Daemon → child. Each method of the engine boundary maps to one request kind. */
 export type VoiceInferenceWorkerRequestFrame =
+  | Readonly<{ kind: 'run'; id: string; task: 'background-removal'; packId: string; inputPath: string; outputPath: string }>
   | (Readonly<{
       kind: 'warm'; id: string; packId: string; packDir: string; manifest: ModelPackManifest;
     }> & VoiceInferenceWorkerPackContract)
@@ -119,6 +120,7 @@ export type VoiceInferenceWorkerResponseFrame =
     }>;
 
 export type VoiceInferenceWorkerResultPayload =
+  | Readonly<{ kind: 'run' }>
   | Readonly<{ kind: 'warm' }>
   | Readonly<{ kind: 'prime' }>
   | Readonly<{ kind: 'release' }>
@@ -267,6 +269,7 @@ export function createVoiceInferenceWorkerFrameDecoder(
  * canonical audio-output and runtime-state schemas rather than re-describing them here.
  */
 const VoiceInferenceWorkerResultPayloadSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('run') }),
   z.object({ kind: z.literal('warm') }),
   z.object({ kind: z.literal('prime') }),
   z.object({ kind: z.literal('release') }),
@@ -344,6 +347,10 @@ const VoiceInferenceWorkerPackContractSchemaShape = {
 } as const;
 
 const VoiceInferenceWorkerRequestFrameSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('run'), id: z.string(), task: z.literal('background-removal'),
+    packId: z.string(), inputPath: z.string(), outputPath: z.string(),
+  }),
   z.object({
     kind: z.literal('warm'),
     id: z.string(),

@@ -1,6 +1,6 @@
 import { sha256 } from '@noble/hashes/sha2';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
-import type { ModelPackManifest } from '@happier-dev/protocol/voice/modelPacks/manifest';
+import type { ModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 
 import type { ModelPackHasher } from './installerCore.js';
 

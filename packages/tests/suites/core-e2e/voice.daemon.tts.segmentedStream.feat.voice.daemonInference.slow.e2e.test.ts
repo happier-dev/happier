@@ -190,7 +190,7 @@ describe('core e2e: daemon segmented TTS stream', () => {
             const install = DaemonVoiceInferenceModelsInstallResponseSchema.parse(
                 unwrapDataKeyRpcResult(
                     await machineRpc.call(
-                        `${seeded.machineId}:${RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_INSTALL}`,
+                        `${seeded.machineId}:${RPC_METHODS.DAEMON_INFERENCE_MODELS_INSTALL}`,
                         { packId: ttsPackId },
                         120_000,
                     ),

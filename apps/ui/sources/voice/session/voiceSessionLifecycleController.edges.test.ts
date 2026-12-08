@@ -178,7 +178,7 @@ describe('voice session lifecycle edge contracts', () => {
         let remoteStopEntered = false;
         const remoteStopStarted = createDeferred<void>();
         machineRpcWithServerScope.mockImplementation(async request => {
-            if (request.method === RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM) {
+            if (request.method === RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM) {
                 return DaemonVoiceInferenceModelsWarmResponseSchema.parse({ ok: true, models: [] });
             }
             if (request.method === RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_STREAM_START) {
@@ -318,7 +318,7 @@ describe('voice session lifecycle edge contracts', () => {
                 ok: false, errorCode: 'model_not_installed', error: 'Daemon model is not installed',
             }),
         ); });
-        machineRpcWithServerScope.mockImplementation(request => request.method === RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM
+        machineRpcWithServerScope.mockImplementation(request => request.method === RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM
             ? warm : incumbent(request));
         const voice = storage.getState().settings.voice;
         const config = readLocalConversationVoiceSettings(voice);
@@ -351,9 +351,9 @@ describe('voice session lifecycle edge contracts', () => {
             await controller.toggle(target);
             expect(controller.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
             expect(notes).toHaveLength(1);
-            await waitForLocalVoiceBoundaryEvent(`rpc:${RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM}`);
+            await waitForLocalVoiceBoundaryEvent(`rpc:${RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM}`);
             expect(machineRpcWithServerScope.mock.calls.some(([request]) =>
-                request.method === RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM)).toBe(true);
+                request.method === RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM)).toBe(true);
             const coordinator = localVoiceSpeechOutputBoundary.getAudioSessionCoordinator();
             if (!coordinator) throw new Error('Expected actual native audio session coordinator');
             expect(coordinator.getSnapshot().leaseCount).toBeGreaterThan(0);

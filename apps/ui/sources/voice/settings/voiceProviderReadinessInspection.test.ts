@@ -7,7 +7,7 @@ import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionAc
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { DaemonVoiceInferenceModelStatusSchema } from '@happier-dev/protocol/daemon/voiceInference';
-import { getDefaultModelPackId } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { getDefaultModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { SettingOperationContext } from '@/components/settings/catalog/settingDeclarations';
 

@@ -14,8 +14,8 @@ import { t } from '@/text';
 import { Modal } from '@/modal';
 import { Alert } from 'react-native';
 import { LocalVoiceTtsGroup } from './LocalVoiceTtsGroup';
-import { parseModelPackManifest } from '@happier-dev/protocol/voice/modelPacks/manifest';
-import { KOKORO_DEFAULT_TTS_PACK_ID } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { parseModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
+import { KOKORO_DEFAULT_TTS_PACK_ID } from '@happier-dev/protocol/modelPacks/catalog';
 const presentModalAlert = Modal.alert.bind(Modal);
 
 // The device speech SDK and authenticated speech/RPC transports are external

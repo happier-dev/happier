@@ -16,8 +16,6 @@ import {
 } from './voiceInferenceWorkerConfig';
 import type { RuntimeLoader } from './voiceInferenceWorker.shared';
 import type { DaemonPublicVoiceModelPackRuntime } from './publicModelPacks/runtime';
-import { reconcileModelPackPromotions } from './nodeModelPackInstallerHost';
-import { resolveVoiceInferencePaths } from './voiceInferencePaths';
 import type { HappierProcessRootSource } from '@/daemon/processes/roots/listHappierProcessRoots';
 
 export type VoiceInferenceWorkerHandle = Readonly<
@@ -47,25 +45,21 @@ export async function startVoiceInferenceWorker(params?: Readonly<{
 }>): Promise<VoiceInferenceWorkerHandle> {
   let abortAllRequests = async () => {};
 
-  // Recovery gates the first model operation: catalog/load observations must not race durable
-  // metadata and filesystem convergence.
-  if (params?.publicModelPacks) await params.publicModelPacks.ready();
-  else await reconcileModelPackPromotions(resolveVoiceInferencePaths().packsRootDir);
-
   // Selection: an explicit runtimeLoader always wins (used by tests and module overrides).
   // Otherwise the centralized isolation flag picks between the default in-process engine
   // and the forked-worker engine. Both implement the SAME VoiceInferenceRuntime interface,
   // so nothing downstream branches on the choice.
   const isolationMode = params?.isolationMode ?? resolveVoiceInferenceRuntimeIsolationMode();
-  const forkedHandle = params?.runtimeLoader || isolationMode !== 'forked'
+  const forkedHandle = params?.runtimeLoader
     ? null
     : createForkedVoiceInferenceRuntimeHandle({
       onWorkerProcess: params?.onForkedWorkerProcess,
     });
-  const runtimeLoader = params?.runtimeLoader ?? forkedHandle?.runtimeLoader;
+  const runtimeLoader = params?.runtimeLoader ?? (isolationMode === 'forked' ? forkedHandle?.runtimeLoader : undefined);
 
   const lifecycle = createVoiceInferenceWorkerLifecycle({
     runtimeLoader,
+    visionRuntime: forkedHandle?.visionRuntime,
     enforceCatalogRuntimeManifest: params?.runtimeLoader === undefined,
     now: params?.now,
     residencyMs: params?.residencyMs,

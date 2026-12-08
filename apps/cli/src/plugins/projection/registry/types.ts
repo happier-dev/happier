@@ -61,7 +61,6 @@ import type {
   PluginCollectionListExtensionV1,
   PluginUiViewV2,
   PluginUiTranslationBundleV2,
-  VoiceModelPackContributionV1,
   VoiceProviderContribution,
   NormalizedPluginAccountCollectionContractV1,
   PluginCollectionMigrationArtifactReferenceV1,
@@ -171,11 +170,6 @@ export type ResolvedComposerControlContribution = ResolvedTargetUiContribution<
 export type ResolvedComposerRegionContribution = ResolvedTargetUiContribution<
     PluginComposerRegionContributionV1
 >;
-export type ResolvedVoiceModelPackContribution = ResolvedTargetUiContribution<VoiceModelPackContributionV1> & Readonly<{
-    daemonEntryPath?: string | null;
-    devDaemonEntryPath?: string | null;
-    sourceSpec?: PluginSourceSpecV1;
-}>;
 export type ResolvedVoiceProviderContribution = ResolvedTargetUiContribution<VoiceProviderContribution> & Readonly<{
     pluginRootPath?: string;
     sourceSpec?: PluginSourceSpecV1;
@@ -904,7 +898,6 @@ export type ResolvedContributionInputs = Readonly<{
     scmHostingProviders?: readonly ResolvedScmHostingProviderContribution[];
     scmBackends?: readonly ResolvedScmBackendContribution[];
     connectedAccountDescriptors?: readonly ResolvedConnectedAccountDescriptorContribution[];
-    voiceModelPacks?: readonly ResolvedVoiceModelPackContribution[];
     voiceProviders?: readonly ResolvedVoiceProviderContribution[];
     accountCollections?: readonly ResolvedAccountCollectionContribution[];
     pluginContributionPoints?: readonly ResolvedPluginContributionPointDeclaration[];
@@ -985,7 +978,6 @@ export type ResolvedContributionRegistry = Readonly<{
     scmHostingProviders?: readonly ResolvedScmHostingProviderContribution[];
     scmBackends?: readonly ResolvedScmBackendContribution[];
     connectedAccountDescriptors?: readonly ResolvedConnectedAccountDescriptorContribution[];
-    voiceModelPacks?: readonly ResolvedVoiceModelPackContribution[];
     voiceProviders: readonly ResolvedVoiceProviderContribution[];
     accountCollections?: readonly ResolvedAccountCollectionContribution[];
     pluginContributionPoints?: readonly ResolvedPluginContributionPointDeclaration[];

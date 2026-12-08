@@ -707,6 +707,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   onMachineConnectionOnline?: () => void | Promise<void>;
   reconcileConnectedServicesProjection?: Parameters<ApiMachineClient['onConnectedServicesProjection']>[0];
   subscribeConnectedAccountInvalidations?: (listener: () => void) => () => void;
+  startSharedInferenceWorkerForMachine?: (machineId: string, accountId: string | null) => VoiceInferenceWorkerHandle;
   startVoiceInferenceWorkerForMachine: (machineId: string, accountId: string | null) => Promise<VoiceInferenceWorkerHandle | null>;
   getServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined;
   resolvePeerMediationTrustRoots?: () => readonly DirectRouteGrantTrustRoot[];
@@ -1119,10 +1120,20 @@ export async function bootstrapMachineSyncRuntime(
     // Role activation is the code-loading boundary: each active split role's entry loads by
     // import() here, before the changes carrier connects and before core RPC registration.
     // The role set's owner (P03-ROLES-POLICY) reconciles the same runtime on metadata changes.
+    const accountId = normalizeNonEmptyString(params.peerMediationMachineRpc?.accountId)
+      ?? (params.credentials ? readAccountIdFromToken(params.credentials.token) : null);
+    const sharedInferenceWorker = params.startSharedInferenceWorkerForMachine?.(params.machineId, accountId);
+    if (sharedInferenceWorker) {
+      const { registerMachineInferenceModelRpcHandlers } = await import('@/api/machine/rpcHandlers.inferenceModels');
+      registerMachineInferenceModelRpcHandlers({
+        rpcHandlerManager: connectedApiMachine.getMachineRoleRpcHandlerManager(),
+        worker: sharedInferenceWorker,
+      });
+    }
     const machineConnectionRoleContext = {
         machineId: params.machineId,
-        accountId: normalizeNonEmptyString(params.peerMediationMachineRpc?.accountId)
-          ?? (params.credentials ? readAccountIdFromToken(params.credentials.token) : null),
+        accountId,
+        ...(sharedInferenceWorker ? { ownsSharedInferenceWorker: false as const } : {}),
         startMemoryWorkerForMachine: params.startMemoryWorkerForMachine,
         startVoiceInferenceWorkerForMachine: params.startVoiceInferenceWorkerForMachine,
         memorySessionEvents: {

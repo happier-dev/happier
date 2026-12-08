@@ -8,11 +8,11 @@ import type {
 import type {
     MachineLiveStreamRelayDisabledReason} from '@happier-dev/protocol/features/payload/capabilities/machineLiveStreamCapabilities';
 import type {
-    ModelPackKind} from '@happier-dev/protocol/voice/modelPacks/manifest';
+    ModelPackKind} from '@happier-dev/protocol/modelPacks/manifest';
 import type {
     PeerLoopbackEndpointCandidateV1,
 } from '@happier-dev/protocol/machines/peer/mediation/loopbackEndpointV1';
-import { getDefaultModelPackId, listModelPackCatalogEntries } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { getDefaultModelPackId, listModelPackCatalogEntries } from '@happier-dev/protocol/modelPacks/catalog';
 import { parseAuthCredentials } from '@/auth/storage/tokenStorage';
 
 import { resolveVoiceProviderAvailability } from './resolveVoiceProviderAvailability';

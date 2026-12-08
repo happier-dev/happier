@@ -21,10 +21,10 @@ const remoteStatus = DaemonVoiceInferenceModelStatusSchema.parse({
     voices: [{ id: 'calm', title: 'Calm' }, { id: 'bright', title: 'Bright' }], defaultVoiceId: 'bright',
 });
 installSessionActionRpcBoundary(async request => {
-    if (request.method.endsWith(':daemon.voiceInference.models.list')) {
+    if (request.method.endsWith(':daemon.inference.models.list')) {
         return DaemonVoiceInferenceModelsListResponseSchema.parse({ ok: true, models: [remoteStatus] });
     }
-    if (request.method.endsWith(':daemon.voiceInference.models.status')) {
+    if (request.method.endsWith(':daemon.inference.models.status')) {
         return DaemonVoiceInferenceModelsStatusResponseSchema.parse({ ok: true, models: [] });
     }
     throw new Error(`Unexpected model catalog RPC: ${request.method}`);

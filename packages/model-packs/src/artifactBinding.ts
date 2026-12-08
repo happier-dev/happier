@@ -8,7 +8,7 @@
  * plugin files or a process-local runtime occurrence.
  */
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
-import { VoiceModelPackArtifactBindingV1Schema } from '@happier-dev/protocol/voice/modelPacks/artifactBindingV1';
+import { VoiceModelPackArtifactBindingV1Schema } from '@happier-dev/protocol/modelPacks/artifactBindingV1';
 import type { DevelopmentPluginSourceCustodyV1 } from '@happier-dev/protocol';
 
 export type VoiceModelPackArtifactBindingV1 =

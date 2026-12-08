@@ -2113,7 +2113,14 @@ export async function startDaemon(
         });
       }
     };
+    let localInference: Promise<import('@/daemon/inference/createLocalInferenceService').DaemonLocalInferenceService> | undefined;
+    const loadLocalInference = () => localInference ??= import('./inference/createLocalInferenceService')
+      .then(({ createLocalInferenceService }) => createLocalInferenceService(() => machineBootstrapRuntime?.readInferenceWorker() ?? null));
     const pluginRuntimeOwner = createDaemonPluginRuntimeOwner({
+      localInference: {
+        status: async (request) => (await loadLocalInference()).status(request),
+        run: async (...args) => (await loadLocalInference()).run(...args),
+      },
       automationEventWatcherTransport: {
         async openBroker(request, signal) {
           signal.throwIfAborted();
@@ -2883,7 +2890,7 @@ export async function startDaemon(
       resolveManagedProjectFilesSync: () => workspaceSyncRuntimeCustody.get()?.prepareManagedProjectFilesSync ?? null,
       resolveManagedProjectFilesSeed: () => workspaceSyncRuntimeCustody.get()?.prepareManagedProjectFilesSeed ?? null,
       resolveManagedProjectFilesBaseline: () => workspaceSyncRuntimeCustody.get()?.readManagedProjectFilesBaseline ?? null,
-      readHelperProcessRoots: () => [...roleActivations?.get('voice')?.worker.readProcessRoots() ?? [],
+      readHelperProcessRoots: () => [...machineBootstrapRuntime?.readInferenceWorker()?.readProcessRoots() ?? [],
         ...workspaceSyncRuntimeCustody.get()?.readProcessRoots() ?? []],
       readTerminalRequesterAttribution: terminalId => {
         const custody = apiMachineForSessions?.getFiniteTerminalSessions()?.getCustody(terminalId);
@@ -3720,7 +3727,7 @@ export async function startDaemon(
                   ...readTrackedSessions().map(session => session.cwd)] });
             },
             readRecordings: async () => recordingStorage.listStorageRecordings(),
-            readModelPackRuntime: async () => await roleActivations?.get('voice')?.worker.getPublicModelPacks().catch(() => null) ?? null,
+            readModelPackRuntime: async () => await machineBootstrapRuntime?.readInferenceWorker()?.getPublicModelPacks().catch(() => null) ?? null,
             readRecordingRuntime: () => recordingStorage,
             readSessionDraftPresence: async sessionId => {
               const tracked = [...trackedSessionsByKey.values()].find(session => session.happySessionId === sessionId);
@@ -5357,7 +5364,13 @@ export async function startDaemon(
       restartOnStaleVersionAndHeartbeat,
       connectedServiceRefreshLoopHandle,
       connectedServiceQuotasLoopHandle,
-      beforeShutdown,
+      beforeShutdown: async () => {
+        try {
+          await beforeShutdown();
+        } finally {
+          await machineBootstrapRuntime?.stopInferenceWorker();
+        }
+      },
       publicProfileRefreshHandle,
       apiMachine,
       closeDaemonMutationCustody: async () => {

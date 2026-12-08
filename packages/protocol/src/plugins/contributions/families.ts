@@ -48,7 +48,7 @@ export const PluginContributionFamilyV2Schema = z.enum([
   'promptAssets',
   'hooks',
   'requestInterceptors',
-  'voiceModelPacks',
+  'modelPacks',
   'voiceProviders',
   'backgroundServices',
   'machineRoles',

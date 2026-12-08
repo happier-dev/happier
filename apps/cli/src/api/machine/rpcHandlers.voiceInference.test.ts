@@ -24,7 +24,13 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { resolveVoiceInferencePaths } from '@/daemon/voiceInference/voiceInferencePaths';
 import { startVoiceInferenceWorker, type VoiceInferenceWorkerHandle } from '@/daemon/voiceInference/voiceInferenceWorker';
 import type { VoiceInferenceRuntime } from '@/daemon/voiceInference/voiceInferenceRuntimeTypes';
-import { registerMachineVoiceInferenceRpcHandlers } from './rpcHandlers.voiceInference';
+import { registerMachineInferenceModelRpcHandlers } from './rpcHandlers.inferenceModels';
+import { registerMachineVoiceInferenceRpcHandlers as registerVoiceRpc } from './rpcHandlers.voiceInference';
+
+function registerMachineVoiceInferenceRpcHandlers(params: Parameters<typeof registerVoiceRpc>[0]) {
+  registerMachineInferenceModelRpcHandlers({ rpcHandlerManager: params.rpcHandlerManager, worker: params.voiceInferenceWorker });
+  return registerVoiceRpc(params);
+}
 import { createDiagnosticsControllerWithRemovalFailure } from '../../daemon/voiceDiagnostics/controller.testkit';
 
 import { RpcHandlerManager } from '../rpc/RpcHandlerManager';
@@ -65,7 +71,7 @@ async function createLicensedPublicPack() {
   const manifestPath = join(packageRoot, '.happier-plugin', 'plugin.json');
   const ingested = ingestPluginManifestV2(JSON.parse(readFileSync(manifestPath, 'utf8')));
   if (!ingested.ok) throw new Error('invalid canonical Voice pack fixture');
-  const contribution = ingested.manifest.contributes?.voiceModelPacks?.[0];
+  const contribution = ingested.manifest.contributes?.modelPacks?.[0];
   if (!contribution) throw new Error('canonical Voice fixture lacks its pack');
   const assets = new Map<string, Uint8Array>();
   const files = contribution.manifest.files.map((file) => {
@@ -77,7 +83,7 @@ async function createLicensedPublicPack() {
   const pluginManifest = {
     ...ingested.manifest,
     engines: { happier: '>=0.2.0' },
-    contributes: { ...ingested.manifest.contributes, voiceModelPacks: [{
+    contributes: { ...ingested.manifest.contributes, modelPacks: [{
       ...contribution,
       manifest: {
         ...contribution.manifest,
@@ -243,8 +249,8 @@ describe('registerMachineVoiceInferenceRpcHandlers', () => {
     }, { publicModelPacks, now: () => 1 });
     await worker.warmModelPack(ttsPackId);
     const models = await worker.listModels();
-    expect(models.map((model) => model.packId)).toEqual([qualifiedPackId, ttsPackId, sttPackId]);
-    expect(models).toMatchObject([
+    expect(models.filter((model) => model.kind !== 'transformers_onnx').map((model) => model.packId)).toEqual([qualifiedPackId, ttsPackId, sttPackId]);
+    expect(models.filter((model) => model.kind !== 'transformers_onnx')).toMatchObject([
       { packId: qualifiedPackId, installState: 'not_installed', licenseReview: { accepted: false } },
       { packId: ttsPackId, installState: 'installed' },
       { packId: sttPackId, installState: 'installed' },
@@ -262,11 +268,11 @@ describe('registerMachineVoiceInferenceRpcHandlers', () => {
     }));
 
     const status = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_STATUS);
-    const modelsList = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_LIST);
-    const modelsStatus = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_STATUS);
-    const modelsInstall = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_INSTALL);
-    const modelsLicenseAccept = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_LICENSE_ACCEPT);
-    const modelsRemove = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_REMOVE);
+    const modelsList = getHandler(mgr, RPC_METHODS.DAEMON_INFERENCE_MODELS_LIST);
+    const modelsStatus = getHandler(mgr, RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS);
+    const modelsInstall = getHandler(mgr, RPC_METHODS.DAEMON_INFERENCE_MODELS_INSTALL);
+    const modelsLicenseAccept = getHandler(mgr, RPC_METHODS.DAEMON_INFERENCE_MODELS_LICENSE_ACCEPT);
+    const modelsRemove = getHandler(mgr, RPC_METHODS.DAEMON_INFERENCE_MODELS_REMOVE);
     const sttUploadInit = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_INIT);
     const sttUploadChunk = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_CHUNK);
     const sttUploadFinalize = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_STT_UPLOAD_FINALIZE);
@@ -296,12 +302,14 @@ describe('registerMachineVoiceInferenceRpcHandlers', () => {
     await expect(status?.({})).resolves.toEqual(expect.objectContaining({
       ok: true,
       serviceState: 'ready',
-      models,
+      models: models.filter(model => model.kind !== 'transformers_onnx'),
     }));
     await expect(modelsList?.({})).resolves.toEqual({ ok: true, models });
-    await expect(modelsStatus?.({ packIds: [ttsPackId] })).resolves.toEqual({ ok: true, models: [models[1]] });
+    await expect(modelsStatus?.({ packIds: [ttsPackId] })).resolves.toEqual({
+      ok: true, models: models.filter(model => model.packId === ttsPackId),
+    });
 
-    const review = models[0]!.licenseReview!;
+    const review = models.find(model => model.packId === qualifiedPackId)!.licenseReview!;
     const licenseBinding = {
       qualifiedPackId,
       pluginId: review.pluginId,
@@ -597,7 +605,7 @@ describe('registerMachineVoiceInferenceRpcHandlers', () => {
       voiceInferenceWorker: worker,
     }));
 
-    const warm = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM);
+    const warm = getHandler(mgr, RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM);
     expect(warm).toBeDefined();
 
     const requestLifetime = new AbortController();
@@ -945,7 +953,7 @@ describe('registerMachineVoiceInferenceRpcHandlers', () => {
       voiceInferenceWorker: worker,
     }));
 
-    const warm = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM);
+    const warm = getHandler(mgr, RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM);
 
     await expect(warm?.({ packIds: [ttsPackId] })).resolves.toEqual({
       ok: false,
@@ -972,7 +980,7 @@ describe('registerMachineVoiceInferenceRpcHandlers', () => {
       voiceInferenceWorker: worker,
     }));
 
-    const modelsStatus = getHandler(mgr, RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_STATUS);
+    const modelsStatus = getHandler(mgr, RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS);
 
     await expect(modelsStatus?.({ packIds: [ttsPackId] })).resolves.toEqual({
       ok: false,

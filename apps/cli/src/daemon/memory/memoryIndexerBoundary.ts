@@ -2,11 +2,12 @@ import type { LlmTaskRunnerChoiceV1 } from '@happier-dev/protocol/llm/tasks/llmT
 import type { AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
 import type { MemoryExternalTranscriptSourceV1 } from '@happier-dev/protocol/memory/memorySearch';
 import type { MemoryIndexSourceStatusV1, MemoryWorkerStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
-import type { SessionSummaryShardV1, SessionSynopsisV1 } from '@happier-dev/protocol';
+import type { MemoryEmbeddingsPresetId, SessionSummaryShardV1, SessionSynopsisV1 } from '@happier-dev/protocol';
 
 import type { MemorySettingsV1 } from '@/settings/memorySettings';
 import type { RawSessionListRow } from '@/session/transport/http/sessionsHttp';
 import type { DeepIndexDocumentEntry, DeepIndexDocumentIdentity } from './deepIndex/deepIndexDb';
+import type { MemoryQueryEmbedding } from './deepIndex/embeddings/embeddingsProviderTypes';
 import type { OperationalMemoryEmbeddingsDiagnostics } from './resolveOperationalMemoryEmbeddingsSettings';
 import type { MemoryExternalTranscriptSourcesSnapshot } from './externalTranscriptObservation';
 import type { MemoryInventorySessionEligibility } from './inventory/refreshMemoryInventory';
@@ -94,6 +95,13 @@ export type MemoryHintCommit = Readonly<{
   synopsisPayload: SessionSynopsisV1 | null;
 }>;
 
+export type MemoryEmbeddingPackAcquisition = Readonly<{
+  ok: true;
+  localPath: string;
+  runtimePath: string;
+  modelIdentity: string;
+}> | Readonly<{ ok: false; code: string }>;
+
 /** Functions bind transport lifetimes; their inputs/results are serializable. */
 export type MemoryIndexerConnection = Readonly<{
   applySettings(settings: MemorySettingsV1, signal?: AbortSignal): Promise<void>;
@@ -105,7 +113,7 @@ export type MemoryIndexerConnection = Readonly<{
   reconcileAccess(signal?: AbortSignal): Promise<void>;
   archive(change: Readonly<{ sessionId: string; archived: boolean }>, signal?: AbortSignal): Promise<void>;
   readExternalPage(request: Readonly<{ source: MemoryExternalTranscriptSourceV1; cursor?: string }>, signal?: AbortSignal): Promise<AgentExternalSessionsTranscriptPage | null>;
-  embedQuery(text: string, signal?: AbortSignal): Promise<readonly number[] | null>;
+  embedQuery(text: string, signal?: AbortSignal): Promise<MemoryQueryEmbedding<readonly number[]> | null>;
   indexDocuments(update: MemoryDocumentIndexUpdate, signal?: AbortSignal): Promise<void>;
   retryEmbeddings(signal?: AbortSignal): Promise<void>;
   /** Resolves only after all operations drain and every writer handle closes. */
@@ -116,6 +124,7 @@ export type MemoryIndexerHost = Readonly<{
   publish(snapshot: MemoryIndexerPublication): void;
   failed(error: unknown): void;
   settled?(): void;
+  acquireEmbeddingPack?(presetId: MemoryEmbeddingsPresetId, signal?: AbortSignal): Promise<MemoryEmbeddingPackAcquisition>;
   readExternalSources(refresh: boolean, signal: AbortSignal): Promise<MemoryExternalTranscriptSourcesSnapshot>;
   /** The Sessions first seen in this daemon lifetime that may hold a revision not yet applied to the index. */
   observeSessions(sessionIds: readonly string[]): Promise<readonly string[]>;

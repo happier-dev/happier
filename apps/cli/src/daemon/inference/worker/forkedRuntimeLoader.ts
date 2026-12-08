@@ -29,6 +29,7 @@ import { spawnVoiceInferenceWorkerChannel } from './spawnWorkerChannel';
 
 export type ForkedVoiceInferenceRuntimeHandle = Readonly<{
   /** The RuntimeLoader the worker lifecycle consumes (same shape as the in-process loader). */
+  visionRuntime: VoiceInferenceRuntime;
   runtimeLoader: RuntimeLoader;
   /** Retire the child for a model kind whose final resident model was released. */
   retire: (kind: ModelPackManifest['kind']) => Promise<void>;
@@ -64,8 +65,10 @@ export function createForkedVoiceInferenceRuntimeHandle(
         await ensureOptionalRuntime(INSTALLABLE_KEYS.LOCAL_VOICE_RUNTIME);
       }
     });
-  const channelFactory: VoiceInferenceWorkerChannelFactory = async () => {
-    const channel = await createChannel();
+  const channelFactory = async (family?: 'transformers_onnx') => {
+    const channel = await (family && !params?.channelFactory
+      ? spawnVoiceInferenceWorkerChannel(family)
+      : createChannel());
     try {
       params?.onWorkerProcess?.({
         pid: channel.pid,
@@ -88,9 +91,11 @@ export function createForkedVoiceInferenceRuntimeHandle(
   type WorkerSlot = {
     client: ForkedVoiceInferenceRuntimeClient | null;
     retirement: Promise<void> | null;
+    family?: 'transformers_onnx';
   };
   const recognition: WorkerSlot = { client: null, retirement: null };
   const synthesis: WorkerSlot = { client: null, retirement: null };
+  const vision: WorkerSlot = { client: null, retirement: null, family: 'transformers_onnx' };
   let runtimePrepared = false;
   let preparation: Promise<void> | null = null;
 
@@ -113,7 +118,7 @@ export function createForkedVoiceInferenceRuntimeHandle(
   ): Promise<T> {
     if (worker.retirement) await worker.retirement;
     worker.client ??= createForkedVoiceInferenceRuntimeClient({
-      channelFactory,
+      channelFactory: () => channelFactory(worker.family),
       onSnapshot: params?.onSnapshot,
       loggerDebug: params?.loggerDebug,
     });
@@ -134,8 +139,12 @@ export function createForkedVoiceInferenceRuntimeHandle(
   // Synchronous synthesis is cancelled by terminating its worker. Recognition
   // sessions must stay in a different child so that readout/barge-in cannot
   // destroy their native state. Both children use the existing supervisor.
-  const workerForKind = (kind: ModelPackManifest['kind']) => kind === 'stt_sherpa' ? recognition : synthesis;
+  const workerForKind = (kind: ModelPackManifest['kind']) => {
+    if (kind === 'transformers_onnx') return vision;
+    return kind === 'stt_sherpa' ? recognition : synthesis;
+  };
   const runtime: VoiceInferenceRuntime = {
+    runBackgroundRemoval: input => withClient(vision, client => client.runBackgroundRemoval!(input)),
     warmModel: input => withClient(workerForKind(input.manifest.kind), client => client.warmModel!(input)),
     primeModel: input => withClient(workerForKind(input.manifest.kind), client => client.primeModel!(input)),
     releaseModel: input => withClient(workerForKind(input.manifest.kind), client => client.releaseModel!(input)),
@@ -145,7 +154,8 @@ export function createForkedVoiceInferenceRuntimeHandle(
   };
 
   return {
-    readProcessRoots: (stopWorker) => [recognition, synthesis]
+    visionRuntime: runtime,
+    readProcessRoots: (stopWorker) => [recognition, synthesis, vision]
       .flatMap(worker => worker.client?.readProcessRoots(stopWorker) ?? []),
     retire: async (kind) => { await retire(workerForKind(kind)); },
     // One runtime facade; children spawn lazily on their first engine call.
@@ -154,7 +164,7 @@ export function createForkedVoiceInferenceRuntimeHandle(
       return runtime;
     },
     dispose: async () => {
-      await Promise.all([retire(recognition), retire(synthesis)]);
+      await Promise.all([retire(recognition), retire(synthesis), retire(vision)]);
     },
   };
 }

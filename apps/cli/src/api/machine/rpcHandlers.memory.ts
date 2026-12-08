@@ -270,9 +270,6 @@ export function registerMachineMemoryRpcHandlers(params: Readonly<{
       const deepPath = memoryWorker.getDeepDbPath();
       if (!deepPath) return { v: 1, ok: false, errorCode: 'memory_index_missing', error: 'memory_index_missing' };
       const embeddings = resolveOperationalMemoryEmbeddingsSettings(settings.embeddings);
-      const embedQuery = embeddings?.enabled && memoryWorker.embedQuery
-        ? async (text: string, signal?: AbortSignal) => await memoryWorker.embedQuery!(text, signal) ?? new Float32Array()
-        : undefined;
       return await searchTier2Memory({
         dbPath: deepPath,
         query,
@@ -282,7 +279,7 @@ export function registerMachineMemoryRpcHandlers(params: Readonly<{
         previewChars: settings.deep.previewChars,
         candidateLimit: settings.deep.candidateLimit,
         ...(embeddings ? { embeddings } : {}),
-        ...(embedQuery ? { embedQuery } : {}),
+        ...(memoryWorker.embedQuery ? { embedQuery: memoryWorker.embedQuery } : {}),
         signal, readers,
         ...(memoryWorker.resolveDocumentSearchScope ? { resolveDocuments: memoryWorker.resolveDocumentSearchScope } : {}),
       });

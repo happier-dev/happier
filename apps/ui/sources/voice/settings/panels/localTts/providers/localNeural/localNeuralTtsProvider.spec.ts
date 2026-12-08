@@ -9,7 +9,7 @@ import { createVoiceSettingsAccountTestHarness } from '../../../voiceSettingsAcc
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { parseModelPackManifest } from '@happier-dev/protocol/voice/modelPacks/manifest';
+import { parseModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 import { DaemonVoiceInferenceTtsStreamStartRequestSchema } from '@happier-dev/protocol/daemon/voiceInference';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 // These local speech tests never start the unavailable vendor web conversation SDK.

@@ -40,9 +40,10 @@
     "optional": []
   },
   "contributes": {
-    "voiceModelPacks": [
+    "modelPacks": [
       {
         "id": "zipformer-en-20m",
+        "task": "automatic-speech-recognition",
         "schemaVersion": 1,
         "executionHosts": [
           "daemon"

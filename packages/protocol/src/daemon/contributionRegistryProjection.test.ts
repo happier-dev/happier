@@ -413,6 +413,29 @@ describe('daemon contribution registry projection (wire)', () => {
     }).success).toBe(false);
   });
 
+  it('preserves installed plugin metadata when an older daemon still describes Voice model packs', () => {
+    const installedPackagesById = {
+      'acme.voice': { id: 'acme.voice', displayName: 'Acme Voice', enabled: true, source: { kind: 'bundled', locator: 'acme.voice' } },
+    };
+    const response = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+      protocolVersion: 1,
+      projection: {
+        v: 2,
+        generation: 1,
+        installedPackagesById,
+        familiesById: {
+          voiceModelPacks: {
+            family: 'voiceModelPacks', entriesById: {
+              'acme.voice/english': { id: 'acme.voice/english', pluginId: 'acme.voice', definition: { id: 'english' } },
+            },
+          },
+        },
+      },
+    });
+    expect(response.projection.installedPackagesById).toMatchObject(installedPackagesById);
+    expect(response.projection.familiesById).toEqual({});
+  });
+
   it('validates an optional full-describe content witness without changing legacy requests', () => {
     expect(DaemonContributionRegistryProjectionDescribeRequestSchema.parse({ machineId: 'machine' }))
       .toEqual({ machineId: 'machine' });

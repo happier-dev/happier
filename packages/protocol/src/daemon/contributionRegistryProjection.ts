@@ -3157,7 +3157,6 @@ const PluginProjectedMcpFamilyV2Schema = lazyZodSchema(() => projectedFamilySche
 const PluginProjectedAccountCollectionsFamilyV2Schema = lazyZodSchema(() => projectedFamilySchema('accountCollections', PluginProjectedAccountCollectionEntryV1Schema));
 const PluginProjectedUiFamilyV2Schema: ReturnType<typeof projectedFamilySchema<"pluginUi", typeof PluginProjectedUiEntryV2Schema>> = lazyZodSchema(() => projectedFamilySchema('pluginUi', PluginProjectedUiEntryV2Schema));
 const PluginProjectedBrowserFamilyV2Schema = lazyZodSchema(() => projectedFamilySchema('pluginBrowser', PluginProjectedBrowserEntryV2Schema));
-const PluginProjectedVoiceModelPacksFamilyV2Schema = lazyZodSchema(() => projectedFamilySchema('voiceModelPacks', PluginProjectedDefinitionEntryV2Schema));
 const PluginProjectedRolesFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('roles', PluginProjectedDefinitionEntryV2Schema));
 const PluginProjectedWorkflowsFamilyV1Schema = lazyZodSchema(() => projectedFamilySchema('workflows', PluginProjectedWorkflowEntryV1Schema));
 const PluginProjectedInputTypesFamilyV1Schema: ReturnType<typeof projectedFamilySchema<"inputTypes", typeof PluginProjectedInputTypeEntryV1Schema>> = lazyZodSchema(() => projectedFamilySchema('inputTypes', PluginProjectedInputTypeEntryV1Schema));
@@ -3200,7 +3199,6 @@ type PluginProjectedFamiliesByIdV2Shape = {
   accountCollections: z.ZodMiniOptional<typeof PluginProjectedAccountCollectionsFamilyV2Schema>;
   pluginUi: z.ZodMiniOptional<typeof PluginProjectedUiFamilyV2Schema>;
   pluginBrowser: z.ZodMiniOptional<typeof PluginProjectedBrowserFamilyV2Schema>;
-  voiceModelPacks: z.ZodMiniOptional<typeof PluginProjectedVoiceModelPacksFamilyV2Schema>;
   roles: z.ZodMiniOptional<typeof PluginProjectedRolesFamilyV1Schema>;
   workflows: z.ZodMiniOptional<typeof PluginProjectedWorkflowsFamilyV1Schema>;
   inputTypes: z.ZodMiniOptional<typeof PluginProjectedInputTypesFamilyV1Schema>;
@@ -3243,7 +3241,6 @@ const PluginProjectedFamiliesByIdV2Schema: z.ZodMiniDefault<
   accountCollections: z.optional(PluginProjectedAccountCollectionsFamilyV2Schema),
   pluginUi: z.optional(PluginProjectedUiFamilyV2Schema),
   pluginBrowser: z.optional(PluginProjectedBrowserFamilyV2Schema),
-  voiceModelPacks: z.optional(PluginProjectedVoiceModelPacksFamilyV2Schema),
   roles: z.optional(PluginProjectedRolesFamilyV1Schema),
   workflows: z.optional(PluginProjectedWorkflowsFamilyV1Schema),
   inputTypes: z.optional(PluginProjectedInputTypesFamilyV1Schema),
@@ -3286,7 +3283,6 @@ export const PluginProjectedFamilyV2Schema: z.ZodMiniUnion<readonly [
   typeof PluginProjectedAccountCollectionsFamilyV2Schema,
   typeof PluginProjectedUiFamilyV2Schema,
   typeof PluginProjectedBrowserFamilyV2Schema,
-  typeof PluginProjectedVoiceModelPacksFamilyV2Schema,
   typeof PluginProjectedRolesFamilyV1Schema,
   typeof PluginProjectedWorkflowsFamilyV1Schema,
   typeof PluginProjectedInputTypesFamilyV1Schema,
@@ -3325,7 +3321,6 @@ export const PluginProjectedFamilyV2Schema: z.ZodMiniUnion<readonly [
   PluginProjectedAccountCollectionsFamilyV2Schema,
   PluginProjectedUiFamilyV2Schema,
   PluginProjectedBrowserFamilyV2Schema,
-  PluginProjectedVoiceModelPacksFamilyV2Schema,
   PluginProjectedRolesFamilyV1Schema,
   PluginProjectedWorkflowsFamilyV1Schema,
   PluginProjectedInputTypesFamilyV1Schema,
@@ -3388,14 +3383,21 @@ export type PluginProjectionV2 = z.infer<typeof PluginProjectionV2Schema>;
  * no field is coerced and an omitted entry grants no execution authority.
  */
 function admitPluginProjectionV2(raw: unknown): ReturnType<typeof PluginProjectionV2Schema.safeParse> {
-  const parsed = PluginProjectionV2Schema.safeParse(raw);
-  if (parsed.success) return parsed;
   const record = (value: unknown): Record<string, unknown> | null => (
     value !== null && typeof value === 'object' && !Array.isArray(value)
       ? value as Record<string, unknown> : null
   );
-  const projection = record(raw);
-  const families = record(projection?.familiesById);
+  let projection = record(raw);
+  let families = record(projection?.familiesById);
+  // Older daemons can include Voice packs in general describe. Pack inventory
+  // has its own read now, so discard that predecessor family at this boundary.
+  if (projection && families && Object.hasOwn(families, 'voiceModelPacks')) {
+    const { voiceModelPacks: _legacyModelPacks, ...current } = families;
+    families = current;
+    projection = { ...projection, familiesById: families };
+  }
+  const parsed = PluginProjectionV2Schema.safeParse(projection ?? raw);
+  if (parsed.success) return parsed;
   const packages = record(projection?.installedPackagesById);
   if (!projection || !families || !packages) return parsed;
   const failures = new Map<string, Map<string, string[][]>>();

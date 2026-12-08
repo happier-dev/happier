@@ -9,6 +9,7 @@ import { openSummaryShardIndexReader } from './summaryShardIndexDb';
 import { openDeepIndexReader } from './deepIndex/deepIndexDb';
 import type { MemoryDocumentSearchScope } from './syncMemoryDocuments';
 import { rerankHitsWithEmbeddings } from './deepIndex/embeddings/rerankHitsWithEmbeddings';
+import type { MemoryQueryEmbedding } from './deepIndex/embeddings/embeddingsProviderTypes';
 
 function trimToMaxChars(text: string, maxChars: number): string {
   const max = Number.isFinite(maxChars) ? Math.max(0, Math.trunc(maxChars)) : 0;
@@ -139,7 +140,7 @@ export async function searchTier2Memory(params: Readonly<{
   previewChars: number;
   candidateLimit?: number;
   embeddings?: OperationalMemoryEmbeddingsSettings | null;
-  embedQuery?: (queryText: string, signal?: AbortSignal) => Promise<Float32Array>;
+  embedQuery?: (queryText: string, signal?: AbortSignal) => Promise<MemoryQueryEmbedding<Float32Array> | null>;
   signal?: AbortSignal;
   readers?: MemorySearchIndexReaders;
   resolveDocuments?: (scope: MemorySearchQueryV1['scope'], signal?: AbortSignal) => Promise<MemoryDocumentSearchScope>;
@@ -214,16 +215,14 @@ export async function searchTier2Memory(params: Readonly<{
       }));
 
       if (embeddings?.enabled === true && typeof params.embedQuery === 'function' && ranked.length > 0) {
-        const provider = String(embeddings.providerKind ?? '').trim();
-        const modelId = String(embeddings.modelId ?? '').trim();
-        if (provider && modelId) {
-          try {
-            params.signal?.throwIfAborted();
-            const queryEmbedding = await params.embedQuery(params.query.query, params.signal);
-            params.signal?.throwIfAborted();
+        try {
+          params.signal?.throwIfAborted();
+          const queryEmbedding = await params.embedQuery(params.query.query, params.signal);
+          params.signal?.throwIfAborted();
+          if (queryEmbedding) {
             const embeddingMap = db.loadEmbeddings({
-              provider,
-              modelId,
+              provider: queryEmbedding.providerKind,
+              modelId: queryEmbedding.modelId,
               keys: ranked.map((hit) => ({
                 sessionId: hit.sessionId,
                 seqFrom: hit.seqFrom,
@@ -237,7 +236,7 @@ export async function searchTier2Memory(params: Readonly<{
                 baseScore: hit.baseScore,
                 embedding: embeddingMap.get(hit.key) ?? null,
               })),
-              queryEmbedding,
+              queryEmbedding: queryEmbedding.vector,
               weights: {
                 wFts: embeddings.blend.ftsWeight,
                 wEmb: embeddings.blend.embeddingWeight,
@@ -249,10 +248,10 @@ export async function searchTier2Memory(params: Readonly<{
             ranked = ranked
               .map((hit) => ({ ...hit, finalScore: scoreByKey.get(hit.key) ?? hit.baseScore }))
               .sort((a, b) => (b.finalScore ?? 0) - (a.finalScore ?? 0));
-          } catch {
-            params.signal?.throwIfAborted();
-            // Best-effort: fall back to base rank ordering.
           }
+        } catch {
+          params.signal?.throwIfAborted();
+          // Best-effort: fall back to base rank ordering.
         }
       }
 

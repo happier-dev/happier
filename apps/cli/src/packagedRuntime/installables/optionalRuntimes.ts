@@ -1,8 +1,14 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import type { StoredCredentials } from '@/persistence';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { canUseLocalRuntimeAccount, projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { access, mkdir, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 import {
   getFirstPartyComponentCatalogEntry,
@@ -51,13 +57,18 @@ async function resolveInstalledOptionalRuntimeLocation(key: OptionalRuntimeKey) 
   // Source bundles already retain the CLI's pinned native dependency tree. Their
   // package version is not a published release identity, so use that tree through
   // the same owner as detection, explicit installation and first-use loading.
-  if (key === INSTALLABLE_KEYS.LOCAL_VOICE_RUNTIME) {
+  if (key === INSTALLABLE_KEYS.LOCAL_VOICE_RUNTIME || key === INSTALLABLE_KEYS.LOCAL_EMBEDDINGS) {
     const runtime = resolveAuthoritativePackagedRuntimeProjectRoot({ moduleUrl: import.meta.url });
     if (runtime?.provenance === 'source-module' || runtime?.provenance === 'source-snapshot') {
       const entry = getFirstPartyComponentCatalogEntry(componentIdFor(key)).nodeEntrypointRelativePath;
       if (entry) {
         try {
-          const binPath = createRequire(join(runtime.root, 'package.json')).resolve(entry.replace(/^node_modules\//, ''));
+          const requireFromRuntime = createRequire(join(runtime.root, 'package.json'));
+          // Dependency resolution also reaches workspace installs. Transformers exports a
+          // CommonJS entry beside the canonical ESM runtime that the workers import.
+          const binPath = key === INSTALLABLE_KEYS.LOCAL_EMBEDDINGS
+            ? join(dirname(requireFromRuntime.resolve('@huggingface/transformers')), basename(entry))
+            : requireFromRuntime.resolve(entry.replace(/^node_modules\//, ''));
           await access(binPath, constants.F_OK);
           return { binPath, installDir: runtime.root };
         } catch (error) {
@@ -86,9 +97,11 @@ function installLogPath(key: OptionalRuntimeKey): string {
   return join(configuration.logsDir, `install-dep-${key}-${configuration.currentCliVersion}.log`);
 }
 
+type OptionalRuntimeInstallOutcome = RuntimeInstallableInstallResult & Readonly<{ binPath?: string }>;
+
 // The same explicit install and first-use callers share the existing installable operation.
 // Scope includes the home and CLI version because independent runtimes can coexist.
-const installs = new Map<string, Promise<RuntimeInstallableInstallResult>>();
+const installs = new Map<string, Promise<OptionalRuntimeInstallOutcome>>();
 const installSuccessListeners = new Set<(key: OptionalRuntimeKey) => void>();
 
 export function subscribeOptionalRuntimeInstallSuccess(
@@ -116,16 +129,20 @@ export function isOptionalRuntimeInstalling(key: OptionalRuntimeKey): boolean {
   return installs.has(operationKey(key));
 }
 
-export function installOptionalRuntime(key: OptionalRuntimeKey): Promise<RuntimeInstallableInstallResult> {
+function installOptionalRuntimeInternal(
+  key: OptionalRuntimeKey,
+  options?: Readonly<{ skipPrecheck?: boolean }>,
+): Promise<OptionalRuntimeInstallOutcome> {
   const identity = operationKey(key);
   const existing = installs.get(identity);
   if (existing) return existing;
-  const promise = (async (): Promise<RuntimeInstallableInstallResult> => {
+  const promise = (async (): Promise<OptionalRuntimeInstallOutcome> => {
     const logPath = installLogPath(key);
     try {
       await mkdir(dirname(logPath), { recursive: true });
       await writeFile(logPath, `Installing ${key} for CLI ${configuration.currentCliVersion}\n`);
-      if (!await resolveInstalledOptionalRuntime(key)) {
+      let installed = options?.skipPrecheck ? null : await resolveInstalledOptionalRuntime(key);
+      if (!installed) {
         await ensureInstalledFirstPartyComponent({
           ...installParameters(key),
           exactVersion: true,
@@ -133,11 +150,12 @@ export function installOptionalRuntime(key: OptionalRuntimeKey): Promise<Runtime
             await access(resolveEntryPath(key, root), key === INSTALLABLE_KEYS.DIFFTASTIC && process.platform !== 'win32' ? constants.X_OK : constants.F_OK);
           },
         });
+        installed = await resolveInstalledOptionalRuntime(key);
       }
-      if (!await resolveInstalledOptionalRuntime(key)) throw new Error(`Installed ${key} has no usable runtime entry point`);
+      if (!installed) throw new Error(`Installed ${key} has no usable runtime entry point`);
       await writeFile(logPath, `Installed ${key} for CLI ${configuration.currentCliVersion}\n`);
       publishOptionalRuntimeInstallSuccess(key);
-      return { ok: true, logPath };
+      return { ok: true, logPath, binPath: installed };
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       logger.warn(`[optional-runtime] ${key} installation failed: ${errorMessage}`);
@@ -151,6 +169,10 @@ export function installOptionalRuntime(key: OptionalRuntimeKey): Promise<Runtime
   });
   installs.set(identity, promise);
   return promise;
+}
+
+export function installOptionalRuntime(key: OptionalRuntimeKey): Promise<RuntimeInstallableInstallResult> {
+  return installOptionalRuntimeInternal(key);
 }
 
 export async function getOptionalRuntimeStatus(key: OptionalRuntimeKey) {
@@ -188,21 +210,94 @@ export function createOptionalRuntimeInstallable(key: OptionalRuntimeKey): Runti
   };
 }
 
-export async function ensureOptionalRuntime(key: OptionalRuntimeKey): Promise<string> {
+export type OptionalRuntimeInvocationRequester = Readonly<{
+  approvalContext?: Parameters<typeof canUseLocalRuntimeAccount>[0];
+  requesterAccount?: SavedSecretOperationContextV1;
+  installedCredentials?: StoredCredentials | null;
+  machineId?: string | null;
+  serverId?: string;
+}>;
+
+function runtimeInstallForbidden() {
+  return new PluginError({ code: 'local_inference_runtime_install_forbidden',
+    message: 'The requester cannot automatically install the local ML runtime on this Machine.' });
+}
+
+async function readInvocationInstallSettings(requester: OptionalRuntimeInvocationRequester) {
+  const { approvalContext, requesterAccount, installedCredentials, machineId, serverId } = requester;
+  const attribution = projectRpcRequesterWorkAttribution(approvalContext, approvalContext?.serverId ?? serverId);
+  const actor = attribution?.accountId ?? approvalContext?.machineAdmission?.actorAccountId
+    ?? approvalContext?.externalActionExecutionAuthorization?.binding.accountId ?? approvalContext?.runtimeAccountId;
+  const admittedMachine = attribution?.machineId ?? approvalContext?.machineAdmission?.machineId
+    ?? approvalContext?.externalActionExecutionAuthorization?.binding.machineId;
+  if (!machineId || (admittedMachine && admittedMachine !== machineId)) throw runtimeInstallForbidden();
+  if (requesterAccount) {
+    const accountId = readAccountIdFromToken(requesterAccount.credentials.token);
+    if (!accountId || (actor && actor !== accountId)
+      || (requesterAccount.machineAdmission && requesterAccount.machineAdmission.actorAccountId !== accountId)) {
+      throw runtimeInstallForbidden();
+    }
+    return { accountSettings: requesterAccount.readSnapshot(), machineId };
+  }
+  if (!installedCredentials || configuration.activeServerId !== serverId
+    || !await canUseLocalRuntimeAccount(approvalContext, readAccountIdFromToken(installedCredentials.token), serverId)) {
+    throw runtimeInstallForbidden();
+  }
+  const snapshot = getActiveAccountSettingsSnapshot();
+  return {
+    accountSettings: snapshot?.scopeKey === resolveAccountSettingsScopeKey(installedCredentials) ? snapshot : null,
+    machineId,
+  };
+}
+
+export async function ensureOptionalRuntime(
+  key: OptionalRuntimeKey,
+  requester?: OptionalRuntimeInvocationRequester,
+  signal?: AbortSignal,
+  options?: Readonly<{ onNeedsInstall?: () => void }>,
+): Promise<string> {
+  signal?.throwIfAborted();
   const existing = await resolveInstalledOptionalRuntime(key);
   if (existing) return existing;
-  const accountSettings = getActiveAccountSettingsSnapshot();
+  options?.onNeedsInstall?.();
+  const invocation = requester && await readInvocationInstallSettings(requester);
+  const accountSettings = invocation ? invocation.accountSettings : getActiveAccountSettingsSnapshot();
   if (!accountSettings || accountSettings.source === 'none') {
+    if (requester) throw runtimeInstallForbidden();
     throw new Error(`${key} automatic installation is deferred until account settings are available`);
   }
-  const machineId = await readActiveMachineId() ?? '';
+  const machineId = invocation?.machineId ?? await readActiveMachineId() ?? '';
+  signal?.throwIfAborted();
+  // Forward the already-established missing state and verified post-install binPath within this single operation.
+  let installedBinPath: string | null = null;
+  const baseAdapter = createOptionalRuntimeInstallable(key);
+  const operationAdapter: RuntimeInstallableAdapter = {
+    ...baseAdapter,
+    detectLaunchResolution: async () => ({
+      availability: installedBinPath
+        ? { ok: true }
+        : { ok: false, errorMessage: `${key} is not installed for CLI ${configuration.currentCliVersion}; install it in machine settings before offline use.` },
+      canAutoInstall: true,
+      canBackgroundAutoUpdate: false,
+    }),
+    installOrUpgrade: async () => {
+      const outcome = await installOptionalRuntimeInternal(key, { skipPrecheck: true });
+      if (outcome.ok && outcome.binPath) installedBinPath = outcome.binPath;
+      return outcome;
+    },
+  };
   const result = await ensureRuntimeInstallablesForLaunch({
     installableKeys: [key],
     settings: accountSettings.settings,
     machineId,
+  }, {
+    getRuntimeInstallableAdapter: async () => operationAdapter,
   });
-  if (!result.ok) throw new Error(result.logPath ? `${result.errorMessage} (install log: ${result.logPath})` : result.errorMessage);
-  const installed = await resolveInstalledOptionalRuntime(key);
+  if (!result.ok) {
+    if (requester && result.autoInstallRefused) throw runtimeInstallForbidden();
+    throw new Error(result.logPath ? `${result.errorMessage} (install log: ${result.logPath})` : result.errorMessage);
+  }
+  const installed = installedBinPath ?? await resolveInstalledOptionalRuntime(key);
   if (!installed) throw new Error(`${key} installation did not provide its runtime entry point`);
   return installed;
 }

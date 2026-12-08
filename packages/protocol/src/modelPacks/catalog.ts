@@ -1,12 +1,17 @@
-import type { ModelPackKind } from './manifest.js';
 import type {
   VoiceModelPackKokoroArtifactsV1,
   VoiceModelPackTransducerArtifactsV1,
   VoiceModelPackSupportArtifactV1,
 } from './artifactRolesV1.js';
+import { BUILTIN_BACKGROUND_REMOVAL_PACKS } from './backgroundRemovalPacks.js';
+import { BUILTIN_MEMORY_EMBEDDING_PACKS } from './embeddingPacks.js';
+import type { ModelPackKind, ModelPackTask } from './manifest.js';
+import type { createTransformersModelPackCatalogEntry } from './transformersCatalogEntry.js';
+
+export { BIREFNET_LITE_MODEL_PACK_ID, BIREFNET_GENERAL_MODEL_PACK_ID } from './backgroundRemovalPacks.js';
 
 /**
- * Declarative voice model-pack catalog.
+ * Declarative local model-pack catalog.
  *
  * Single source of truth for the canonical model packs the UI surfaces as
  * download options and the daemon resolves at runtime. Host surfaces
@@ -22,6 +27,7 @@ type ModelPackCatalogEntryBase = Readonly<{
   /** Canonical, filesystem-safe pack id used by the daemon runtime. */
   packId: string;
   kind: ModelPackKind;
+  task: ModelPackTask;
   /** Underlying model identifier. */
   model: string;
   /** Human-readable pack identity shared by every speech picker. */
@@ -57,6 +63,7 @@ export type ModelPackCatalogEntry = ModelPackCatalogEntryBase & (
       runtimeFamily: 'sherpa_kokoro_offline';
       runtimeArtifacts: VoiceModelPackKokoroArtifactsV1;
     }>
+  | ReturnType<typeof createTransformersModelPackCatalogEntry>
 );
 
 /** Canonical daemon TTS identity; availability is decided separately below. */
@@ -66,6 +73,7 @@ export const MODEL_PACK_CATALOG = [
   {
     packId: KOKORO_DEFAULT_TTS_PACK_ID,
     kind: 'tts_sherpa',
+    task: 'text-to-speech',
     model: 'kokoro-int8-multi-lang-v1_1',
     displayName: 'Kokoro',
     runtimeFamily: 'sherpa_kokoro_offline',
@@ -90,6 +98,7 @@ export const MODEL_PACK_CATALOG = [
   {
     packId: 'sherpa-onnx-streaming-zipformer-en-2023-06-26',
     kind: 'stt_sherpa',
+    task: 'automatic-speech-recognition',
     model: 'sherpa-onnx-streaming-zipformer-en-2023-06-26',
     displayName: 'Zipformer English (2023-06-26, smaller)',
     languages: ['en'],
@@ -115,6 +124,7 @@ export const MODEL_PACK_CATALOG = [
   {
     packId: 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17',
     kind: 'stt_sherpa',
+    task: 'automatic-speech-recognition',
     model: 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17',
     displayName: 'Zipformer English (20M)',
     languages: ['en'],
@@ -146,6 +156,7 @@ export const MODEL_PACK_CATALOG = [
     // Source id "parakeet-tdt-0.6b-v2-int8" (extractedDir). NeMo offline transducer.
     packId: 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8',
     kind: 'stt_sherpa',
+    task: 'automatic-speech-recognition',
     model: 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8',
     displayName: 'Parakeet v2 (0.6B, int8)',
     languages: ['en'],
@@ -169,6 +180,7 @@ export const MODEL_PACK_CATALOG = [
     // Source id "parakeet-tdt-0.6b-v3-int8" (extractedDir). 25 EU langs, auto-detected.
     packId: 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8',
     kind: 'stt_sherpa',
+    task: 'automatic-speech-recognition',
     model: 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8',
     displayName: 'Parakeet v3 (0.6B, int8)',
     batchDefaultFor: 'stt_sherpa',
@@ -198,6 +210,7 @@ export const MODEL_PACK_CATALOG = [
     // Source id "kokoro-en-v0_19" (extractedDir). Higher-quality, larger Kokoro TTS.
     packId: 'kokoro-en-v0_19',
     kind: 'tts_sherpa',
+    task: 'text-to-speech',
     model: 'kokoro-en-v0_19',
     displayName: 'Kokoro English v0.19',
     runtimeFamily: 'sherpa_kokoro_offline',
@@ -213,6 +226,8 @@ export const MODEL_PACK_CATALOG = [
     sizeBytes: null,
     publicationStatus: 'unavailable',
   },
+  ...BUILTIN_BACKGROUND_REMOVAL_PACKS,
+  ...Object.values(BUILTIN_MEMORY_EMBEDDING_PACKS),
 ] as const satisfies readonly ModelPackCatalogEntry[];
 
 /**

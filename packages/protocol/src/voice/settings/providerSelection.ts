@@ -1,7 +1,7 @@
 import type { VoiceSettings } from './voiceSettings.js';
 import { VoiceProviderSettingsJsonValueV1Schema, type VoiceProviderSettingsJsonValueV1 } from '../realtime/providerSettings.js';
 import type { VoiceReadinessRole } from '../realtime/capabilities.js';
-import { getDefaultModelPackId } from '../modelPacks/catalog.js';
+import { getDefaultModelPackId } from '../../modelPacks/catalog.js';
 
 import {
   isVoiceProviderSettingsProjectionCurrent,

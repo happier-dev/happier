@@ -27,7 +27,7 @@ type DescriptorDeps = Readonly<{
 
 export type EnsureRuntimeInstallablesForLaunchResult =
   | Readonly<{ ok: true; installedKeys: InstallableKey[] }>
-  | (Extract<RuntimeInstallableInstallResult, { ok: false }> & Readonly<{ installableKey: InstallableKey }>);
+  | (Extract<RuntimeInstallableInstallResult, { ok: false }> & Readonly<{ installableKey: InstallableKey; autoInstallRefused?: true }>);
 
 export async function ensureRuntimeInstallableDescriptorForLaunch(
   params: Readonly<{
@@ -51,14 +51,12 @@ export async function ensureRuntimeInstallableDescriptorForLaunch(
     machineId: params.machineId,
     descriptor,
   });
+  const policyAllowsAutoInstall = policy.autoInstallWhenNeeded && descriptor.consent.install !== 'required';
   let resolution = await adapter.detectLaunchResolution({ env: params.env });
   let installedThisLaunch = false;
   const installedKeys: InstallableKey[] = [];
 
-  if (
-    !resolution.availability.ok && resolution.canAutoInstall && policy.autoInstallWhenNeeded &&
-    descriptor.consent.install !== 'required'
-  ) {
+  if (!resolution.availability.ok && resolution.canAutoInstall && policyAllowsAutoInstall) {
     const installResult = await adapter.installOrUpgrade({ env: params.env, managedAcpDefinition: params.managedAcpDefinition });
     if (!installResult.ok) {
       return { ...installResult, installableKey };
@@ -69,7 +67,13 @@ export async function ensureRuntimeInstallableDescriptorForLaunch(
   }
 
   if (!resolution.availability.ok) {
-    return { ok: false, installableKey, errorMessage: resolution.availability.errorMessage, logPath: null };
+    return {
+      ok: false,
+      installableKey,
+      errorMessage: resolution.availability.errorMessage,
+      logPath: null,
+      ...(resolution.canAutoInstall && !policyAllowsAutoInstall ? { autoInstallRefused: true as const } : {}),
+    };
   }
 
   if (

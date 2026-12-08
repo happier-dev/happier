@@ -584,7 +584,7 @@ export interface PluginManifest {
       | 'connectedAccountDescriptors'
       | 'managedDependencies'
       | 'hooks'
-      | 'voiceModelPacks'
+      | 'modelPacks'
       | 'voiceProviders'
       | 'backgroundServices'
       | 'composerReferences'
@@ -824,7 +824,7 @@ export type PluginContributes = Readonly<{
   systemTools: NonNullable<NonNullable<PluginManifest['contributes']>['systemTools']>;
   promptAssets: NonNullable<NonNullable<PluginManifest['contributes']>['promptAssets']>;
   hooks: NonNullable<NonNullable<PluginManifest['contributes']>['hooks']>;
-  voiceModelPacks: NonNullable<NonNullable<PluginManifest['contributes']>['voiceModelPacks']>;
+  modelPacks: NonNullable<NonNullable<PluginManifest['contributes']>['modelPacks']>;
   voiceProviders: NonNullable<NonNullable<PluginManifest['contributes']>['voiceProviders']>;
   backgroundServices: NonNullable<NonNullable<PluginManifest['contributes']>['backgroundServices']>;
   machineRoles: NonNullable<NonNullable<PluginManifest['contributes']>['machineRoles']>;

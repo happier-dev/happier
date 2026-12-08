@@ -16,6 +16,7 @@ export const PLUGIN_KIND_SHELF_ORDER = [
     'scmBackends',
     'languageServers',
     'voice',
+    'modelPacks',
     'roles',
     'workflows',
     'inputTypes',
@@ -61,6 +62,8 @@ export function pluginKindShelfTitle(key: PluginKindShelfKey): string {
       return t('settingsPlugins.surfaces.kinds.languageServers');
     case 'voice':
       return t('settingsPlugins.surfaces.kinds.voice');
+    case 'modelPacks':
+      return t('machineStorage.categories.modelPacks.title');
     case 'connectedAccounts':
       return t('settingsPlugins.surfaces.kinds.connectedAccounts');
     case 'inputTypes':
@@ -98,7 +101,6 @@ function shelfKeyFor(kind: PluginContributionKind): PluginKindShelfKey | null {
     case 'machineSetupPresets':
       return 'machines';
     case 'voiceProviders':
-    case 'voiceModelPacks':
       return 'voice';
     case 'composerAttachments':
     case 'composerControls':
@@ -156,8 +158,9 @@ function listingFamilyKey(family: string): ListingAddsKey | null {
     case 'connectedAccountDescriptors':
       return 'connectedAccounts';
     case 'voiceProviders':
-    case 'voiceModelPacks':
       return 'voice';
+    case 'modelPacks':
+      return 'modelPacks';
     case 'composerAttachments':
     case 'composerControls':
     case 'composerRegions':

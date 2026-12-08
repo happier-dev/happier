@@ -1,11 +1,13 @@
-import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { z } from '../../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { z } from '../zodRuntimePolicy.js';
 
-import { classifyProviderHostnameSyntax } from '../../providers/safety/locality.js';
-import { normalizeProviderEndpointUrlSyntax } from '../../providers/safety/url.js';
-import { ModelPackKindSchema } from './manifest.js';
+import { classifyProviderHostnameSyntax } from '../providers/safety/locality.js';
+import { normalizeProviderEndpointUrlSyntax } from '../providers/safety/url.js';
+import { ModelPackKindSchema, ModelPackTaskSchema, modelPackTaskMatchesKind } from './manifest.js';
 import { assertManifestPathsSafe } from './pathSafety.js';
 import {
+  BACKGROUND_REMOVAL_TRANSFORMERS_LAYOUT_V1,
+  TransformersModelPackArtifactContractV1Schema,
   VoiceModelPackKokoroArtifactContractV1Schema,
   VoiceModelPackSupportArtifactV1Schema,
   VoiceModelPackTransducerArtifactContractV1Schema,
@@ -107,6 +109,7 @@ export const VoiceModelPackRuntimeV1Schema = lazyZodSchema(() => z.discriminated
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(VoiceModelPackKokoroArtifactContractV1Schema, {
     ...VoiceModelPackRuntimeCommonV1Schema,
   })),
+  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(TransformersModelPackArtifactContractV1Schema, VoiceModelPackRuntimeCommonV1Schema)),
 ]));
 export type VoiceModelPackRuntimeV1 = z.infer<typeof VoiceModelPackRuntimeV1Schema>;
 
@@ -150,14 +153,18 @@ export const VoiceModelPackManifestV1Schema = lazyZodSchema(() => z.strictObject
     sizeBytes: z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER)),
   })).check(z.minLength(1), z.maxLength(VOICE_MODEL_PACK_CONTRIBUTION_MAX_FILES_V1)),
 }).check(z.superRefine((manifest, ctx) => {
-  const expectedKind = manifest.runtime.family === 'sherpa_kokoro_offline'
-    ? 'tts_sherpa'
-    : 'stt_sherpa';
-  if (manifest.kind !== expectedKind) {
+  const expectedKind = {
+    sherpa_kokoro_offline: 'tts_sherpa',
+    sherpa_zipformer_streaming: 'stt_sherpa',
+    sherpa_parakeet_offline: 'stt_sherpa',
+    transformers_onnx: 'transformers_onnx',
+  } satisfies Record<VoiceModelPackRuntimeV1['family'], z.infer<typeof ModelPackKindSchema>>;
+  const runtimeKind = expectedKind[manifest.runtime.family];
+  if (manifest.kind !== runtimeKind) {
     ctx.addIssue({
       code: 'custom',
       path: ['kind'],
-      message: `Runtime family '${manifest.runtime.family}' requires model-pack kind '${expectedKind}'.`,
+      message: `Runtime family '${manifest.runtime.family}' requires model-pack kind '${runtimeKind}'.`,
     });
   }
   rejectDuplicateVoiceIds(manifest.voices, ctx);
@@ -188,10 +195,42 @@ export const VoiceModelPackManifestV1Schema = lazyZodSchema(() => z.strictObject
 })));
 export type VoiceModelPackManifestV1 = z.infer<typeof VoiceModelPackManifestV1Schema>;
 
-export const VoiceModelPackContributionV1Schema = lazyZodSchema(() => z.strictObject({
-  id: VoiceModelPackLocalIdV1Schema,
-  schemaVersion: z.literal(1),
-  executionHosts: z.array(VoiceModelPackExecutionHostV1Schema).check(z.minLength(1), z.maxLength(2), z.refine((hosts) => new Set(hosts).size === hosts.length, 'Execution hosts must be unique.')),
-  manifest: VoiceModelPackManifestV1Schema,
-}));
-export type VoiceModelPackContributionV1 = z.infer<typeof VoiceModelPackContributionV1Schema>;
+export function createModelPackContributionV1Schema<T extends z.ZodMiniType<string>>(id: T) {
+  return z.strictObject({
+    id,
+    schemaVersion: z.literal(1),
+    executionHosts: z.array(VoiceModelPackExecutionHostV1Schema).check(z.minLength(1), z.maxLength(2), z.refine((hosts) => new Set(hosts).size === hosts.length, 'Execution hosts must be unique.')),
+    manifest: VoiceModelPackManifestV1Schema,
+    task: z.optional(ModelPackTaskSchema),
+  }).check(z.superRefine(({ task, manifest }, ctx) => {
+    if (!modelPackTaskMatchesKind(manifest.kind, task)) {
+      ctx.addIssue({ code: 'custom', path: ['task'], message: 'Model-pack task must match its kind.' });
+    }
+    if (manifest.runtime.family === 'transformers_onnx') {
+      if (task === 'background-removal') {
+        const layout = BACKGROUND_REMOVAL_TRANSFORMERS_LAYOUT_V1;
+        for (const role of Object.keys(layout) as Array<keyof typeof layout>) {
+          if (manifest.runtime.artifacts[role]?.path === layout[role]) continue;
+          ctx.addIssue({
+            code: 'custom',
+            path: ['manifest', 'runtime', 'artifacts', role],
+            message: `Background removal requires the ${role} artifact at ${layout[role]}.`,
+          });
+        }
+      }
+      if (task === 'feature-extraction' && !manifest.runtime.artifacts.tokenizer) {
+        ctx.addIssue({ code: 'custom', path: ['manifest', 'runtime', 'artifacts', 'tokenizer'], message: 'Feature extraction requires a tokenizer.' });
+      }
+    }
+  }));
+}
+
+export const ModelPackContributionV1Schema = lazyZodSchema(() => createModelPackContributionV1Schema(VoiceModelPackLocalIdV1Schema));
+export type ModelPackContributionV1 = z.infer<typeof ModelPackContributionV1Schema>;
+
+export const VoiceModelPackContributionV1Schema = ModelPackContributionV1Schema;
+export const ModelPackLicenseV1Schema = VoiceModelPackLicenseV1Schema;
+export const ModelPackRuntimeV1Schema = VoiceModelPackRuntimeV1Schema;
+export type VoiceModelPackContributionV1 = ModelPackContributionV1;
+export type ModelPackLicenseV1 = VoiceModelPackLicenseV1;
+export type ModelPackRuntimeV1 = VoiceModelPackRuntimeV1;

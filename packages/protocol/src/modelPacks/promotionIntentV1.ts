@@ -1,6 +1,6 @@
-import { z } from '../../zodRuntimePolicy.js';
+import { z } from '../zodRuntimePolicy.js';
 
-import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
 
 function boundedString(maximumLength: number) {
   return z.string().check(z.minLength(1), z.maxLength(maximumLength), z.refine((value) => value.trim() === value));

@@ -1,8 +1,9 @@
 import { join } from 'node:path';
 import { readFile, rm, stat } from 'node:fs/promises';
 
-import { assertManifestPathsSafe } from '@happier-dev/protocol/voice/modelPacks/pathSafety';
-import { ModelPackManifestSchema, parseModelPackManifest } from '@happier-dev/protocol/voice/modelPacks/manifest';
+import { getModelPackCatalogEntry } from '@happier-dev/protocol/modelPacks/catalog';
+import { assertManifestPathsSafe } from '@happier-dev/protocol/modelPacks/pathSafety';
+import { ModelPackManifestSchema, parseModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ModelPackManifest } from '@happier-dev/protocol';
 import {
@@ -23,7 +24,7 @@ import {
 import { assertVoiceInferencePackIdFilesystemSafe } from './voiceInferenceWorker.shared';
 import { logger } from '../../ui/logger';
 
-type InstallProgress = Readonly<{
+export type InstallProgress = Readonly<{
   phase: 'queued' | 'downloading' | 'verifying' | 'installing' | 'complete' | 'error';
   progress: number;
   bytesDownloaded?: number | null;
@@ -113,6 +114,8 @@ export async function fetchVoiceModelPackManifest(params: Readonly<{
   network?: NodeModelPackDownloadNetwork;
 }>): Promise<ModelPackManifest> {
   const normalizedPackId = assertVoiceInferencePackIdFilesystemSafe(params.packId);
+  const catalogEntry = getModelPackCatalogEntry(normalizedPackId);
+  if (catalogEntry?.runtimeFamily === 'transformers_onnx') return parseModelPackManifest(catalogEntry.manifest);
   const manifestUrl = resolveVoiceModelPackManifestUrl(params.packId, params.env ?? process.env);
   // LB-M1: validate the manifest document URL through the SAME shared url policy
   // owner the UI uses (network.ts) BEFORE any network round-trip, so both hosts

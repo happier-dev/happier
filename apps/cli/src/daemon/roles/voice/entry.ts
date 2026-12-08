@@ -10,6 +10,7 @@ import type { MachineRoleRpcRegistrar, MachineRoleStopReason } from '../types';
 export type VoiceRoleContext = Readonly<{
   machineId: string;
   accountId: string | null;
+  ownsSharedInferenceWorker?: false;
   /**
    * Machine core owns the `voice.daemonInference` feature decision and gives
    * registration a deferred worker handle when enabled.
@@ -20,7 +21,6 @@ export type VoiceRoleContext = Readonly<{
 export type VoiceRoleActivation = Readonly<{
   worker: VoiceInferenceWorkerHandle;
   registration: MachineVoiceInferenceRpcRegistration;
-  /** The worker stops the same way whether the role was turned off or the connection ends. */
   stop: (reason?: MachineRoleStopReason) => Promise<void>;
 }>;
 
@@ -38,7 +38,7 @@ export async function activateVoiceRole(
       rpcHandlerManager, voiceInferenceWorker: worker,
     }));
   } catch (error) {
-    await worker.stop();
+    if (ctx.ownsSharedInferenceWorker !== false) await worker.stop();
     throw error;
   }
   return {
@@ -48,7 +48,7 @@ export async function activateVoiceRole(
       try {
         await registration.dispose();
       } finally {
-        await worker.stop();
+        if (ctx.ownsSharedInferenceWorker !== false) await worker.stop();
       }
     },
   };

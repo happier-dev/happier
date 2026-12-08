@@ -64,7 +64,6 @@ import type {
     ResolvedComposerControlContribution,
     ResolvedComposerRegionContribution,
     ResolvedActivationTarget,
-    ResolvedVoiceModelPackContribution,
     ResolvedVoiceProviderContribution,
     ResolvedPluginContributionPointDeclaration,
     ResolvedTargetedPluginContributionDeclaration,
@@ -294,7 +293,6 @@ export function projectLoadedPluginRegistry(
     const managedDependencyCandidates: PluginResolvedInstallableContribution[] = [];
     const systemToolCandidates: PluginResolvedSystemToolContribution[] = [];
     const requestInterceptorCandidates: PluginResolvedRequestInterceptorContribution[] = [];
-    const voiceModelPackCandidates: ResolvedVoiceModelPackContribution[] = [];
     const roleCandidates: ResolvedRoleContribution[] = [];
     const workflowCandidates: ResolvedWorkflowContribution[] = [];
     const botTemplateCandidates: ResolvedBotTemplateContribution[] = [];
@@ -1005,20 +1003,6 @@ export function projectLoadedPluginRegistry(
             ...(contribution.generatedUiArtifactsManifest ? { generatedUiArtifactsManifest: contribution.generatedUiArtifactsManifest } : {}) });
     }
 
-    for (const contribution of pluginRegistry.voiceModelPacks) {
-        voiceModelPackCandidates.push({
-            provenance: readProvenance(contribution),
-            source: { kind: contribution.sourceSpec.kind },
-            pluginId: contribution.pluginId,
-            identity: contribution.identity!,
-            manifestPath: contribution.manifestPath,
-            daemonEntryPath: contribution.daemonEntryPath,
-            devDaemonEntryPath: contribution.devDaemonEntryPath,
-            sourceSpec: contribution.sourceSpec,
-            definition: contribution.definition,
-        });
-    }
-
     for (const contribution of pluginRegistry.voiceProviders) {
         voiceProviderCandidates.push({
             provenance: readProvenance(contribution),
@@ -1102,7 +1086,6 @@ export function projectLoadedPluginRegistry(
         managedDependencies: Object.freeze(managedDependencyCandidates),
         systemTools: Object.freeze(systemToolCandidates),
         requestInterceptors: Object.freeze(requestInterceptorCandidates),
-        voiceModelPacks: Object.freeze(voiceModelPackCandidates),
         roles: Object.freeze(roleCandidates),
         workflows: Object.freeze(workflowCandidates),
         botTemplates: Object.freeze(botTemplateCandidates),

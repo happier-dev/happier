@@ -7,11 +7,11 @@ import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/session
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
-import { parseModelPackManifest } from '@happier-dev/protocol/voice/modelPacks/manifest';
+import { parseModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 import { DaemonVoiceInferenceTtsStreamStartResponseSchema } from '@happier-dev/protocol/daemon/voiceInference';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DaemonVoiceInferenceModelStatusSchema } from '@happier-dev/protocol/daemon/voiceInference';
-import { getDefaultModelPackId, getModelPackCatalogEntry } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { getDefaultModelPackId, getModelPackCatalogEntry } from '@happier-dev/protocol/modelPacks/catalog';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { buildMessageRouteId } from '@happier-dev/session-core/messages';
 
@@ -217,8 +217,8 @@ describe('localVoiceTtsController', () => {
             const entry = getModelPackCatalogEntry(packId)!;
             const answerSpeechRpc = machineRpc.getMockImplementation()!;
             machineRpc.mockImplementation(async request => {
-                if (request.method === RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_LIST
-                    || request.method === RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_STATUS) {
+                if (request.method === RPC_METHODS.DAEMON_INFERENCE_MODELS_LIST
+                    || request.method === RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS) {
                     return { ok: true, models: [DaemonVoiceInferenceModelStatusSchema.parse({
                         packId, pluginIdentity: null, kind: entry.kind, model: entry.model, version: null,
                         executionSupport: ['daemon'], runtimeFamily: entry.runtimeFamily, runtimeSupported,

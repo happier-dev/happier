@@ -113,13 +113,13 @@ type MachineRequest = Parameters<typeof import('@/sync/runtime/orchestration/ser
 function readWarmRequests(): MachineRequest[] {
     return machineRpcWithServerScope.mock.calls
         .map(([request]) => request as MachineRequest)
-        .filter(request => request.method === RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM);
+        .filter(request => request.method === RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM);
 }
 
 function configureWarmTransport(reply: (request: MachineRequest) => Promise<unknown>) {
     const incumbent = machineRpcWithServerScope.getMockImplementation();
     machineRpcWithServerScope.mockImplementation((request: MachineRequest) => {
-        if (request.method === RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM) return reply(request);
+        if (request.method === RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM) return reply(request);
         if (!incumbent) throw new Error('Missing local Voice machine RPC fixture');
         return incumbent(request);
     });
@@ -1097,7 +1097,7 @@ describe('local voice engine agent behavior', () => {
         const { toggleLocalVoiceTurn } = localVoiceEngine;
         await toggleLocalVoiceTurn('s1');
 
-        await waitForLocalVoiceBoundaryEvent(`rpc:${RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM}`);
+        await waitForLocalVoiceBoundaryEvent(`rpc:${RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM}`);
         expect(readWarmRequests()).toHaveLength(1);
         expect(readWarmRequests()[0]).toMatchObject({
             machineId: 'machine-1',
@@ -1148,7 +1148,7 @@ describe('local voice engine agent behavior', () => {
         const { getLocalVoiceState, toggleLocalVoiceTurn } = localVoiceEngine;
         await toggleLocalVoiceTurn(VOICE_AGENT_GLOBAL_SESSION_ID);
         expect(getLocalVoiceState().status).toBe('recording');
-        await waitForLocalVoiceBoundaryEvent(`rpc:${RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM}`);
+        await waitForLocalVoiceBoundaryEvent(`rpc:${RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM}`);
         expect(rejectWarm).toBeTypeOf('function');
 
         const failureCause = projectActionFailureCauseV1(Object.assign(new TypeError('private warm response'), { status }), 'voice.prewarm');
@@ -1201,7 +1201,7 @@ describe('local voice engine agent behavior', () => {
             toggleLocalVoiceTurn,
         } = localVoiceEngine;
         await toggleLocalVoiceTurn('voice-warm-cancelled');
-        await waitForLocalVoiceBoundaryEvent(`rpc:${RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_WARM}`);
+        await waitForLocalVoiceBoundaryEvent(`rpc:${RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM}`);
         expect(readWarmRequests()).toHaveLength(1);
         // Stop must settle while the real RPC acknowledgement remains held;
         // its private AbortSignal is not part of the daemon's wire contract.

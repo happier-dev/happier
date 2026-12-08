@@ -1,5 +1,5 @@
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { ModelPackPromotionIntentV1Schema } from '@happier-dev/protocol/voice/modelPacks/promotionIntentV1';
+import { ModelPackPromotionIntentV1Schema } from '@happier-dev/protocol/modelPacks/promotionIntentV1';
 
 export type ModelPackPromotionPriorInstallV1 = Readonly<{
   scopeKey: string;

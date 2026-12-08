@@ -3,7 +3,7 @@ import { basename, dirname, join } from 'node:path';
 import { lstat, rename } from 'node:fs/promises';
 
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { parseModelPackManifest } from '@happier-dev/protocol/voice/modelPacks/manifest';
+import { parseModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 import type { ModelPackManifest, VoiceModelPackIdentityV1, VoiceModelPackRuntimeV1, VoiceModelPackSupportArtifactV1 } from '@happier-dev/protocol';
 import {
   deriveVoiceModelPackManifestDigestV1,
@@ -75,7 +75,7 @@ export type DaemonPublicVoiceModelPackEntry = Readonly<{
 
 export type DaemonPublicVoiceModelPackRuntime = Readonly<{
   ready(): Promise<void>;
-  list(keys?: readonly string[]): Promise<readonly DaemonPublicVoiceModelPackEntry[]>;
+  list(keys?: readonly string[], scope?: 'voice'): Promise<readonly DaemonPublicVoiceModelPackEntry[]>;
   resolve(key: string): Promise<DaemonPublicVoiceModelPackEntry | null>;
   install(input: Readonly<{
     key: string;
@@ -112,6 +112,7 @@ function buildLegacyManifest(descriptor: EffectiveVoiceModelPackDescriptorV1): M
   return parseModelPackManifest({
     packId: descriptor.directoryKey,
     kind: manifest.kind,
+    ...(manifest.kind === 'transformers_onnx' ? { task: descriptor.contribution.task } : {}),
     model: manifest.model,
     version: manifest.version,
     ...(manifest.voices ? { voices: manifest.voices } : {}),
@@ -291,9 +292,9 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
     return reconciliation;
   }
 
-  async function project(keys?: readonly string[]): Promise<readonly DaemonPublicVoiceModelPackEntry[]> {
+  async function project(keys?: readonly string[], scope?: 'voice'): Promise<readonly DaemonPublicVoiceModelPackEntry[]> {
     const requestedKeys = keys === undefined ? null : new Set(keys);
-    await ready();
+    if (requestedKeys?.size === 0) return [];
     const durable = await state.read();
     const pluginCatalog = await readInstalledPluginCatalogSnapshot({ happyHomeDir: params.happyHomeDir,
       ...(requestedKeys ? { pluginIds: [...requestedKeys].flatMap((key) => {
@@ -341,6 +342,7 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
       if (!descriptor.identity || !descriptor.directoryKey || !descriptor.contribution) continue;
       const identityKey = JSON.stringify([descriptor.identity.pluginId, descriptor.identity.packId]);
       activeIdentityKeys.add(identityKey);
+      if (scope === 'voice' && descriptor.contribution.manifest.kind === 'transformers_onnx') continue;
       const installedMetadata = durable.installed.find((candidate) => (
         candidate.identity.pluginId === descriptor.identity?.pluginId
         && candidate.identity.packId === descriptor.identity?.packId
@@ -438,6 +440,7 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
       return () => { changeListeners.delete(listener); };
     },
     acceptLicense: async (input) => {
+      await ready();
       const entry = await resolve(input.qualifiedPackId);
       const descriptor = entry?.descriptor;
       const contribution = descriptor?.contribution;
@@ -472,6 +475,7 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
       return accepted;
     },
     install: async ({ key, signal, reportProgress }) => {
+      await ready();
       const entry = await resolve(key);
       const descriptor = entry?.descriptor;
       if (!entry || !descriptor || !descriptor.installable || !descriptor.identity || !descriptor.directoryKey || !descriptor.contribution) {
@@ -570,6 +574,7 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
       return installed;
     },
     adopt: async (key, directory, options) => {
+      await ready();
       const entry = await resolve(key);
       const descriptor = entry?.descriptor;
       if (!entry || !descriptor?.installable || !descriptor.identity || !descriptor.contribution || !descriptor.directoryKey) {
@@ -635,6 +640,7 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
       return adopted;
     },
     remove: async (key, options) => {
+      await ready();
       const entry = await resolve(key);
       if (!entry) return;
       const source = join(params.paths.packsRootDir, entry.directoryKey);

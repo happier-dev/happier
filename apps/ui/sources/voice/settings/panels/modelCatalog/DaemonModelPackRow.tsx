@@ -8,8 +8,8 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { resolveCanonicalModelPackId } from '@happier-dev/protocol/voice/modelPacks/catalog';
-import type { ModelPackKind } from '@happier-dev/protocol/voice/modelPacks/manifest';
+import { resolveCanonicalModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
+import type { ModelPackKind } from '@happier-dev/protocol/modelPacks/manifest';
 
 import type { ModelCatalogRow } from './buildModelCatalogRows';
 import { buildModelCatalogRows } from './buildModelCatalogRows';

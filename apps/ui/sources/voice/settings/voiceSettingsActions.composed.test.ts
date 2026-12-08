@@ -301,7 +301,7 @@ describe('Voice declarations through the default Settings Action and Account per
     });
     it('lists and retries the selected local-neural voice catalog for Agents without starting playback', async () => {
         const { filesystem } = speech.reset();
-        const { parseModelPackManifest } = await import('@happier-dev/protocol/voice/modelPacks/manifest');
+        const { parseModelPackManifest } = await import('@happier-dev/protocol/modelPacks/manifest');
         const packId = 'settings-catalog-kokoro';
         const manifest = parseModelPackManifest({ packId, kind: 'tts_sherpa', model: 'kokoro', version: '1', frontend: { lang: 'en' },
             voices: [{ id: 'am_adam', title: 'Adam', sid: 0 }], defaultVoiceId: 'am_adam',

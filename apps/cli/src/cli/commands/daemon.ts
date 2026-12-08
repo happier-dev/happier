@@ -16,7 +16,7 @@ export async function handleDaemonCliCommand(context: CommandContext): Promise<v
     // spawns it via spawnHappyCLI (binary-safe) and drives it over stdio. It must not print
     // help, attach to the relay, or run any daemon control logic — just host the engine.
     const { runVoiceInferenceWorkerChild } = await import('@/daemon/inference/worker/workerEntry');
-    await runVoiceInferenceWorkerChild();
+    await runVoiceInferenceWorkerChild(args[2] === 'transformers_onnx' ? args[2] : undefined);
     process.exit(0);
   }
 

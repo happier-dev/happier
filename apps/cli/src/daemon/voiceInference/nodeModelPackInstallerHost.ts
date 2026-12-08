@@ -31,7 +31,7 @@ import { appendFile, copyFile, mkdir, readFile, readdir, rename, rm, stat, statf
 import { dirname, join, resolve } from 'node:path';
 import { logger } from '../../ui/logger';
 
-import { filePathParts } from '@happier-dev/protocol/voice/modelPacks/pathSafety';
+import { filePathParts } from '@happier-dev/protocol/modelPacks/pathSafety';
 import type {
   ModelPackDownloadRequest,
   ModelPackDownloadStream,

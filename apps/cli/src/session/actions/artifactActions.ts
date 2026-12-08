@@ -52,12 +52,13 @@ export function createCliArtifactActions(params: Readonly<{
     const useRequesterEffectAuthorization = Boolean(args.context.externalActionCredential)
       || Boolean(args.context.externalActionExecutionAuthorization
         && (args.context.surface !== 'agent' || args.context.approvedActionReplay
-          || setupDecision));
+          || setupDecision || args.context.artifactBinaryTransfer?.expectedHomeServerId !== undefined));
     const effectAuthorization = args.actionId === 'doc.edit.accept' || args.actionId === 'doc.edit.decline'
       || useRequesterEffectAuthorization ? resolveAuthorization : undefined;
     const setupReplayChild = approvedReplayActionId === PROJECT_SETUP_SET_ACTION_ID_V1
       && isProjectSetupSetChildActionIdV1(args.actionId);
-    const readAuthorization = args.context.artifactBinaryTransfer?.scheduledMediaHandoff ? effectAuthorization
+    const readAuthorization = args.context.artifactBinaryTransfer?.scheduledMediaHandoff
+      || args.context.artifactBinaryTransfer?.expectedHomeServerId !== undefined ? effectAuthorization
       : args.actionId === 'artifact.get' && approvedReplayActionId
       && approvedReplayActionId !== args.actionId && !setupReplayChild ? undefined : effectAuthorization;
     signal?.throwIfAborted();

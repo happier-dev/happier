@@ -175,6 +175,19 @@ export function createVoiceInferenceWorkerRunner(
         return;
       }
       switch (frame.kind) {
+        case 'run': {
+          if (!runtime.runBackgroundRemoval) {
+            throw Object.assign(new Error('Background removal runtime is unavailable'), { code: 'local_inference_unavailable' });
+          }
+          await runtime.runBackgroundRemoval({
+            packId: frame.packId,
+            inputPath: frame.inputPath,
+            outputPath: frame.outputPath,
+            signal: abortController.signal,
+          });
+          send({ kind: 'result', id: frame.id, result: { kind: 'run' } });
+          return;
+        }
         case 'warm': {
           emitSnapshot(frame.packId, 'warming');
           await runtime.warmModel?.({

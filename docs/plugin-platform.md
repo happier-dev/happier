@@ -15423,6 +15423,21 @@ Existing declarations can omit plans. Matching development hosts and plugins
 reload together; older strict 0.3 parsers reject the field. This changes no
 persisted record, migration, or released protocol epoch.
 
+## Model-pack contributions (0.3 development)
+
+The `contributes.modelPacks` manifest family supplies immutable local
+assets to Happier's inference host. A row pairs a plugin-local pack id and
+task with a host runtime family, ABI, and explicit file roles. The installed
+catalog combines the declaration with plugin id, version, and provenance.
+Acquisition uses the shared model-pack installer to verify file sizes and
+SHA-256 digests and applies the declared license review when required.
+
+The model catalog is served by `daemon.inference.models.*`. General
+contribution describe omits the model-pack payload. A historical installed
+manifest may carry the former `voiceModelPacks` key. The stored manifest
+reader moves those declarations to `modelPacks` before validation with the
+pack contents, identities, and consent digests intact.
+
 ## Runtime core, plugin platform, and SDK seam
 
 Read [runtime ownership](runtime-core.md) before changing runtime core, the plugin platform, or the SDK. These tracked pages own standing architecture guidance. When executing an approved plan, also read that plan and its assigned specialist as the execution contract; plan history, status and evidence do not become standing implementation rules. The older plugin-platform and SDK convergence corpora remain historical/extraction evidence only and cannot supply current status, restart authority, gates, or implementation authority.
@@ -15814,3 +15829,23 @@ A person-only Review has no Run. Its next round uses
 and captures the recorded comparison source on its recorded Machine before
 advancing the round. It creates no Workflow or native Run. The server's Review
 round writer owns renewed human requests and historical verdicts.
+
+## Local inference (0.3 development)
+
+A daemon Action can use `services.localInference` on its selected Machine.
+`status({ task: 'background-removal', model? })` reports readiness without
+installing anything. `run({ task, model?, input: { image } }, { signal, onProgress })`
+accepts local image bytes and returns PNG bytes. A plugin with reported
+Operation progress can forward `needs_runtime` and `needs_download` updates to
+`operation.update`. The service returns `local_inference_unavailable` when the
+selected Machine has no usable local runtime. Empty foreground returns
+`local_inference_failed`.
+A pack that requires consent returns `local_inference_license_required` until
+a person accepts its current licence through model management.
+
+The Machine's `daemon.inference.models.*` routes serve the shared pack catalog.
+Design uses BiRefNet Lite (~98.5 MB) by default and offers BiRefNet General
+(~473.5 MB). Both run through the same local CPU runtime. The Vision worker
+releases its resident model after the last admitted use and exits the slot.
+Memory's built-in embedding presets use the same pack installer and their
+existing demand child. Their installed manifest digest scopes vector identity.

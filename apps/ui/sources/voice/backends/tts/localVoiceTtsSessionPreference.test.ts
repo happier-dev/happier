@@ -59,7 +59,7 @@ describe('local model Session voice consumption', () => {
     speechBoundary.reset();
     answerStatus = async () => statusReply;
     const speechRpc = machineRpc.getMockImplementation();
-    machineRpc.mockImplementation(async request => request.method === 'daemon.voiceInference.models.status'
+    machineRpc.mockImplementation(async request => request.method === 'daemon.inference.models.status'
       ? answerStatus() : speechRpc?.(request));
     // The Account has no persisted Sessions; preferences below are later local projections.
     httpSessions = {};
@@ -207,7 +207,7 @@ describe('local model Session voice consumption', () => {
       networkTimeoutMs: 15000, registerPlaybackStopper: () => () => {}, onSpeaking: () => {}, onTtsFailed: failed,
     });
     await readingCatalog.promise;
-    expect(machineRpc).toHaveBeenCalledWith(expect.objectContaining({ method: 'daemon.voiceInference.models.status' }));
+    expect(machineRpc).toHaveBeenCalledWith(expect.objectContaining({ method: 'daemon.inference.models.status' }));
     storage.setState({ sessions: initialSessions });
     catalog.resolve(statusReply);
     await pending;
@@ -276,7 +276,7 @@ describe('local model Session voice consumption', () => {
     answerStatus = () => { readingCatalog.resolve(); return catalog.promise; };
     const result = beginSpeak('am_adam', () => current);
     await readingCatalog.promise;
-    expect(machineRpc).toHaveBeenCalledWith(expect.objectContaining({ method: 'daemon.voiceInference.models.status' }));
+    expect(machineRpc).toHaveBeenCalledWith(expect.objectContaining({ method: 'daemon.inference.models.status' }));
     current = false;
     catalog.resolve(statusReply);
     await result.pending;

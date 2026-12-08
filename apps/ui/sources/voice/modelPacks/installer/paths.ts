@@ -1,5 +1,5 @@
-import { assertManifestPathsSafe as assertProtocolManifestPathsSafe, assertPackIdFilesystemSafe, filePathParts } from '@happier-dev/protocol/voice/modelPacks/pathSafety';
-import type { ModelPackManifest } from '@happier-dev/protocol/voice/modelPacks/manifest';
+import { assertManifestPathsSafe as assertProtocolManifestPathsSafe, assertPackIdFilesystemSafe, filePathParts } from '@happier-dev/protocol/modelPacks/pathSafety';
+import type { ModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
 
 import type { ExpoFsDirectory, ExpoFsFile, InstallerFs } from './types';
 

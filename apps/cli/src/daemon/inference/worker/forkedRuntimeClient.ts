@@ -32,6 +32,7 @@ import {
   resolveVoiceInferenceWorkerRequestTimeoutMs,
 } from '@/daemon/voiceInference/voiceInferenceWorkerConfig';
 import type {
+  InferenceBackgroundRemovalInput,
   VoiceInferenceRuntime,
   VoiceInferenceRuntimeCreateStreamingTranscriptionSessionInput,
   VoiceInferenceRuntimePrimeModelInput,
@@ -518,6 +519,7 @@ export function createForkedVoiceInferenceRuntimeClient(
   }
 
   async function releaseModel(input: VoiceInferenceRuntimeReleaseModelInput): Promise<void> {
+    if (!activeChannel) return;
     await request(
       (id) => ({
         kind: 'release',
@@ -733,7 +735,23 @@ export function createForkedVoiceInferenceRuntimeClient(
     };
   }
 
+  async function runBackgroundRemoval(input: InferenceBackgroundRemovalInput): Promise<void> {
+    await request(
+      (id) => ({
+        kind: 'run', id, task: 'background-removal', packId: input.packId,
+        inputPath: input.inputPath, outputPath: input.outputPath,
+      }),
+      (frame) => {
+        if (frame.kind !== 'result' || frame.result.kind !== 'run') {
+          throw createVoiceInferenceError('runtime_invalid');
+        }
+      },
+      { signal: input.signal, terminateChannelOnAbort: true },
+    );
+  }
+
   const client: ForkedVoiceInferenceRuntimeClient = {
+    runBackgroundRemoval,
     warmModel,
     primeModel,
     releaseModel,

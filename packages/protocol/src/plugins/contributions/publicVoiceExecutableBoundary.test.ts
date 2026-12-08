@@ -686,7 +686,7 @@ describe('public voice executable contribution boundary', () => {
   });
 
   it('retains declarative voice model packs', () => {
-    expect(PluginContributesV2Schema.parse({})).toHaveProperty('voiceModelPacks', []);
-    expect(PLUGIN_CONTRIBUTION_CATALOG_V2.some((entry) => entry.manifestKey === 'voiceModelPacks')).toBe(true);
+    expect(PluginContributesV2Schema.parse({})).toHaveProperty('modelPacks', []);
+    expect(PLUGIN_CONTRIBUTION_CATALOG_V2.some((entry) => entry.manifestKey === 'modelPacks')).toBe(true);
   });
 });

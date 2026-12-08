@@ -130,7 +130,7 @@ describe('DaemonVoiceInferenceClient', () => {
     await expect(client.getModelsStatus()).resolves.toEqual([]);
     expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith(expect.objectContaining({
       targetId: 'machine-1',
-      method: 'daemon.voiceInference.models.status',
+      method: 'daemon.inference.models.status',
     }));
   });
 
@@ -163,7 +163,7 @@ describe('DaemonVoiceInferenceClient', () => {
 
     const call = machineRpcWithServerScopeMock.mock.calls
       .map(([input]: any[]) => input)
-      .find((input: any) => input.method === 'daemon.voiceInference.models.install');
+      .find((input: any) => input.method === 'daemon.inference.models.install');
     expect(call).toBeDefined();
     // The daemon aborts the install at the deadline the caller declares, so the
     // ordinary short RPC default would cancel a legitimate multi-minute download.
@@ -928,7 +928,7 @@ describe('DaemonVoiceInferenceClient', () => {
 
   it('lists, installs, removes, and refreshes daemon model status through the machine-scoped RPC namespace', async () => {
     machineRpcWithServerScopeMock.mockImplementation(async (input: any) => {
-      if (input.method === 'daemon.voiceInference.models.list') {
+      if (input.method === 'daemon.inference.models.list') {
         return {
           ok: true,
           models: [
@@ -946,7 +946,7 @@ describe('DaemonVoiceInferenceClient', () => {
           ],
         };
       }
-      if (input.method === 'daemon.voiceInference.models.status') {
+      if (input.method === 'daemon.inference.models.status') {
         return {
           ok: true,
           models: [
@@ -964,7 +964,7 @@ describe('DaemonVoiceInferenceClient', () => {
           ],
         };
       }
-      if (input.method === 'daemon.voiceInference.models.install') {
+      if (input.method === 'daemon.inference.models.install') {
         return {
           ok: true,
           model: {
@@ -980,7 +980,7 @@ describe('DaemonVoiceInferenceClient', () => {
           },
         };
       }
-      if (input.method === 'daemon.voiceInference.models.remove') {
+      if (input.method === 'daemon.inference.models.remove') {
         return { ok: true };
       }
       throw new Error(`unexpected method: ${input.method}`);

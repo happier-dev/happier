@@ -23,8 +23,8 @@ import type { VoiceInferenceWorkerChannel } from './forkedRuntimeClient';
 
 const WORKER_SUBCOMMAND = ['daemon', 'voice-inference-worker'] as const;
 
-export function spawnVoiceInferenceWorkerChannel(): VoiceInferenceWorkerChannel {
-  const child: ChildProcess = spawnHappyCLI([...WORKER_SUBCOMMAND], {
+export function spawnVoiceInferenceWorkerChannel(family?: 'transformers_onnx'): VoiceInferenceWorkerChannel {
+  const child: ChildProcess = spawnHappyCLI(family ? [...WORKER_SUBCOMMAND, family] : [...WORKER_SUBCOMMAND], {
     stdio: ['pipe', 'pipe', 'inherit'],
     // The worker must not keep the daemon alive on its own; the supervisor owns lifecycle.
     windowsHide: true,

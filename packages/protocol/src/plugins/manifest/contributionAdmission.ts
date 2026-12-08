@@ -5,8 +5,8 @@ import { PluginIdSchema } from '../pluginId.js';
 
 type Path = readonly (string | number)[];
 
-/** Withdraws obsolete defaults without mutating an already-admitted caller value. */
-export function dropEmptyRetiredContributionFamilies(input: unknown): unknown {
+/** Normalizes predecessor families at the stored manifest boundary only. */
+export function normalizeStoredPluginContributionFamilies(input: unknown): unknown {
   const contributes = readAtPath(input, ['contributes']);
   if (!contributes || typeof contributes !== 'object' || Array.isArray(contributes)) return input;
   // Stored Account records and installed packages predating the Action-owned
@@ -14,7 +14,13 @@ export function dropEmptyRetiredContributionFamilies(input: unknown): unknown {
   // stored/installed manifest is rewritten or the minimum supported host advances.
   // Nonempty/malformed families still use ordinary reported contribution withdrawal.
   let admitted = input;
-  for (const family of ['tools', 'commands']) {
+  const legacyVoicePacks = readAtPath(contributes, ['voiceModelPacks']);
+  if (Array.isArray(legacyVoicePacks) && !Object.hasOwn(contributes, 'modelPacks')) {
+    const current = { ...contributes, modelPacks: legacyVoicePacks };
+    Reflect.deleteProperty(current, 'voiceModelPacks');
+    admitted = { ...input as object, contributes: current };
+  }
+  for (const family of ['tools', 'commands', 'voiceModelPacks']) {
     const value = readAtPath(contributes, [family]);
     if (Array.isArray(value) && value.length === 0) admitted = withoutAtPath(admitted, ['contributes', family]);
   }

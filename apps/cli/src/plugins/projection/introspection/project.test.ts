@@ -185,10 +185,10 @@ describe('plugin contribution lifecycle introspection', () => {
         },
         {
           ...action,
-          family: 'voiceModelPacks',
+          family: 'modelPacks',
           identity: { kind: 'localId', localId: 'english-small' },
           registration: 'notRequired',
-          consumer: 'voice-model-catalog',
+          consumer: 'model-pack-catalog',
         },
       ],
       diagnostics: [],
@@ -197,7 +197,7 @@ describe('plugin contribution lifecycle introspection', () => {
     expect(projection.contributions.map((entry) => entry.contribution)).toEqual([
       expect.objectContaining({ kind: 'delegatedDomain', family: 'providers', domainId: 'gateway' }),
       expect.objectContaining({ kind: 'locale', family: 'ui.translations', locale: 'en-US' }),
-      expect.objectContaining({ kind: 'localId', family: 'voiceModelPacks', localId: 'english-small' }),
+      expect.objectContaining({ kind: 'localId', family: 'modelPacks', localId: 'english-small' }),
     ]);
   });
 

@@ -3,8 +3,8 @@ import { dirname } from 'node:path';
 import { z } from 'zod/mini';
 
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { VoiceModelPackArtifactBindingV1Schema } from '@happier-dev/protocol/voice/modelPacks/artifactBindingV1';
-import { VoiceModelPackIdentityV1Schema } from '@happier-dev/protocol/voice/modelPacks/identityV1';
+import { VoiceModelPackArtifactBindingV1Schema } from '@happier-dev/protocol/modelPacks/artifactBindingV1';
+import { VoiceModelPackIdentityV1Schema } from '@happier-dev/protocol/modelPacks/identityV1';
 import type {
   InstalledVoiceModelPackMetadataV1,
   VoiceModelPackArtifactBindingV1,

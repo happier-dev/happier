@@ -135,7 +135,7 @@ function installedCatalogEntry(options?: Readonly<{
         required: options?.optionalNetwork ? [] : [access],
         optional: options?.optionalNetwork ? [access] : [],
       },
-      contributes: { voiceModelPacks: [licensedContribution] },
+      contributes: { modelPacks: [licensedContribution] },
     } as never,
     contributionIntrospection: {} as never,
     diagnostics: [],
@@ -306,7 +306,7 @@ describe('daemon public voice model-pack catalog projection', () => {
       requiresLicenseAcceptance: true,
       admittedIntegrity: oldIntegrity,
     });
-    const contribution = entry.manifest!.contributes.voiceModelPacks![0]!;
+    const contribution = entry.manifest!.contributes.modelPacks![0]!;
     const licenseScope = { accountId: 'account-a', executionHost: 'daemon' as const, hostId: 'machine-a' };
     const acceptedLicenses = [{
       ...licenseScope,
@@ -385,7 +385,7 @@ describe('daemon public voice model-pack catalog projection', () => {
       admittedIntegrity: null,
       requiresLicenseAcceptance: true,
     });
-    const contribution = entry.manifest!.contributes.voiceModelPacks![0]!;
+    const contribution = entry.manifest!.contributes.modelPacks![0]!;
     const oldBinding = materialization('development-root-7');
     const licenseScope = { accountId: 'account-a', executionHost: 'daemon' as const, hostId: 'machine-a' };
     const acceptedLicenses = [{

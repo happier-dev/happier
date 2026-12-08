@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 
 import { createDeferred, renderScreen, standardCleanup, waitForTestEvent } from '@/dev/testkit';
-import { getDefaultModelPackId } from '@happier-dev/protocol/voice/modelPacks/catalog';
+import { getDefaultModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
 import { createMemFs } from '@/voice/modelPacks/installerTestFs';
 import { t } from '@/text';
 

@@ -1257,6 +1257,8 @@ describe('ApiMachineClient transports', () => {
       })),
       listModels: vi.fn(async () => []),
       getModelsStatus: vi.fn(async () => []),
+      resolveInstalledPack: async () => { throw new Error('test_pack_unavailable'); },
+      runBackgroundRemoval: async () => { throw new Error('test_background_removal_unavailable'); },
       warmModelPack: vi.fn(async () => {}),
       installModel: vi.fn(async () => ({
         packId: 'stt-pack',

@@ -25,7 +25,7 @@ const SUPPORTED_CONTRIBUTION_FAMILIES = new Set<string>([
     'settings',
     'systemTools',
     'ui',
-    'voiceModelPacks',
+    'modelPacks',
     'voiceProviders',
 ] satisfies readonly (keyof PluginContributesV2)[]);
 

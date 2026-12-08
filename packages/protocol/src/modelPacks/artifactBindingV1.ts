@@ -1,7 +1,7 @@
-import { z } from '../../zodRuntimePolicy.js';
+import { z } from '../zodRuntimePolicy.js';
 
-import { lazyZodSchema } from '../../lazyZodSchema.js';
-import { DevelopmentPluginSourceCustodyV1Schema } from '../../plugins/runtime/sourceCustody.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { DevelopmentPluginSourceCustodyV1Schema } from '../plugins/runtime/sourceCustody.js';
 
 /** Canonical closed binding; persisted readers derive their drop projection. */
 export const VoiceModelPackArtifactBindingV1Schema = lazyZodSchema(() => z.union([

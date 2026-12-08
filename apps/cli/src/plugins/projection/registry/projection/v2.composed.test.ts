@@ -1344,47 +1344,27 @@ describe('buildPluginProjectionV2', () => {
         ]);
     });
 
-    it('projects voice model packs under qualified identities', () => {
-        const pack = PluginContributesV2Schema.parse({ voiceModelPacks: [{
-            id: 'english-small', schemaVersion: 1, executionHosts: ['daemon'],
-            manifest: {
-                schemaVersion: 1, kind: 'stt_sherpa', model: 'english-small', version: '1.0.0',
-                runtime: {
-                    family: 'sherpa_zipformer_streaming',
-                    artifacts: {
-                        encoder: { type: 'file', path: 'encoder.onnx' }, decoder: { type: 'file', path: 'decoder.onnx' },
-                        joiner: { type: 'file', path: 'joiner.onnx' }, tokens: { type: 'file', path: 'tokens.txt' },
-                    },
-                    abiVersion: 1, minHostVersion: '1.0.0', platforms: ['darwin'], architectures: ['arm64'],
-                },
-                provenance: { source: 'https://models.example.test/english-small', publisher: 'Acme' },
-                license: { id: 'Apache-2.0', title: 'Apache License 2.0', url: 'https://models.example.test/license', requiresAcceptance: false },
-                files: ['encoder.onnx', 'decoder.onnx', 'joiner.onnx', 'tokens.txt'].map((path, index) => ({
-                    path, url: `https://models.example.test/english-small/${path}`, sha256: String(index + 1).repeat(64), sizeBytes: 4,
-                })),
-            },
-        }] }).voiceModelPacks[0]!;
-        const owned = <T extends { id: string }>(definition: T) => ({
-            provenance: 'external' as const,
-            source: { kind: 'path' as const },
-            pluginId: 'com.acme.voice',
-            identity: createPluginContributionIdentity({ pluginId: 'com.acme.voice', localId: definition.id }),
-            manifestPath: '/plugins/com.acme.voice/plugin.json',
-            definition,
-        });
-        const occurrenceId = createPluginRuntimeOccurrenceId('com.acme.voice');
+    it('omits declared model packs from general contribution describe', () => {
         const projection = buildPluginProjectionV2({
             registry: {
                 ...createEmptyResolvedContributionRegistry(),
-                voiceModelPacks: [owned(pack)],
-                occurrenceIdsByPluginId: { 'com.acme.voice': occurrenceId },
+                introspectionContributions: [{
+                    pluginId: 'com.acme.voice',
+                    pluginVersion: '1.0.0',
+                    source: 'development',
+                    family: 'modelPacks',
+                    identity: { kind: 'localId', localId: 'english-small' },
+                    registration: 'notRequired',
+                    consumer: 'model-pack-catalog',
+                    platforms: ['cli'],
+                }],
             },
             generation: 7,
         });
 
-        expect(projection.familiesById.voiceModelPacks?.entriesById['com.acme.voice/english-small']).toMatchObject({
-            id: 'com.acme.voice/english-small', pluginId: 'com.acme.voice', occurrenceId,
-        });
+        expect(projection.familiesById).not.toHaveProperty('voiceModelPacks');
+        expect(projection.familiesById).not.toHaveProperty('modelPacks');
+        expect(projection.contributionIntrospection?.contributions).toEqual([]);
     });
     it('projects executable voice providers under qualified identities', () => {
         const provider = PluginContributesV2Schema.parse({ voiceProviders: [{

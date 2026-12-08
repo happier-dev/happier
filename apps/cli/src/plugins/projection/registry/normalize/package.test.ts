@@ -971,49 +971,6 @@ describe('target package contribution projection', () => {
     expect(registry.systemTools[0]?.definition).toEqual(definition);
   });
 
-  it('preserves data-only voice model packs with qualified identity', () => {
-    const definition = {
-      id: 'english-small',
-      schemaVersion: 1 as const,
-      executionHosts: ['daemon'] as const,
-      manifest: {
-        schemaVersion: 1 as const,
-        kind: 'stt_sherpa' as const,
-        model: 'english-small',
-        version: '1.0.0',
-        runtime: {
-          family: 'sherpa_zipformer_streaming' as const,
-          artifacts: {
-            encoder: { type: 'file' as const, path: 'encoder.onnx' },
-            decoder: { type: 'file' as const, path: 'decoder.onnx' },
-            joiner: { type: 'file' as const, path: 'joiner.onnx' },
-            tokens: { type: 'file' as const, path: 'tokens.txt' },
-          },
-          abiVersion: 1,
-          minHostVersion: '1.0.0',
-          platforms: ['darwin'] as const,
-          architectures: ['arm64'] as const,
-        },
-        provenance: { source: 'https://models.example.test/english-small', publisher: 'Acme' },
-        license: { id: 'Apache-2.0', title: 'Apache License 2.0', url: 'https://models.example.test/license', requiresAcceptance: false },
-        files: ['encoder.onnx', 'decoder.onnx', 'joiner.onnx', 'tokens.txt'].map((path, index) => ({
-          path,
-          url: `https://models.example.test/english-small/${path}`,
-          sha256: String(index + 1).repeat(64),
-          sizeBytes: 4,
-        })),
-      },
-    };
-    const registry = buildPluginContributionRegistry({
-      loadedPlugins: [loaded('com.acme.models', { voiceModelPacks: [definition] })],
-    });
-
-    expect(registry.voiceModelPacks[0]).toMatchObject({
-      pluginId: 'com.acme.models',
-      identity: { pluginId: 'com.acme.models', localId: 'english-small' },
-      definition,
-    });
-  });
 
   it('preserves executable Voice declarations with qualified identity', () => {
     const definition = {

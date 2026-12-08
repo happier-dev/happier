@@ -1,4 +1,5 @@
-import { writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import fastify from 'fastify';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
@@ -13,6 +14,9 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { CLI_API_TOKEN_ENV } from '@/auth/cliApiToken';
+import { createLocalInferenceService, type DaemonLocalInferenceService } from '@/daemon/inference/createLocalInferenceService';
+import { createVoiceInferenceWorkerLifecycle } from '@/daemon/voiceInference/voiceInferenceWorker.lifecycle';
+import { BIREFNET_LITE_MODEL_PACK_ID } from '@happier-dev/protocol/modelPacks/catalog';
 import { configuration } from '@/configuration';
 import { writeStoredCredentialsForServerId } from '@/persistence';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -53,6 +57,19 @@ beforeAll(async () => {
   // The Vitest worker owns and cleans up this disposable CLI Home.
   await writeStoredCredentialsForServerId(configuration.activeServerId, installed);
   await writeFile(attachmentSource, 'note');
+});
+const runtimeModuleBoundary = vi.hoisted(() => ({ coldRoot: undefined as string | undefined }));
+// Simulate a compiled host with no optional Transformers dependency.
+vi.mock('node:module', async original => {
+  const actual = await original<typeof import('node:module')>();
+  return {
+    ...actual,
+    createRequire: (filename: Parameters<typeof actual.createRequire>[0]) => actual.createRequire(
+      runtimeModuleBoundary.coldRoot && String(filename).replaceAll('\\', '/').endsWith('/apps/cli/package.json')
+        ? join(runtimeModuleBoundary.coldRoot, 'package.json')
+        : filename,
+    ),
+  };
 });
 // The Account update socket is the push boundary for currentness observations.
 vi.mock('socket.io-client', async original => ({
@@ -118,6 +135,25 @@ const reader = definePlugin({
         }
       },
     },
+    infer: {
+      title: 'Run local background removal',
+      execution: { target: 'daemon' },
+      surfaces: ['cli', 'agent'],
+      dangerLevel: 'safe',
+      inputSchema: defineProtocolObject({}, { policy: 'closed' }),
+      async run(_input, context) {
+        const inference = context.services.localInference;
+        if (!inference) throw new Error('test_inference_service_missing');
+        try {
+          await inference.run({ task: 'background-removal', input: {
+            image: { mimeType: 'image/png', bytes: new Uint8Array() },
+          } });
+          return { completed: true };
+        } catch (error) {
+          return { refused: (error as { code?: string }).code ?? 'unknown' };
+        }
+      },
+    },
     materialize: {
       title: 'Stage a Session attachment',
       surfaces: ['cli', 'agent'],
@@ -177,7 +213,10 @@ function rootFor(accountId: string, sessionActionOrigin: boolean) {
 type Requester = 'none' | 'member' | 'agent' | 'foreign';
 type MachineWrite = Readonly<{ sessionId: string; requesterAccountId: string | null }>;
 
-async function setup(requester: Requester, options: Readonly<{ sharedWithRequester?: boolean }> = {}) {
+async function setup(requester: Requester, options: Readonly<{
+  sharedWithRequester?: boolean;
+  localInference?: DaemonLocalInferenceService;
+}> = {}) {
   vi.stubEnv(CLI_API_TOKEN_ENV, undefined);
   vi.stubEnv('HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE', undefined);
   const home = fastify();
@@ -241,6 +280,7 @@ async function setup(requester: Requester, options: Readonly<{ sharedWithRequest
       },
       runtimeOptions: {
         resolveCurrentMachineId: () => machineId,
+        ...(options.localInference ? { localInference: options.localInference } : {}),
         // The daemon-local Session upload RPC is the attachment write boundary.
         resolveComposerMediaStageTransferRpcHandler: () => ({
           invokeLocal: async (method: string) => {
@@ -268,7 +308,9 @@ async function setup(requester: Requester, options: Readonly<{ sharedWithRequest
           isCurrent: async () => true,
           snapshot: {
             source: 'network',
-            settings: accountSettingsParse({}),
+            settings: accountSettingsParse({
+              installablesPolicyByMachineId: { [machineId]: { 'local-embeddings': { autoInstallWhenNeeded: false } } },
+            }),
             settingsVersion: 1,
             loadedAtMs: 1,
             settingsSecretsReadKeys: [],
@@ -299,12 +341,12 @@ async function setup(requester: Requester, options: Readonly<{ sharedWithRequest
     homeWrites,
     machineWrites,
     localTransfers,
-    async invoke(localId: 'read' | 'send' | 'materialize', sessionId: string) {
+    async invoke(localId: 'read' | 'send' | 'materialize' | 'infer', sessionId?: string) {
       const result = await runWithServerHttpBaseUrl(homeUrl, () =>
         runtime.registry.targetActionInvocations!.invoke({
           pluginId,
           localId,
-          input: { sessionId },
+          input: sessionId === undefined ? {} : { sessionId },
           surface: 'cli',
           ...(approvalContext ? { approvalContext } : {}),
           ...(requesterAccount ? { requesterAccount } : {}),
@@ -323,6 +365,26 @@ async function setup(requester: Requester, options: Readonly<{ sharedWithRequest
     },
   };
 }
+
+it('uses the admitted Agent Session Account for the cold local-inference install decision', async () => {
+  const coldRoot = await mkdtemp(join(tmpdir(), 'happier-cold-optional-runtime-'));
+  runtimeModuleBoundary.coldRoot = coldRoot;
+  const worker = createVoiceInferenceWorkerLifecycle();
+  const localInference = createLocalInferenceService(() => worker);
+  try {
+    await expect(localInference.status({ task: 'background-removal', model: BIREFNET_LITE_MODEL_PACK_ID }))
+      .resolves.toMatchObject({ state: 'needs_runtime' });
+    for (const requester of ['agent', 'foreign'] as const) {
+      const subject = await setup(requester, { localInference });
+      try {
+        expect(await subject.invoke('infer')).toEqual({ refused: 'local_inference_runtime_install_forbidden' });
+      } finally { await subject.dispose(); }
+    }
+  } finally {
+    runtimeModuleBoundary.coldRoot = undefined;
+    try { await worker.stop(); } finally { await rm(coldRoot, { recursive: true, force: true }); }
+  }
+});
 
 it.each([
   ['same Account', 'none'],

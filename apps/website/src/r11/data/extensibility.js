@@ -902,7 +902,7 @@ const GROUPS = [
       ['Model providers', ['providers'], 'Model catalogs and routing for every compatible agent.'],
       ['Service sign-ins', ['connectedAccountDescriptors'], 'Sign-in, configuration and credentials for a service people connect once.'],
       ['Voice engines', ['voiceProviders'], 'A realtime voice engine, or a Hear, Think or Speak stage.'],
-      ['Voice model packs', ['voiceModelPacks'], 'Local voice and model files, packaged for the built-in engines.'],
+      ['Model packs', ['modelPacks'], 'Local model files for built-in inference runtimes.'],
       ['Run profiles', ['executionRunProfiles'], 'Profiles people pick when they start an execution run.'],
       ['Roles', ['roles'], 'Reusable agent role definitions for Workflows and Sessions.'],
     ],

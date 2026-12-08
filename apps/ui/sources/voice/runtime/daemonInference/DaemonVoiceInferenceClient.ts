@@ -281,7 +281,7 @@ export class DaemonVoiceInferenceClient {
             DaemonVoiceInferenceModelsListResponseSchema,
             await this.deps.machineRpcWithServerScope({
                 machineId,
-                method: RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_LIST,
+                method: RPC_METHODS.DAEMON_INFERENCE_MODELS_LIST,
                 signal,
                 payload: {},
             }),
@@ -301,7 +301,7 @@ export class DaemonVoiceInferenceClient {
             DaemonVoiceInferenceModelsStatusResponseSchema,
             await this.deps.machineRpcWithServerScope({
                 machineId,
-                method: RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_STATUS,
+                method: RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS,
                 signal,
                 ...(waitForInstallChange ? { timeoutMs: null } : {}),
                 payload: waitForInstallChange ? { waitForInstallChange }
@@ -322,7 +322,7 @@ export class DaemonVoiceInferenceClient {
             DaemonVoiceInferenceModelsInstallResponseSchema,
             await this.deps.machineRpcWithServerScope({
                 machineId,
-                method: RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_INSTALL,
+                method: RPC_METHODS.DAEMON_INFERENCE_MODELS_INSTALL,
                 payload: { packId: params.packId },
                 // The declared deadline is what the daemon aborts the install on,
                 // so the ordinary short RPC default would kill a legitimate
@@ -345,7 +345,7 @@ export class DaemonVoiceInferenceClient {
             DaemonVoiceInferenceModelLicenseAcceptResponseSchema,
             await this.deps.machineRpcWithServerScope({
                 machineId,
-                method: RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_LICENSE_ACCEPT,
+                method: RPC_METHODS.DAEMON_INFERENCE_MODELS_LICENSE_ACCEPT,
                 signal,
                 payload: input,
             }),
@@ -360,7 +360,7 @@ export class DaemonVoiceInferenceClient {
             DaemonVoiceInferenceModelsRemoveResponseSchema,
             await this.deps.machineRpcWithServerScope({
                 machineId,
-                method: RPC_METHODS.DAEMON_VOICE_INFERENCE_MODELS_REMOVE,
+                method: RPC_METHODS.DAEMON_INFERENCE_MODELS_REMOVE,
                 signal,
                 payload: { packId },
             }),
