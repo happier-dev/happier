@@ -1,3 +1,4 @@
+import type { Options } from '@anthropic-ai/claude-agent-sdk';
 import { describe, expect, it, vi } from 'vitest';
 
 import { claudeRemoteAgentSdk } from './claudeRemoteAgentSdk';
@@ -23,27 +24,19 @@ async function expectResolvesWithin<T>(promise: Promise<T>, ms = 250): Promise<T
 
 describe('claudeRemoteAgentSdk (ExitPlanMode transition)', () => {
   it('switches permission mode and clears agentModeId after ExitPlanMode approval within the same assistant turn', async () => {
-    let capturedOptions: any = null;
     let response: any = null;
 
-    const createQuery = vi.fn((_params: any) => {
-      capturedOptions = _params.options;
+    const createQuery = vi.fn(({ options }: { options?: Options }) => {
       response = {
         async *[Symbol.asyncIterator]() {
           const controller = new AbortController();
-          const permissionHook = capturedOptions.hooks.PermissionRequest[0].hooks[0];
-          await permissionHook({
-            hook_event_name: 'PermissionRequest',
-            tool_name: 'ExitPlanMode',
-            tool_input: { plan: 'p1' },
-            agent_id: 'agent_1',
-          }, 'toolu_exit_1', { signal: controller.signal });
-          await permissionHook({
-            hook_event_name: 'PermissionRequest',
-            tool_name: 'Bash',
-            tool_input: { command: 'pwd' },
-            agent_id: 'agent_1',
-          }, 'toolu_bash_1', { signal: controller.signal });
+          const canUseTool = options!.canUseTool!;
+          await canUseTool('ExitPlanMode', { plan: 'p1' }, {
+            toolUseID: 'toolu_exit_1', agentID: 'agent_1', signal: controller.signal,
+          });
+          await canUseTool('Bash', { command: 'pwd' }, {
+            toolUseID: 'toolu_bash_1', agentID: 'agent_1', signal: controller.signal,
+          });
           yield { type: 'result' } as any;
         },
         close: vi.fn(),
@@ -100,32 +93,27 @@ describe('claudeRemoteAgentSdk (ExitPlanMode transition)', () => {
     expect(response?.setPermissionMode).toHaveBeenCalledWith('bypassPermissions');
   });
 
-  it('resolves duplicate ExitPlanMode permission hook waiters with one approval', async () => {
+  it('resolves duplicate native ExitPlanMode permission requests with one approval', async () => {
     const { session, client } = createPermissionHandlerSessionStubWithMetadata({
       sessionId: 's1',
       metadata: { acpSessionModeOverrideV1: { v: 1, updatedAt: 1, modeId: 'plan' } },
     });
     const permissionHandler = new PermissionHandler(session);
 
-    let capturedOptions: any = null;
     let response: any = null;
 
-    const createQuery = vi.fn((_params: any) => {
-      capturedOptions = _params.options;
+    const createQuery = vi.fn(({ options }: { options?: Options }) => {
       response = {
         async *[Symbol.asyncIterator]() {
           const toolUseId = 'toolu_exit_duplicate_1';
-          const directController = new AbortController();
-          const hookController = new AbortController();
-          const permissionHook = capturedOptions.hooks.PermissionRequest[0].hooks[0];
-          const hookInput = {
-            hook_event_name: 'PermissionRequest',
-            tool_name: 'ExitPlanMode',
-            tool_input: { plan: 'p1' },
-            agent_id: 'agent_1',
-          };
-          const directPromise = permissionHook(hookInput, toolUseId, { signal: directController.signal });
-          const duplicatePromise = permissionHook(hookInput, toolUseId, { signal: hookController.signal });
+          const canUseTool = options!.canUseTool!;
+          const permissionContext = { toolUseID: toolUseId, agentID: 'agent_1' };
+          const directPromise = canUseTool('ExitPlanMode', { plan: 'p1' }, {
+            ...permissionContext, signal: new AbortController().signal,
+          });
+          const duplicatePromise = canUseTool('ExitPlanMode', { plan: 'p1' }, {
+            ...permissionContext, signal: new AbortController().signal,
+          });
 
           expect(Object.keys(client.agentState.requests)).toEqual([toolUseId]);
 
@@ -136,20 +124,8 @@ describe('claudeRemoteAgentSdk (ExitPlanMode transition)', () => {
           const bothPermissionWaiters = Promise.all([directPromise, duplicatePromise]);
 
           const [directResult, duplicateResult] = await expectResolvesWithin(bothPermissionWaiters);
-          expect(directResult).toMatchObject({
-            hookSpecificOutput: {
-              hookEventName: 'PermissionRequest',
-              decision: { behavior: 'allow' },
-            },
-          });
-          expect(duplicateResult).toMatchObject({
-            hookSpecificOutput: {
-              hookEventName: 'PermissionRequest',
-              decision: { behavior: 'allow' },
-            },
-          });
-          expect(directResult.hookSpecificOutput?.decision).not.toHaveProperty('updatedInput');
-          expect(duplicateResult.hookSpecificOutput?.decision).not.toHaveProperty('updatedInput');
+          expect(directResult).toEqual({ behavior: 'allow', updatedInput: { plan: 'p1' } });
+          expect(duplicateResult).toEqual(directResult);
 
           yield { type: 'result' } as any;
         },

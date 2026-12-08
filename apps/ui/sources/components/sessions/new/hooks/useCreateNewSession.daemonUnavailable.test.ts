@@ -4,7 +4,6 @@ import { act } from 'react-test-renderer';
 import type { PermissionMode, ModelMode } from '@/sync/domains/permissions/permissionTypes';
 import type { Settings } from '@/sync/domains/settings/settings';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
-import { purchasesDefaults } from '@/sync/domains/purchases/purchases';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import type { UseMachineEnvPresenceResult } from '@/hooks/machine/useMachineEnvPresence';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionErrorDetail } from '@happier-dev/protocol';
@@ -121,6 +120,7 @@ async function createHarness() {
           if (key === 'status.lastSeen') return `status.lastSeen:${String(params?.time ?? '')}`;
           if (key === 'time.minutesAgo') return `time.minutesAgo:${String(params?.count ?? '')}`;
           if (key === 'time.hoursAgo') return `time.hoursAgo:${String(params?.count ?? '')}`;
+          if (key === 'newSession.terminalHostUnavailableBody') return `${key}:${String(params?.host ?? '')}`;
           return key;
         },
       }),
@@ -164,8 +164,6 @@ async function createHarness() {
         loadLocalSettings: () => ({ ...localSettingsDefaults }),
         saveLocalSettings: vi.fn(),
         loadThemePreference: () => 'adaptive',
-        loadPurchases: () => ({ ...purchasesDefaults }),
-        savePurchases: vi.fn(),
         loadSessionDrafts: () => ({}),
         saveSessionDrafts: vi.fn(),
         loadSessionReviewCommentsDrafts: () => ({}),
@@ -242,7 +240,10 @@ async function createHarness() {
       },
     };
   });
-  vi.doMock('@/sync/domains/settings/terminalSettings', () => ({ resolveTerminalSpawnOptions: vi.fn(() => null) }));
+  vi.doMock('@/sync/domains/settings/terminalSettings', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/sync/domains/settings/terminalSettings')>()),
+    resolveTerminalSpawnOptions: vi.fn(() => null),
+  }));
   vi.doMock('@/hooks/server/useMachineCapabilitiesCache', () => ({
     getMachineCapabilitiesSnapshot: vi.fn(() => ({ supported: true, response: { protocolVersion: 1, results: {} } })),
     prefetchMachineCapabilities: vi.fn(async () => {}),
@@ -423,7 +424,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     if (failure === 'terminal_host') {
       machineSpawnNewSessionSpy.mockResolvedValue({
         type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, errorMessage: 'Host launch failed',
-        errorDetail: { kind: 'terminal_host_unavailable', host: 'herdr', reason: 'installation_unavailable' },
+        errorDetail: { kind: 'terminal_host_unavailable', host: 'agent_manager', reason: 'installation_unavailable' },
       });
     }
 
@@ -484,7 +485,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const args = modalAlertSpy.mock.calls[0] ?? [];
     if (failure === 'terminal_host') {
       expect(args[0]).toBe('newSession.terminalHostUnavailableTitle');
-      expect(args[1]).toBe('newSession.terminalHostUnavailableBody');
+      expect(args[1]).toBe('newSession.terminalHostUnavailableBody:agent-manager');
       expect(persistDraftForLaunch).toHaveBeenCalledTimes(1);
       expect(clearSessionDraftCurrentnessSpy).not.toHaveBeenCalled();
       expect(clearSessionDraftLaunchCurrentnessSpy).not.toHaveBeenCalled();
@@ -830,6 +831,68 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
 
     expect(machineSpawnNewSessionSpy).toHaveBeenCalledTimes(1);
     expect(modalAlertSpy).toHaveBeenCalled();
+  });
+
+  it('opens a fresh draft at Send and reports the started Session instead of navigating', async () => {
+    vi.useRealTimers();
+    const { useCreateNewSession, machineSpawnNewSessionSpy, storageState } = await setupHarness();
+    const { readNewSessionStartedNotice, resetNewSessionStartedNoticeForTests, subscribeNewSessionStartedNotice } = await import(
+      '@/components/sessions/new/modules/newSessionStartedNotice'
+    );
+    resetNewSessionStartedNoticeForTests();
+    const stopListening = subscribeNewSessionStartedNotice(() => {});
+    let resolveSpawn!: (value: Readonly<{ type: 'success'; sessionId: string }>) => void;
+    machineSpawnNewSessionSpy.mockImplementationOnce(() => new Promise((resolve) => { resolveSpawn = resolve; }));
+    storageState.sessions['session-created'] = { id: 'session-created' };
+    const router = { push: vi.fn(), replace: vi.fn() };
+    const onStartAnother = vi.fn();
+    const hook = await renderHook(() => useCreateNewSession({
+      draftId: '8e0a5dd1-b1df-43dd-b51e-b7787b30362e',
+      launchIntentSignature: 'direct-launch-intent',
+      router,
+      onStartAnother,
+      selectedMachineId: 'm1',
+      selectedPath: '/tmp',
+      selectedMachine: { id: 'm1', active: true, activeAt: Date.now(), metadata: { host: 'devbox', homeDir: '/Users/alice' } },
+      setIsCreating: vi.fn(),
+      setIsResumeSupportChecking: vi.fn(),
+      settings: { experiments: false, newSessionAfterSendV1: 'open' } as unknown as Settings,
+      useProfiles: false,
+      selectedProfileId: null,
+      profileMap: new Map(),
+      recentMachinePaths: [],
+      agentType: 'opencode' as any,
+      permissionMode: 'default' as PermissionMode,
+      modelMode: 'default' as ModelMode,
+      promptStore: createNewSessionPromptStore('First turn'),
+      resumeSessionId: '',
+      agentNewSessionOptions: null,
+      machineEnvPresence: { isPreviewEnvSupported: false, isLoading: false, meta: {}, refreshedAt: null, refresh: () => {} },
+      secrets: [],
+      secretBindingsByProfileId: {},
+      selectedSecretIdByProfileIdByEnvVarName: {},
+      sessionOnlySecretValueByProfileIdByEnvVarName: {},
+      selectedMachineCapabilities: {},
+      targetServerId: null,
+      allowedTargetServerIds: undefined,
+      draftScope: { serverId: 'server-a', accountId: 'account-a' },
+    }));
+
+    let createPromise: Promise<void> | void | null = null;
+    await act(async () => {
+      createPromise = hook.getCurrent().handleCreateSession({ afterSend: 'startAnother' });
+      await flushHookEffects({ cycles: 1, turns: 2 });
+    });
+    expect(onStartAnother).toHaveBeenCalledTimes(1);
+
+    await hook.unmount();
+    resolveSpawn({ type: 'success', sessionId: 'session-created' });
+    await createPromise;
+
+    expect(machineSpawnNewSessionSpy).toHaveBeenCalledTimes(1);
+    expect(router.replace).not.toHaveBeenCalled();
+    expect(readNewSessionStartedNotice()?.href).toContain('session-created');
+    stopListening();
   });
 
   it('continues outer follow-up without navigating after direct spawn custody settles when the launcher unmounts', async () => {

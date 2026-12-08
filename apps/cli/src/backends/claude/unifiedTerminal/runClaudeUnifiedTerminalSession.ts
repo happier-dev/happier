@@ -7,6 +7,7 @@ import type {
   TerminalInputInjectionV1,
 } from '@happier-dev/agents';
 import {
+  parseSpecialCommand,
   SessionTerminalComposerClearResultV1Schema,
   type SessionTerminalComposerClearFailureStatusV1,
   type SessionTerminalComposerClearRequestV1,
@@ -32,6 +33,7 @@ import { createClaudeUnifiedTranscriptBridge } from './createClaudeUnifiedTransc
 import type { ClaudeEffectiveModelObservation } from '../sessionModels/effectiveModelUpdate';
 import type { ClaudeWorkflowActivityObservationContext } from '../workflows/claudeWorkflowActivitySource';
 import { isClaudeMainChainCompactBoundary } from '../localControl/readClaudeTranscriptTurnSignal';
+import { isClaudeInternalUserTextMessage } from '../utils/readClaudeUserMessageText';
 import type { ClaudeRemoteSubagentFileCollector } from '../remote/sidechains/claudeRemoteSubagentFileCollector';
 import {
   createClaudeUnifiedTerminalReadinessBridge,
@@ -41,7 +43,7 @@ import { createClaudeUnifiedHostLivenessBridge } from './createClaudeUnifiedHost
 import { assertClaudeUnifiedHookActivationBeforeTranscriptFallback } from './claudeUnifiedHookActivation';
 import { createClaudeUnifiedInputArbiter } from './createClaudeUnifiedInputArbiter';
 import { interruptClaudeUnifiedQueuedPrompt } from './interruptClaudeUnifiedQueuedPrompt';
-import { releaseClaudeUsageLimitDialogAfterExactApplication } from './releaseClaudeUsageLimitDialogAfterExactApplication';
+import { releaseClaudeUsageLimitDialogBeforePromptInjection } from './releaseClaudeUsageLimitDialogBeforePromptInjection';
 import { isClaudeUnifiedPendingInputInterruptAndRunEnabled } from './pendingInputInterruptAndRunActivation';
 import {
   createClaudeGoalRuntimeControls,
@@ -63,6 +65,7 @@ import {
 } from './createClaudeUnifiedInFlightSteerEvaluator';
 import { createClaudeOwnComposerTextLog, type ClaudeOwnComposerTextLog } from './ownComposerTextLog';
 import { isReplaySdkMessage } from '../remote/runtimeActivityEvidence';
+import { isClaudeUnifiedTerminalHostKind, type ClaudeUnifiedTerminalHostKind } from '../remote/claudeRemoteMetaState';
 import { isClaudeSidechainRuntimeEvidence } from '../utils/sessionHookAttribution';
 import { createClaudeUnifiedAcceptedPromptTranscriptDiscovery } from './acceptedPromptTranscriptDiscovery';
 import { retireClaudeEndpointArtifactsForTerminalAttachment } from '../endpointRecovery/claudeEndpointArtifacts';
@@ -145,7 +148,7 @@ import {
   type TerminalHostConfirmedDeadProbeResult,
 } from '@/integrations/terminalHost/livenessPolicy';
 import { TerminalHostCreationError, TerminalHostStartupError, resolveTerminalHostLaunchFailure } from '@/integrations/terminalHost/errors';
-import { createDefaultTerminalHostRegistry } from '@/integrations/terminalHost/defaultRegistry';
+import { createDefaultTerminalHostRegistry, usesDefaultTerminalHostDiscovery } from '@/integrations/terminalHost/defaultRegistry';
 import { resolveTerminalHost } from '@/integrations/terminalHost/resolveTerminalHost';
 import { isTmuxAvailable } from '@/integrations/tmux';
 import { createPtyTerminalHostAdapter } from '@/integrations/pty';
@@ -172,6 +175,7 @@ import {
 } from './telemetry';
 import type { NormalizedProviderUsageLimitDetailsV1 } from '../connectedServices/mapClaudeRateLimitEventToUsageDetails';
 import { logger } from '@/ui/logger';
+import { runnerTerminationSignals, type RunnerTerminationSignal } from '@/agent/runtime/runnerTerminationOutcome';
 import {
   clearSessionMarkerTerminalHostHealth,
   publishSessionMarkerTerminalHostHealth,
@@ -196,10 +200,9 @@ type ClaudeUnifiedTerminalAcceptedInput<Mode> =
   ClaudeUnifiedTerminalQueuedInput<Mode> & ClaudeUnifiedPromptAcceptance;
 
 type ClaudeUnifiedTerminalHostPreference = ClaudeUnifiedTerminalHost;
-type ClaudeUnifiedProcessSignal = 'SIGINT' | 'SIGTERM';
 type ClaudeUnifiedProcessSignals = Readonly<{
-  once(event: ClaudeUnifiedProcessSignal, listener: () => void): unknown;
-  removeListener(event: ClaudeUnifiedProcessSignal, listener: () => void): unknown;
+  once(event: RunnerTerminationSignal, listener: () => void): unknown;
+  removeListener(event: RunnerTerminationSignal, listener: () => void): unknown;
 }>;
 
 export class ClaudeUnifiedTerminalHostUnavailableError extends Error {
@@ -425,11 +428,11 @@ export type ClaudeUnifiedTerminalSessionOptions<Mode extends EnhancedMode = Enha
       request: Readonly<SessionTerminalComposerClearRequestV1>,
     ) => Promise<SessionTerminalComposerClearResultV1>,
   ) => (() => void) | void) | undefined;
-  /** Registers the provider-owned release applied only after exact connected-service settlement. */
+  /** Registers the Pending wake applied after exact connected-service settlement, without terminal input. */
   registerConnectedServiceExactApplicationHandler?: ((
-    releaseProviderUi: () => Promise<void>,
+    wakePendingInput: () => Promise<void>,
   ) => (() => void) | void) | undefined;
-  /** Wakes the canonical Pending owner after the stale usage-limit overlay was dismissed. */
+  /** Wakes the canonical Pending owner after exact application, independently of dialog visibility. */
   onConnectedServiceExactApplicationReleased?: (() => void) | undefined;
   onPendingInputInterruptAndRunLocalIdChange?: ((localId: string | null) => void) | undefined;
   registerPendingInputInterruptAndRunRuntimeControl?: ((
@@ -626,8 +629,8 @@ function normalizeHostPreferenceForCurrentPlatform(
 
 function isClaudeUnifiedReusableTerminalHostKind(
   kind: TerminalHostKind,
-): kind is Exclude<ClaudeUnifiedTerminalHostPreference, 'auto'> {
-  return kind === 'tmux' || kind === 'zellij' || kind === 'herdr';
+): kind is TerminalHostKind & ClaudeUnifiedTerminalHostKind {
+  return isClaudeUnifiedTerminalHostKind(kind);
 }
 
 function disposeReplayableHookSubscription(
@@ -653,7 +656,8 @@ async function resolveDefaultHostAdapter(
   const windowsConsoleAdapter = process.platform === 'win32'
     ? createPtyTerminalHostAdapter({ promptSubmitVerification })
     : null;
-  const shouldConfigureZellij = process.platform !== 'win32' || preference === 'zellij' || !windowsConsoleAdapter;
+  const shouldConfigureZellij = usesDefaultTerminalHostDiscovery(preference)
+    && (process.platform !== 'win32' || preference === 'zellij' || !windowsConsoleAdapter);
   const zellijBinary = shouldConfigureZellij ? await resolveZellijRuntimeBinary() : null;
   const zellijWindowsGuard = shouldConfigureZellij
     ? resolveZellijWindowsGuard({
@@ -677,6 +681,7 @@ async function resolveDefaultHostAdapter(
   }
   const resolvedZellijWindowsGuard = zellijWindowsGuard.status === 'ok' ? zellijWindowsGuard : null;
   const adapters = await createDefaultTerminalHostRegistry({
+    preference,
     promptSubmitVerification,
     zellijBinary,
     windowsConsoleAdapter,
@@ -797,12 +802,11 @@ function bindProcessSignalCleanup(params: Readonly<{
     });
   };
 
-  params.processSignals.once('SIGINT', onSignal);
-  params.processSignals.once('SIGTERM', onSignal);
+  const signals = runnerTerminationSignals();
+  for (const signal of signals) params.processSignals.once(signal, onSignal);
 
   return () => {
-    params.processSignals.removeListener('SIGINT', onSignal);
-    params.processSignals.removeListener('SIGTERM', onSignal);
+    for (const signal of signals) params.processSignals.removeListener(signal, onSignal);
   };
 }
 
@@ -824,11 +828,6 @@ function isAcceptedPromptTranscriptCandidate(value: unknown): boolean {
   if (!value || typeof value !== 'object') return false;
   const type = (value as Record<string, unknown>).type;
   return type === 'user' || type === 'queue-operation' || type === 'attachment';
-}
-
-function isCompactSlashCommandPrompt(message: string): boolean {
-  const trimmed = message.trim();
-  return trimmed === '/compact' || trimmed.startsWith('/compact ');
 }
 
 function isDeterministicInvalidPromptTextFailure(
@@ -1111,6 +1110,7 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
       happyHomeDir: configuration.happyHomeDir,
       sessionId,
       expectedAttachmentInfo: existing.attachmentInfo,
+      ...(hostResolution.status === 'resolved' ? { adapter: hostResolution.adapter } : {}),
       readAttachmentInfo: opts.readTerminalHostAttachmentInfo ?? readTerminalAttachmentInfo,
       ...(opts.removeTerminalHostAttachmentInfo
         ? {
@@ -1183,6 +1183,7 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
   let spawn: ClaudeUnifiedTerminalSpawn | null = null;
   let spawnArtifactsHandedOff = false;
   let spawnEnvForRuntimeControl: Readonly<Record<string, string>> | null = null;
+  const readProviderInvocation = () => spawn?.providerInvocation;
   const ensureSpawn = async (): Promise<ClaudeUnifiedTerminalSpawn> => {
     if (spawn) return spawn;
     spawn = await (opts.buildSpawn ?? buildDefaultSpawn)({
@@ -1265,6 +1266,14 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
     void opts.runtimeActivityAdapter?.handleRuntimeLoss('claude_process_exit').catch((error) => {
       logger.debug('[unified]: Claude process-exit activity observation failed', error);
     });
+  };
+  const failForTerminalHostLoss = (
+    activeHandle: TerminalHostHandle,
+    error: ClaudeUnifiedTerminalHostDeadError,
+  ): void => {
+    void publishHostDeadHealth(activeHandle, error.liveness);
+    fatalRuntimeError ??= error;
+    if (!runtimeAbortController.signal.aborted) runtimeAbortController.abort(error);
   };
   const expectedProviderResumeSessionId =
     typeof opts.expectedProviderResumeSessionId === 'string'
@@ -1583,33 +1592,26 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
     return guardedAttempt;
   };
   try {
-    if (opts.registerTerminalComposerClearRuntimeControl || opts.registerConnectedServiceExactApplicationHandler) {
-      const terminalSessionControlPort = hostResolution.adapter.createControlPort?.(activeHandle) ?? null;
-      if (terminalSessionControlPort && opts.registerTerminalComposerClearRuntimeControl) {
-        const unregister = opts.registerTerminalComposerClearRuntimeControl(async (request) => {
-          const result = await clearUserAuthorizedClaudeComposerDraft({
-            port: terminalSessionControlPort,
-          });
-          const protocolResult = mapClaudeComposerClearResultToProtocolResult(result, request.sessionId);
-          if (protocolResult.ok) {
-            opts.onInFlightSteerAvailabilitySnapshot?.({ available: true, reason: null });
-            wakeAfterTerminalComposerClear();
-          }
-          return protocolResult;
+    const terminalSessionControlPort = hostResolution.adapter.createControlPort?.(activeHandle) ?? null;
+    if (terminalSessionControlPort && opts.registerTerminalComposerClearRuntimeControl) {
+      const unregister = opts.registerTerminalComposerClearRuntimeControl(async (request) => {
+        const result = await clearUserAuthorizedClaudeComposerDraft({
+          port: terminalSessionControlPort,
         });
-        unregisterTerminalComposerClearRuntimeControl = typeof unregister === 'function' ? unregister : null;
-      }
-      if (terminalSessionControlPort && opts.registerConnectedServiceExactApplicationHandler) {
-        const unregister = opts.registerConnectedServiceExactApplicationHandler(async () => {
-          const result = await releaseClaudeUsageLimitDialogAfterExactApplication({
-            port: terminalSessionControlPort,
-          });
-          if (result.status === 'released') {
-            opts.onConnectedServiceExactApplicationReleased?.();
-          }
-        });
-        unregisterConnectedServiceExactApplicationHandler = typeof unregister === 'function' ? unregister : null;
-      }
+        const protocolResult = mapClaudeComposerClearResultToProtocolResult(result, request.sessionId);
+        if (protocolResult.ok) {
+          opts.onInFlightSteerAvailabilitySnapshot?.({ available: true, reason: null });
+          wakeAfterTerminalComposerClear();
+        }
+        return protocolResult;
+      });
+      unregisterTerminalComposerClearRuntimeControl = typeof unregister === 'function' ? unregister : null;
+    }
+    if (opts.registerConnectedServiceExactApplicationHandler) {
+      const unregister = opts.registerConnectedServiceExactApplicationHandler(async () => {
+        opts.onConnectedServiceExactApplicationReleased?.();
+      });
+      unregisterConnectedServiceExactApplicationHandler = typeof unregister === 'function' ? unregister : null;
     }
 
     terminalAttachment = await persistTerminalHostAttachmentInfoIfAvailable({
@@ -1885,6 +1887,23 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
           retryAfterMs: 250,
         };
       }
+      if (terminalSessionControlPort) {
+        const release = await releaseClaudeUsageLimitDialogBeforePromptInjection({
+          port: terminalSessionControlPort,
+          wait: waitMs,
+        });
+        if (release.status === 'failed') {
+          logger.infoFile('[unified]: usage-limit menu could not be released before prompt injection', {
+            reason: release.reason,
+          });
+          return {
+            status: 'deferred',
+            reason: 'terminal_busy',
+            retryAfterMs: blockedInjectionRetryMs,
+            blocker: { kind: 'provider_unavailable', source: 'readiness', detail: release.reason },
+          };
+        }
+      }
       if (!runtimeControlBridge) return null;
 
       // Runtime controls own the effort/model dialogs they create. They must run before composer
@@ -2113,6 +2132,16 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
       // text steers instead of deferring to turn end. No bridge -> unchanged refusal/defer behavior.
       const bridgeForInFlightModeApply = runtimeControlBridge;
       let arbiterForPromptCustody: ClaudeUnifiedInputArbiter<Mode> | null = null;
+      const captureInputState = hostResolution.adapter.captureInputState?.bind(hostResolution.adapter);
+      const interruptQueuedPrompt = pendingInputInterruptAndRunEnabled && captureInputState
+        ? (arbiter: ClaudeUnifiedInputArbiter<Mode>, localId: string) => interruptClaudeUnifiedQueuedPrompt({
+            localId,
+            readCurrentLocalId: arbiter.readPendingInputInterruptAndRunLocalId,
+            claim: arbiter.claimPendingInputInterruptAndRun,
+            captureInputState: () => captureInputState(activeHandle),
+            interruptTurn: () => hostResolution.adapter.interruptTurn(activeHandle),
+          })
+        : null;
       const steerWiring = createClaudeUnifiedInFlightSteerEvaluator<Mode>({
         hostAdapter: hostResolution.adapter,
         handle: activeHandle,
@@ -2143,11 +2172,26 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
       unregisterInFlightSteerAvailabilityRefresh =
         opts.registerInFlightSteerAvailabilityRefresh?.(steerWiring.refreshAvailability) ?? null;
       const arbiter = createClaudeUnifiedInputArbiter<Mode>({
-        injectPrompt: promptInjector.injectPrompt,
+        injectPrompt: async (batch, options) => {
+          // The provider can echo the prompt before the terminal write returns.
+          if (batch.origin.kind !== 'goal_control') recordPromptAcceptanceCorrelation(batch);
+          const result = await promptInjector.injectPrompt(batch, options);
+          if (result.status === 'deferred' || (result.status === 'failed' && result.duplicateRisk === 'none')) {
+            acceptedPromptTranscriptDiscovery.forgetRetiredPromptByBatch(batch);
+            promptAcceptanceCorrelationRecordedBatches.delete(batch);
+          }
+          return result;
+        },
         injectionRetryLimit: configuration.claudeUnifiedTerminalInjectionRetryLimit,
         injectionRetryBaseDelayMs: configuration.claudeUnifiedTerminalInjectionRetryBaseDelayMs,
         evaluateInFlightSteer: steerWiring.evaluateInFlightSteer,
-        interruptActiveTurn: () => hostResolution.adapter.interruptTurn(activeHandle),
+        interruptQueuedPrompt: interruptQueuedPrompt ? async (localId) => {
+          if (!arbiterForPromptCustody) return;
+          const result = await interruptQueuedPrompt(arbiterForPromptCustody, localId);
+          if (!result.ok && result.status !== 'stale_state') {
+            logger.warnFile('[unified]: Send Now could not interrupt the active Claude turn', { status: result.status });
+          }
+        } : undefined,
         onSteerAcceptanceArmed: steerWiring.onSteerAcceptanceArmed,
         isCanonicalTurnActive: opts.isCanonicalTurnActive,
         resolvePromptDeliveryState: opts.resolvePromptDeliveryState,
@@ -2187,9 +2231,6 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
             return;
           }
           return await notifyTerminalInjectionFailure('[unified]: failed to surface Claude unified terminal injection failure (non-fatal)');
-        },
-        onProviderAcceptancePending: (batch, _acceptance, observedAtMs) => {
-          recordPromptAcceptanceCorrelation(batch, observedAtMs);
         },
         onPromptInjected: async (batch, acceptance) => {
           steerWiring.observeInjectedPrompt(batch, acceptance);
@@ -2262,18 +2303,11 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
       }
       arbiterForPromptCustody = arbiter;
       if (
-        pendingInputInterruptAndRunEnabled
+        interruptQueuedPrompt
         && opts.registerPendingInputInterruptAndRunRuntimeControl
-        && hostResolution.adapter.captureInputState
       ) {
         const unregister = opts.registerPendingInputInterruptAndRunRuntimeControl(async (request) => {
-          const result = await interruptClaudeUnifiedQueuedPrompt({
-            localId: request.localId,
-            readCurrentLocalId: arbiter.readPendingInputInterruptAndRunLocalId,
-            claim: arbiter.claimPendingInputInterruptAndRun,
-            captureInputState: () => hostResolution.adapter.captureInputState!(activeHandle),
-            interruptTurn: () => hostResolution.adapter.interruptTurn(activeHandle),
-          });
+          const result = await interruptQueuedPrompt(arbiter, request.localId);
           return {
             ...result,
             sessionId: request.sessionId,
@@ -2352,13 +2386,11 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
       const promptAcceptanceCorrelationRecordedBatches = new WeakSet<object>();
       const recordPromptAcceptanceCorrelation = (
         batch: ClaudeUnifiedPromptBatch<Mode>,
-        acceptedAtMs?: number | undefined,
       ): void => {
         if (promptAcceptanceCorrelationRecordedBatches.has(batch)) return;
         promptAcceptanceCorrelationRecordedBatches.add(batch);
         acceptedPromptTranscriptDiscovery.recordAcceptedPrompt({
           message: batch.message,
-          ...(acceptedAtMs === undefined ? {} : { acceptedAtMs }),
           deliveryIdentity: {
             localIds: batch.userMessageLocalIds ?? [],
             userMessageSeq: batch.maxUserMessageSeq ?? null,
@@ -2406,7 +2438,7 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
       };
       const confirmCompactBoundaryPromptAcceptedFromTranscript = (message: RawJSONLines): boolean => {
         if (!isClaudeMainChainCompactBoundary(message)) return false;
-        void arbiter.confirmPromptAcceptedByProviderIf((batch) => isCompactSlashCommandPrompt(batch.message)).catch(() => undefined);
+        void arbiter.confirmPromptAcceptedByProviderIf((batch) => parseSpecialCommand(batch.message).type === 'compact').catch(() => undefined);
         return true;
       };
       const pendingQueuePump = createClaudeUnifiedPendingQueuePump<Mode>({
@@ -2479,15 +2511,19 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
               await observeMetadataApplySafeBoundary();
               await opts.onPromptTurnTerminal?.(event);
             },
-            ...(dialogChoiceScreenProbe
+            ...(dialogChoiceScreenProbe || captureInputState
               ? {
                   turnStallScreenProbe: {
                     quietMs: opts.dialogTurnStallScreenProbeQuietMs
                       ?? DEFAULT_DIALOG_TURN_STALL_SCREEN_PROBE_QUIET_MS,
                     maxAttempts: opts.dialogTurnStallScreenProbeMaxAttempts
                       ?? DEFAULT_DIALOG_TURN_STALL_SCREEN_PROBE_MAX_ATTEMPTS,
-                    onStalled: async () => resolveDialogProbeOutcome(await dialogChoiceScreenProbe?.probe()),
-                    onStarvation: () => {
+                    capture: captureInputState ? () => captureInputState(activeHandle) : undefined,
+                    onRewoundPrompt: ownComposerTextLog.relinquish,
+                    onStalled: async (screen) => resolveDialogProbeOutcome(await (screen
+                      ? dialogChoiceScreenProbe?.evaluateScreenState(screen)
+                      : dialogChoiceScreenProbe?.probe())),
+                    onStarvation: dialogChoiceScreenProbe ? () => {
                       // Mid-turn stall budget exhausted with the turn still active and the last probe
                       // unable to clear the screen (e.g. an API-retry loop that never reaches
                       // turn-terminal, incident cmr3dpuka). Emit a one-shot escalation so the residual
@@ -2504,8 +2540,12 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
                       logger.warnFile('[unified]: mid-turn stall dialog probe budget exhausted with the turn still active', {
                         attempts,
                       });
-                    },
+                    } : undefined,
                   },
+                }
+              : {}),
+            ...(dialogChoiceScreenProbe
+              ? {
                   turnEndScreenProbe: {
                     delaysMs: opts.dialogTurnEndScreenProbeDelaysMs
                       ?? DEFAULT_DIALOG_TURN_END_SCREEN_PROBE_DELAYS_MS,
@@ -2537,6 +2577,7 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
         message: RawJSONLines,
         handler: ((message: RawJSONLines) => void | Promise<void>) | undefined,
       ): Promise<void> => {
+        if (isClaudeInternalUserTextMessage(message)) return;
         if (acceptedPromptTranscriptDiscovery.consumeAcceptedPromptTranscriptEcho(message)) {
           opts.onTranscriptMessageSuppressed?.(message);
           return;
@@ -2585,7 +2626,9 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
               // feeds the centralized goal source; never reaches the visible transcript.
               opts.onRawTranscriptValue?.(value, observation);
             },
-            proveAcceptedMainTranscript: (value) => confirmPromptAcceptedFromTranscript([value]),
+            onMainTranscriptForPromptAcceptance: (value) => {
+              confirmPromptAcceptedFromTranscript([value]);
+            },
             onSubagentFileCollectorChanged: opts.onSubagentFileCollectorChanged,
             onSessionFound: opts.onSessionFound,
             validateSessionStart: (sessionInfo) => {
@@ -2694,6 +2737,19 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
             startupGraceMs: configuration.claudeUnifiedTerminalStartupReadinessTimeoutMs,
             startupGraceActive: () => startupHostLivenessGraceActive,
             isExpectedHostExit: (liveness) => expectedPromptInputExit && isCleanTerminalExit(liveness),
+            // Owned processes already deliver qualified exit through IPC. Independently
+            // launched hosts may qualify only the actual provider invocation, never a runner.
+            providerInvocation: currentTerminalProcess ? undefined : readProviderInvocation(),
+            onProviderGone: ({ liveness }) => {
+              observeProviderProcessExit();
+              if (expectedPromptInputExit) {
+                if (!runtimeAbortController.signal.aborted) {
+                  runtimeAbortController.abort('claude-unified-terminal-graceful-exit');
+                }
+                return;
+              }
+              failForTerminalHostLoss(activeHandle, new ClaudeUnifiedTerminalHostDeadError(liveness));
+            },
             onHostExited: () => {
               if (!currentTerminalProcess) {
                 void opts.runtimeActivityAdapter?.handleRuntimeLoss('claude_process_exit').catch((error) => {
@@ -2705,12 +2761,8 @@ export async function runClaudeUnifiedTerminalSession<Mode extends EnhancedMode 
               }
             },
             onHostDead: (error) => {
-              if (!currentTerminalProcess) {
-                observeUnverifiedProviderExit(error);
-              }
-              void publishHostDeadHealth(activeHandle, error.liveness);
-              fatalRuntimeError ??= error;
-              runtimeAbortController.abort(error);
+              if (!currentTerminalProcess) observeUnverifiedProviderExit(error);
+              failForTerminalHostLoss(activeHandle, error);
             },
           }),
         ]),

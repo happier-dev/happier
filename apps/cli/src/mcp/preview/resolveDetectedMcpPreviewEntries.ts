@@ -1,4 +1,4 @@
-import type { DetectedMcpPreviewEntryV1, DetectedMcpServerV1 } from '@happier-dev/protocol';
+import { resolveDetectedMcpServerEnabledInDirectoryV1, type DetectedMcpPreviewEntryV1, type DetectedMcpServerV1 } from '@happier-dev/protocol';
 
 function resolvePreviewProviderScopeKind(sourceKind: DetectedMcpServerV1['source']['kind']): 'providerUser' | 'providerProject' {
   return sourceKind === 'project' ? 'providerProject' : 'providerUser';
@@ -40,7 +40,8 @@ export function resolveDetectedMcpPreviewEntries(params: Readonly<{
 
   const entries: DetectedMcpPreviewEntryV1[] = [];
   for (const server of winnersByName.values()) {
-    if (server.enabled === false) continue;
+    const enabled = resolveDetectedMcpServerEnabledInDirectoryV1(server);
+    if (enabled === false) continue;
     entries.push({
       key: `detected:${server.provider}:${server.name}`,
       name: server.name,
@@ -52,7 +53,7 @@ export function resolveDetectedMcpPreviewEntries(params: Readonly<{
       sourceKind: 'detected',
       scopeKind: resolvePreviewProviderScopeKind(server.source.kind),
       provider: server.provider,
-      enabled: server.enabled,
+      enabled,
       envKeyCount: server.envKeys.length,
       headerKeyCount: countHeaderKeys(server),
       sourcePath: server.source.path,

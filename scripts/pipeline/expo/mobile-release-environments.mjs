@@ -3,6 +3,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { assertReleaseRingActive } from '../release/lib/public-release-rings.mjs';
 
 const require = createRequire(import.meta.url);
 // Keep this module dependency-free so it can run in GitHub Actions before `yarn install`.
@@ -310,4 +311,58 @@ export function resolveMobileImmutableReleaseMetadata({ environment, appVersion 
     generateNotes: true,
     notes: '',
   };
+}
+
+/**
+ * Store lanes share the fixed runtime with OTA; development lanes track native inputs.
+ * @param {string} environment
+ */
+export function usesMobileFingerprintRuntime(environment) {
+  return environment === 'publicdev' || environment === 'internaldev';
+}
+
+/**
+ * @param {string} environment
+ * @param {string} [fingerprintRuntimeVersion]
+ * @returns {string}
+ */
+export function resolveMobileRuntimeVersion(environment, fingerprintRuntimeVersion = '') {
+  if (usesMobileFingerprintRuntime(environment)) return fingerprintRuntimeVersion;
+  const runtime = String(require('../../../apps/ui/package.json').happierExpoRuntimeVersion ?? '').trim();
+  if (!runtime) throw new Error('apps/ui/package.json must define happierExpoRuntimeVersion');
+  return runtime;
+}
+
+/**
+ * Store binaries shipped in 0.2.25 used per-artifact fingerprint runtimes.
+ * Remove a legacy runtime only after EAS shows no launches on it following a new store build.
+ */
+const LEGACY_STABLE_STORE_RUNTIMES = Object.freeze({
+  // ui-mobile-v0.2.25:apps/ui/package.json identifies this native compatibility family.
+  '0.2.14-native': Object.freeze({
+    android: Object.freeze(['035d9fae05889441524323f0631e70e9665b823c', '282cb2462b67e2d98209616ac9554c7312028e91']),
+    ios: Object.freeze(['cc977ef9c28521658facc255d7ffd68b6af5b6fa']),
+  }),
+});
+
+/**
+ * @param {MobileReleaseEnvironment} environment
+ * @param {'android' | 'ios' | 'all'} platform
+ * @param {string} [runtimeVersion]
+ * @returns {string[]}
+ */
+export function resolveMobileOtaRuntimeVersions(environment, platform, runtimeVersion = '') {
+  const runtime = runtimeVersion || resolveMobileRuntimeVersion(environment);
+  if (environment !== 'production' || runtimeVersion) return [runtime];
+  const family = LEGACY_STABLE_STORE_RUNTIMES[runtime];
+  if (!family) return [runtime];
+  const legacy = platform === 'all'
+    ? [...family.android, ...family.ios]
+    : family[platform];
+  return [...new Set([runtime, ...legacy])];
+}
+
+/** @param {MobileReleaseEnvironment} environment */
+export function assertMobileReleaseEnvironmentActive(environment) {
+  assertReleaseRingActive(environment === 'production' ? 'stable' : environment);
 }

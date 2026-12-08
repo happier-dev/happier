@@ -107,6 +107,7 @@ function signatureFor(item: TranscriptRowShellItem) {
         latestCommittedActivityKey: null,
         // No `action-draft` row in this file, so the resolver is never called.
         resolveActionDraftFieldOptions: () => [],
+        resolveSuggestedRepliesAnswered: () => false,
         resolveThinkingExpanded: () => false,
         sessionActive: true,
         widthBucket: 'w:400',

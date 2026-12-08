@@ -1,8 +1,11 @@
+import { readFileSync } from 'node:fs';
+
 import { describe, expect, it } from 'vitest';
 
 import { AcpBackend } from '../AcpBackend';
 import { writeAcpTestAgentScript } from '../testkit/subprocessHarness';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { isAgentNativeSessionMissingError } from '@/session/agentTransition/agentNativeSessionMissing';
 
 function writeFakeAcpAgentScript(params: { dir: string }): string {
   const src = `
@@ -259,6 +262,78 @@ describe('AcpBackend loadSession cleanup on failure', () => {
         try {
           await backend?.dispose();
         } catch {}
+      }
+    });
+  }, 20_000);
+});
+
+function writeMissingSessionAgentScript(dir: string): string {
+  return writeAcpTestAgentScript({
+    dir,
+    fileName: 'fake-acp-missing-session.mjs',
+    source: `
+      import readline from 'node:readline';
+      import { appendFileSync } from 'node:fs';
+      const rl = readline.createInterface({ input: process.stdin });
+      const send = (value) => process.stdout.write(JSON.stringify(value) + '\\n');
+      rl.on('line', (line) => {
+        const request = JSON.parse(line);
+        if (request.id === undefined) return;
+        appendFileSync(${JSON.stringify(`${dir}/methods.log`)}, request.method + '\\n');
+        if (request.method === 'initialize') {
+          send({ jsonrpc: '2.0', id: request.id, result: { protocolVersion: 1, authMethods: [], agentCapabilities: { loadSession: true, sessionCapabilities: { list: {} } } } });
+          return;
+        }
+        if (request.method === 'session/list') {
+          send({ jsonrpc: '2.0', id: request.id, result: { sessions: [{ sessionId: 'other-session', cwd: request.params?.cwd ?? '/' }] } });
+          return;
+        }
+        if (request.method === 'session/load') {
+          send({ jsonrpc: '2.0', id: request.id, error: { code: -32002, message: 'Session not found: ' + request.params?.sessionId } });
+          return;
+        }
+        send({ jsonrpc: '2.0', id: request.id, result: {} });
+      });
+    `,
+  });
+}
+
+describe('AcpBackend loadSession when the native conversation is gone', () => {
+  it('reports a missing native session once, without retrying, when session/load answers resource-not-found', async () => {
+    await withTempDir('happier-acp-load-missing-', async (dir) => {
+      const scriptPath = writeMissingSessionAgentScript(dir);
+      const backend = new AcpBackend({
+        agentName: 'missing-test', cwd: dir, command: process.execPath, args: [scriptPath], declaredSessionLoadSupport: true,
+      });
+      try {
+        const error = await backend.loadSession('gone-session').catch((caught: unknown) => caught);
+        expect(isAgentNativeSessionMissingError(error)).toBe(true);
+        const methods = readFileSync(`${dir}/methods.log`, 'utf8').trim().split('\n');
+        expect(methods.filter((method) => method === 'session/load')).toHaveLength(1);
+      } finally {
+        await backend.dispose();
+      }
+    });
+  }, 20_000);
+
+  it('reports a missing native session when a provider that must list the session does not', async () => {
+    await withTempDir('happier-acp-load-unlisted-', async (dir) => {
+      const scriptPath = writeMissingSessionAgentScript(dir);
+      const backend = new AcpBackend({
+        agentName: 'unlisted-test',
+        cwd: dir,
+        command: process.execPath,
+        args: [scriptPath],
+        declaredSessionLoadSupport: true,
+        prepareProcessLaunch: async () => ({ requireListedSessionOnLoad: true }),
+      });
+      try {
+        const error = await backend.loadSession('gone-session').catch((caught: unknown) => caught);
+        expect(isAgentNativeSessionMissingError(error)).toBe(true);
+        const methods = readFileSync(`${dir}/methods.log`, 'utf8').trim().split('\n');
+        expect(methods).not.toContain('session/load');
+      } finally {
+        await backend.dispose();
       }
     });
   }, 20_000);

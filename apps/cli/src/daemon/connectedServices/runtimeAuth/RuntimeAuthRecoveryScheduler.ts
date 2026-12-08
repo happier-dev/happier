@@ -1,5 +1,10 @@
 import type { DaemonServerWorkErrorClassification, DaemonServerWorkErrorKind } from '@/daemon/serverWork/types';
 import { isDeepStrictEqual } from 'node:util';
+import { logger } from '@/ui/logger';
+import {
+  ConnectedServiceAuthGroupGenerationConflictError,
+  ConnectedServiceAuthGroupRuntimeStateRevisionConflictError,
+} from '@/api/connectedServices/connectedServiceCredentialApi';
 import { classifyDaemonServerWorkError } from '@/daemon/serverWork/classifyDaemonServerWorkError';
 import {
   DurableBackoffRecoveryScheduler,
@@ -19,7 +24,10 @@ import {
   type ProviderOutcomeProofKind,
 } from '../recovery/providerOutcomeProof';
 import type { ConnectedServiceRuntimeFailureClassification } from './types';
-import { readConnectedServiceAuthGenerationApplyFailure } from './connectedServiceAuthGenerationApplyFailure';
+import {
+  isRetryableConnectedServiceCredentialApplyFailure,
+  readConnectedServiceAuthGenerationApplyFailure,
+} from './connectedServiceAuthGenerationApplyFailure';
 import { ConnectedServiceAuthGroupSwitchLeaseExpiredError } from '../accountGroups/switching/pipeline/switchPipeline';
 import { sanitizeConnectedServiceRuntimeFailureClassification } from './sanitizeConnectedServiceRuntimeFailureClassification';
 import {
@@ -149,8 +157,12 @@ export type RuntimeAuthRecoverySchedulerDeps = Readonly<{
     classification: ConnectedServiceRuntimeFailureClassification;
     resumePromptMode: 'standard' | 'off' | 'custom';
     source: 'scheduler_retry';
+    interruptedOriginId?: string;
   }>) => Promise<unknown>;
-  continueAfterUsageLimitReset?: (intent: RuntimeAuthRecoveryIntent) => Promise<unknown>;
+  continueAfterUsageLimitReset?: (
+    intent: RuntimeAuthRecoveryIntent,
+    options?: Readonly<{ probeBeforeReset: true }>,
+  ) => Promise<unknown>;
   gate?: (input: Readonly<{ sessionId: string; intent: RuntimeAuthRecoveryIntent }>) => DurableRecoveryGateResult;
   recordDiagnostic?: (event: RuntimeAuthRecoveryDiagnostic) => void;
   durableStore?: DurableRecoveryStore<RuntimeAuthRecoveryIntent>;
@@ -512,6 +524,15 @@ function isDurableContinuityReconstructionExhausted(
 function classifyApplyFailure(result: unknown): RetryDecision | null {
   const failure = readApplyFailure(result);
   if (!failure) return null;
+  if (isRetryableConnectedServiceCredentialApplyFailure(failure.errorCode)) {
+    return {
+      retryable: true,
+      classification: { kind: 'dependency_unavailable', retryable: true },
+      failurePhase: 'apply',
+      failureReason: failure.errorCode,
+      lastError: failure.errorCode,
+    };
+  }
   if (
     failure.errorCode === 'provider_account_adoption_mismatch'
     || failure.errorCode === 'post_switch_verification_failed'
@@ -695,6 +716,7 @@ function resolveRuntimeAuthRecoveryDisposition(input: Readonly<{
   return resolveRuntimeAuthRecoveryResultDisposition({
     result: input.result,
     classificationFailureKind: input.intent.classification.kind,
+    classificationProfileId: input.intent.classification.profileId,
     classificationResetsAtMs: input.intent.classification.resetsAtMs ?? null,
     additionalWaitCandidatesMs: [input.intent.nextRetryAtMs],
     unknownNoEligibleMemberBackoffMs: input.unknownNoEligibleMemberBackoffMs,
@@ -703,6 +725,26 @@ function resolveRuntimeAuthRecoveryDisposition(input: Readonly<{
 }
 
 function classifyHandlerError(error: unknown): RetryDecision {
+  if (error && typeof error === 'object' && 'code' in error
+    && error.code === 'connected_service_continuation_turn_projection_pending') {
+    return {
+      retryable: true,
+      classification: { kind: 'dependency_unavailable', retryable: true },
+      failurePhase: 'handler',
+      failureReason: error.code,
+      lastError: error.code,
+    };
+  }
+  if (error instanceof ConnectedServiceAuthGroupRuntimeStateRevisionConflictError
+    || error instanceof ConnectedServiceAuthGroupGenerationConflictError) {
+    return {
+      retryable: true,
+      classification: { kind: 'dependency_unavailable', retryable: true },
+      failurePhase: 'handler',
+      failureReason: error.message,
+      lastError: error.message,
+    };
+  }
   if (error instanceof ConnectedServiceAuthGroupSwitchLeaseExpiredError) {
     return {
       retryable: true,
@@ -770,8 +812,11 @@ function resolveClassifiedFailureRetryAfterMs(input: Readonly<{
 function buildClassifiedFailureIntakeDecision(input: Readonly<{
   classification: ConnectedServiceRuntimeFailureClassification;
   nowMs: number;
+  deferToScheduler?: boolean;
 }>): RetryDecision {
-  const retryAfterMs = resolveClassifiedFailureRetryAfterMs(input);
+  // A superseding target must establish its own quota/reset evidence. The old
+  // member's reset cannot postpone the scheduler's first current-target check.
+  const retryAfterMs = input.deferToScheduler ? undefined : resolveClassifiedFailureRetryAfterMs(input);
   return {
     retryable: true,
     classification: {
@@ -780,7 +825,7 @@ function buildClassifiedFailureIntakeDecision(input: Readonly<{
       ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
     },
     failurePhase: 'handler',
-    failureReason: 'classified_failure_reported',
+    failureReason: input.deferToScheduler ? 'source_tuple_superseded' : 'classified_failure_reported',
     lastError: input.classification.kind,
   };
 }
@@ -894,7 +939,7 @@ function doesRuntimeAuthRecoveryTransitionAdvance(
     || runtimeAuthRecoveryTransitionRank[next] > runtimeAuthRecoveryTransitionRank[previous];
 }
 
-function buildRuntimeAuthRecoveryAttemptId(reportId: string | undefined): string {
+export function buildRuntimeAuthRecoveryAttemptId(reportId: string | undefined): string {
   const opaqueSource = typeof reportId === 'string' && reportId.trim().length > 0
     ? reportId.trim()
     : randomUUID();
@@ -918,7 +963,10 @@ function mergeRuntimeAuthRecoveryIntent(
     // Only a fresh in-band provider report owns a new recovery epoch. A later handler/apply
     // failure without the original attempt id is still fallout from the settled attempt and must
     // not revive it merely because its caller omitted the report id.
-    return next.lastSettledTransition === 'working' ? next : previous;
+    // Adopted-successor intake starts scheduled because it has no in-band
+    // executor. It is still a fresh report, unlike handler/apply retry fallout.
+    return next.lastSettledTransition === 'working' || next.failureReason === 'source_tuple_superseded'
+      ? next : previous;
   }
   // Older observers have no accepted issue association. They cannot erase a
   // current one while repeating otherwise identical evidence.
@@ -1022,6 +1070,7 @@ function isSameRuntimeFailureClassification(
     && left.sourceProviderAccountId === right.sourceProviderAccountId
     && left.runtimeIssueFingerprint === right.runtimeIssueFingerprint
     && left.sourceProviderOrganizationId === right.sourceProviderOrganizationId
+    && left.providerReportedOrganizationId === right.providerReportedOrganizationId
     && left.failingAccessTokenFingerprint === right.failingAccessTokenFingerprint
     && left.planType === right.planType
     && left.source === right.source;
@@ -1101,6 +1150,7 @@ function mergeRuntimeAuthRecoveryWakeWrite(input: Readonly<{
 
 function isRuntimeAuthDurableWaitIntent(intent: RuntimeAuthRecoveryIntent): boolean {
   return intent.lastError === 'no_eligible_member'
+    || intent.lastError === 'quota_proof_unavailable'
     || intent.lastError === 'switch_limit_reached'
     || intent.lastError === 'awaiting_limit_reset';
 }
@@ -1206,6 +1256,13 @@ export class RuntimeAuthRecoveryScheduler {
       && deps.providerOutcomePendingWaitMs > 0
       ? Math.trunc(deps.providerOutcomePendingWaitMs)
       : null;
+    // Only initial attempts present before this process took custody lost their
+    // in-band owner. Live intake below must keep its null deadline unarmed.
+    const restoredInitialAttemptIds = new Set((deps.durableStore?.readAll?.() ?? []).flatMap(([, value]) => {
+      const intent = normalizeIntent(value);
+      return intent?.status === 'waiting' && intent.lastSettledTransition === 'working'
+        && intent.nextRetryAtMs === null && intent.attemptId ? [intent.attemptId] : [];
+    }));
     this.scheduler = new DurableBackoffRecoveryScheduler<RuntimeAuthRecoveryIntent>({
       nowMs: deps.nowMs,
       baseBackoffMs: deps.baseBackoffMs,
@@ -1218,7 +1275,11 @@ export class RuntimeAuthRecoveryScheduler {
         : intent.status === 'recovered'
           ? 'cancelled'
           : intent.status,
-      getNextRetryAtMs: (intent) => intent.nextRetryAtMs,
+      getNextRetryAtMs: (intent) => intent.nextRetryAtMs ?? (
+        intent.status === 'waiting' && intent.lastSettledTransition === 'working'
+          && intent.attemptId && restoredInitialAttemptIds.has(intent.attemptId)
+          ? deps.nowMs() : null
+      ),
       getAttemptCount: (intent) => intent.attemptCount,
       getMaxAttempts: (intent) => isRuntimeAuthDurableWaitIntent(intent)
         ? Number.MAX_SAFE_INTEGER
@@ -1301,28 +1362,41 @@ export class RuntimeAuthRecoveryScheduler {
       recover: async (intent, context) => {
         try {
           const resetAtMs = intent.classification.resetsAtMs;
-          const dueProfileLimit = intent.groupId === null
-            && intent.classification.kind === 'usage_limit'
-            && typeof resetAtMs === 'number' && Number.isFinite(resetAtMs)
-            && resetAtMs <= deps.nowMs();
-          const awaitingContinuation = dueProfileLimit && Boolean(deps.continueAfterUsageLimitReset)
+          const dueUsageLimit = intent.classification.kind === 'usage_limit'
+            && (intent.lastError === USAGE_LIMIT_CONTINUATION_PROOF_WAIT_ERROR || (intent.groupId === null
+              && typeof resetAtMs === 'number' && Number.isFinite(resetAtMs)
+              && resetAtMs <= deps.nowMs()));
+          const awaitingContinuation = dueUsageLimit && Boolean(deps.continueAfterUsageLimitReset)
             && intent.lastError === USAGE_LIMIT_CONTINUATION_PROOF_WAIT_ERROR;
+          const probeBeforeReset = !dueUsageLimit && intent.groupId === null && context.reason === 'quota_observed';
           // An elapsed profile limit needs a provider retry, not another evaluation
           // of the historic failure as an action-required credential problem.
-          const result = dueProfileLimit && deps.continueAfterUsageLimitReset
+          const result = (dueUsageLimit || probeBeforeReset) && deps.continueAfterUsageLimitReset
             ? awaitingContinuation
               // Pending already owns this turn. Refresh the bounded proof wait without
               // replaying admission or attaching again while that turn is in flight.
               ? { ok: true, status: 'continuation_enqueued' }
-              : await deps.continueAfterUsageLimitReset(intent)
+              : await deps.continueAfterUsageLimitReset(intent, probeBeforeReset ? { probeBeforeReset: true } : undefined)
             : await deps.recover({
               sessionId: intent.sessionId,
               switchesThisTurn: intent.switchesThisTurn,
-              classification: intent.classification,
+              classification: { ...intent.classification, replayedFailureObservedAtMs: intent.armedAtMs },
               resumePromptMode: readResumePromptMode(intent.resumePromptMode),
               source: 'scheduler_retry',
+              // Predecessor waits have no attempt id; their existing durable key
+              // still identifies that recovery without borrowing a newer user turn.
+              interruptedOriginId: intent.attemptId ?? buildRecoveryKeyForIntent(intent),
             });
           const continuationResult = readSwitchAttemptResult(result);
+          if (probeBeforeReset && continuationResult?.status === 'not_ready') {
+            return {
+              status: 'wait',
+              nextRetryAtMs: intent.nextRetryAtMs ?? resetAtMs ?? undefined,
+              lastError: intent.lastError,
+              intent: { ...intent, attemptCount: Math.max(0, intent.attemptCount - 1) },
+              exhaustOnMaxAttempt: false,
+            };
+          }
           if (continuationResult?.status === 'continuation_cancelled') {
             const reason = readString(continuationResult.reason) ?? 'usage_limit_continuation_cancelled';
             return { status: 'terminal', lastError: reason,
@@ -1385,9 +1459,17 @@ export class RuntimeAuthRecoveryScheduler {
             // additionally bounded by maxCoalescedReplays when the target profile
             // keeps changing under the same durable recovery.
             const coalescedReplayCount = intent.coalescedReplayCount ?? 0;
+            const untargetedProofRefresh = isUntargetedProviderOutcomeProofWaitRefresh({ intent, pendingTarget });
+            if (untargetedProofRefresh) {
+              logger.warnFile('[ConnectedServices] Local recovery repeated without a provider outcome producer proof', {
+                reason: 'untargeted_provider_outcome_proof_refresh', sessionId: intent.sessionId,
+                serviceId: intent.serviceId, groupId: intent.groupId, profileId: intent.profileId,
+                attemptId: intent.attemptId, attemptCount: intent.attemptCount,
+              });
+            }
             const rollbackAttempt = (awaitingContinuation && context.reason === 'manual')
               || (switchResultForHandoff?.status !== 'continuation_enqueued'
-                && (isUntargetedProviderOutcomeProofWaitRefresh({ intent, pendingTarget })
+                && (untargetedProofRefresh
                   || (coalescedReplay && coalescedReplayCount < this.maxCoalescedReplays)));
             return {
               status: 'wait',
@@ -1651,6 +1733,11 @@ export class RuntimeAuthRecoveryScheduler {
     return this.scheduler.hydratePassive();
   }
 
+  /** Arms persisted waits; recovery runs asynchronously through the normal timer gate. */
+  hydrate(): ReadonlyArray<RuntimeAuthRecoveryIntent> {
+    return this.scheduler.hydrate();
+  }
+
   /** Delivers only already-authorized presentation events; it never arms recovery execution. */
   async drainPendingVisibleEvents(
     deliver: (delivery: RuntimeAuthRecoveryVisibleEventDelivery) => Promise<void>,
@@ -1824,6 +1911,32 @@ export class RuntimeAuthRecoveryScheduler {
     return cancelled[0] ?? null;
   }
 
+  async wakeMatchingQuotaRecoveries(input: Readonly<{
+    providerAccountId: string | null;
+    providerOrganizationId: string | null;
+    fetchedAtMs: number;
+    matchesSource: (classification: ConnectedServiceRuntimeFailureClassification) => boolean;
+    matchesProfile?: (classification: ConnectedServiceRuntimeFailureClassification) => boolean;
+    matchesAllowance: (providerLimitId: string | null) => boolean;
+  }>): Promise<void> {
+    await this.scheduler.wakeMatching({
+      reason: 'quota_observed',
+      matches: (intent) => {
+        const source = intent.classification;
+        const sourceOrganizationId = source.sourceProviderOrganizationId ?? null;
+        if (intent.status !== 'waiting' || !intent.attemptId || source.kind !== 'usage_limit'
+          || intent.resumePromptMode === 'off' || input.fetchedAtMs <= intent.armedAtMs
+          || !input.matchesAllowance(source.providerLimitId ?? null)) return false;
+        if (intent.groupId === null) return Boolean(this.deps.continueAfterUsageLimitReset && input.matchesProfile?.(source));
+        return input.providerAccountId !== null && source.sourceProviderAccountId === input.providerAccountId
+          && sourceOrganizationId === input.providerOrganizationId
+          && (source.quotaScope !== 'organization' || sourceOrganizationId !== null)
+          && input.matchesSource(source);
+      },
+      isSameAttempt: (observed, current) => observed.attemptId === current.attemptId,
+    });
+  }
+
   async cancelExact(input: Readonly<{ sessionId: string; attemptId: string }>): Promise<ReadonlyArray<RuntimeAuthRecoveryIntent>> {
     const matching = this.readForSession(input.sessionId).filter((intent) => intent.attemptId === input.attemptId);
     const cancelled: RuntimeAuthRecoveryIntent[] = [];
@@ -1922,6 +2035,7 @@ export class RuntimeAuthRecoveryScheduler {
     const disposition = resolveRuntimeAuthRecoveryResultDisposition({
       result: input.result,
       classificationFailureKind: input.classificationFailureKind,
+      classificationProfileId: intent.classification.profileId,
       classificationResetsAtMs: input.classificationResetsAtMs,
       unknownNoEligibleMemberBackoffMs: computeRuntimeAuthRecoveryBackoffMs({
         attemptCount,
@@ -2135,6 +2249,7 @@ export class RuntimeAuthRecoveryScheduler {
     switchesThisTurn: number;
     classification: ConnectedServiceRuntimeFailureClassification;
     resumePromptMode?: 'standard' | 'off' | 'custom';
+    deferToScheduler?: boolean;
   }>): Promise<RuntimeAuthRecoveryIntakeResult> {
     const classification = sanitizeConnectedServiceRuntimeFailureClassification(input.classification);
     if (!classification) return { status: 'ignored', retryable: false };
@@ -2145,10 +2260,11 @@ export class RuntimeAuthRecoveryScheduler {
       decision: buildClassifiedFailureIntakeDecision({
         classification,
         nowMs: this.deps.nowMs(),
+        deferToScheduler: input.deferToScheduler,
       }),
-      projectScheduled: false,
+      projectScheduled: input.deferToScheduler === true,
       reportId: input.reportId,
-      transition: 'working',
+      transition: input.deferToScheduler ? 'scheduled' : 'working',
       resumePromptMode: readResumePromptMode(input.resumePromptMode),
     });
   }

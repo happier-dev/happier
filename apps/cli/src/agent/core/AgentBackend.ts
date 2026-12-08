@@ -13,6 +13,7 @@
  */
 
 import type { AgentId as CatalogAgentId } from '@happier-dev/agents';
+import type { managedMcpDirectEndpoint, ManagedMcpDirectEndpoint } from '@/mcp/servers/managedMcpDirectEndpoint';
 import type { AgentMessageHandler, SessionId } from './AgentMessage';
 import type { AgentPromptPayload } from './AgentPromptPayload';
 
@@ -23,6 +24,7 @@ export interface McpServerConfig {
   command: string;
   args?: string[];
   env?: Record<string, string>;
+  [managedMcpDirectEndpoint]?: ManagedMcpDirectEndpoint;
 }
 
 /** Transport type for agent communication */
@@ -83,9 +85,11 @@ export type AgentTurnLivenessProbeResult = Readonly<{
   diagnostics?: Readonly<Record<string, unknown>>;
 }>;
 
+export type AgentCancelOptions = Readonly<{ sessionEnding?: boolean }>;
+
 /**
  * Universal interface for agent backends.
- * 
+ *
  * All agent implementations (Claude, Codex, Gemini, etc.) should implement
  * this interface to be usable through the Happier CLI and app.
  */
@@ -113,8 +117,13 @@ export interface AgentBackend {
    *
    * ACP agents that implement session/load may replay the full conversation via session/update.
    * This hook allows Happier CLI to capture that replay and import it into the Happier transcript.
+   * With `historyRequired: false` the caller only reattaches, so an agent that can resume without
+   * replaying history (ACP `session/resume`) may return an empty replay.
    */
-  loadSessionWithReplayCapture?(sessionId: SessionId): Promise<StartSessionResult & { replay: unknown[] }>;
+  loadSessionWithReplayCapture?(
+    sessionId: SessionId,
+    options?: Readonly<{ historyRequired?: boolean }>,
+  ): Promise<StartSessionResult & { replay: unknown[] }>;
   
   /**
    * Send a prompt to an existing session.
@@ -163,10 +172,12 @@ export interface AgentBackend {
   
   /**
    * Cancel the current operation in a session.
-   * 
+   *
    * @param sessionId - The session to cancel
+   * @param options.sessionEnding - The runtime is terminating and `dispose()` follows: settle the
+   *   current work as cancelled, but do not re-arm native session state for later prompts.
    */
-  cancel(sessionId: SessionId): Promise<void>;
+  cancel(sessionId: SessionId, options?: AgentCancelOptions): Promise<void>;
   
   /**
    * Register a handler for agent messages.
@@ -222,7 +233,7 @@ export interface AgentBackend {
    * an active turn, active tools, pending user requests, or other legitimate work.
    */
   probeTurnLiveness?(sessionId: SessionId): Promise<AgentTurnLivenessProbeResult>;
-  
+
   /**
    * Clean up resources and close the backend.
    */

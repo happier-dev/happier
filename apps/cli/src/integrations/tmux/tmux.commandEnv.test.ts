@@ -13,7 +13,8 @@ const { spawnMock, getLastSpawnCall, setLastSpawnCall } = vi.hoisted(() => {
     };
 });
 
-vi.mock('child_process', () => ({
+vi.mock('child_process', async (importOriginal) => ({
+    ...await importOriginal<typeof import('node:child_process')>(),
     spawn: spawnMock,
 }));
 
@@ -28,6 +29,16 @@ describe('TmuxUtilities tmux subprocess environment', () => {
             });
             return createTmuxMockChildProcess();
         });
+    });
+
+    it('hides captured tmux control commands at process creation', async () => {
+        vi.resetModules();
+        const { TmuxUtilities } = await import('@/integrations/tmux');
+
+        await new TmuxUtilities('happy').executeTmuxCommand(['list-sessions']);
+
+        expect(getLastSpawnCall()?.options?.windowsHide).toBe(true);
+        expect(getLastSpawnCall()?.options?.shell).toBe(false);
     });
 
     it('passes TMUX_TMPDIR to tmux subprocess env when provided', async () => {

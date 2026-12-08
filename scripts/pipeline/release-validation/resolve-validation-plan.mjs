@@ -70,6 +70,7 @@ function bool(value, label) {
 /**
  * @param {{
  *   profileId: string;
+ *   sourceBinarySmokeValidated?: boolean;
  *   hasCliCandidate: boolean;
  *   hasServerCandidate: boolean;
  *   hasPublishedRelayPredecessor: boolean;
@@ -90,6 +91,8 @@ export function resolveReleaseValidationPlan(input) {
   const { includeSuiteIds, waiveSuiteIds } = validateReleaseValidationRefinements(input);
   for (const suiteId of includeSuiteIds) automatic.add(suiteId);
   for (const suiteId of waiveSuiteIds) automatic.delete(suiteId);
+  // Only the canonical source admission supplies this result; artifact verification remains distinct.
+  if (input.sourceBinarySmokeValidated === true) automatic.delete('binary-smoke');
   return {
     run_installers_smoke: String(automatic.has('installers-smoke')),
     run_artifact_verify: String(automatic.has('artifact-verify')),
@@ -108,6 +111,28 @@ export function resolveReleaseValidationPlan(input) {
       .filter((suiteId) => !automatic.has(suiteId))
       .map((suiteId) => `${suiteId} (${execution.skipReasons[suiteId]})`),
   };
+}
+
+/**
+ * One suite execution serves each product's existing applicability rules. The candidate
+ * result comes from verify-immutable-release-candidate (identity, signatures and platforms).
+ * @param {{
+ *   plan: Omit<Parameters<typeof resolveReleaseValidationPlan>[0], 'hasCliCandidate' | 'hasServerCandidate'>;
+ *   candidateResults: Record<string, string>;
+ *   suiteResults: Record<string, boolean>;
+ * }} input
+ */
+export function resolveReleaseValidationProductResults(input) {
+  return Object.fromEntries(Object.entries(input.candidateResults).map(([product, candidateResult]) => {
+    const artifactVerified = candidateResult === 'true';
+    if (!artifactVerified) return [product, false];
+    const plan = resolveReleaseValidationPlan({ ...input.plan,
+      hasCliCandidate: product === 'cli', hasServerCandidate: product === 'server' });
+    const evidence = { ...input.suiteResults, run_artifact_verify: artifactVerified };
+    const suitesPassed = Object.entries(plan).every(([key, selected]) =>
+      !key.startsWith('run_') || selected !== 'true' || evidence[key] === true);
+    return [product, suitesPassed];
+  }));
 }
 
 /**
@@ -146,6 +171,7 @@ export async function main(argv = process.argv.slice(2)) {
   const options = {
     profile: { type: 'string', default: '' },
     suite: { type: 'string', default: '' },
+    'source-binary-smoke-validated': { type: 'string', default: 'false' },
     'has-cli-candidate': { type: 'string', default: 'false' },
     'has-server-candidate': { type: 'string', default: 'false' },
     'has-desktop-candidate': { type: 'string', default: 'false' },
@@ -181,6 +207,7 @@ export async function main(argv = process.argv.slice(2)) {
   const csv = (value) => String(value ?? '').split(',').map((item) => item.trim()).filter(Boolean);
   const result = resolveReleaseValidationPlan({
     profileId: String(values.profile ?? ''),
+    sourceBinarySmokeValidated: bool(values['source-binary-smoke-validated'], '--source-binary-smoke-validated'),
     hasCliCandidate: bool(values['has-cli-candidate'], '--has-cli-candidate'),
     hasServerCandidate: bool(values['has-server-candidate'], '--has-server-candidate'),
     hasPublishedRelayPredecessor: bool(values['has-published-relay-predecessor'], '--has-published-relay-predecessor'),

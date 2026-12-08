@@ -9,6 +9,7 @@ import {
     buildAcpSessionModeOverrideV1,
     buildModelOverrideV1,
     readSessionMcpSelectionV1FromMetadata,
+    readSessionRepositoryV1FromMetadata,
     type SessionAttachMetadataIdentityPolicy,
 } from '@happier-dev/protocol';
 import { readNonBlankSessionControlIdentifier } from '@/agent/runtime/sessionControlIdentifiers';
@@ -285,6 +286,8 @@ export function mergeSessionMetadataForStartup(opts: {
         lifecycleState: 'running',
         lifecycleStateSince: opts.nowMs,
     };
+    // Deferred startup can merge the original creation metadata after the link was proven.
+    if (merged.directSessionV1) delete merged.directTranscriptPendingV1;
 
     if (mode === 'attach') {
         // When attaching to an existing session, preserve machine/workspace identity fields from the
@@ -316,10 +319,21 @@ export function mergeSessionMetadataForStartup(opts: {
         for (const key of ['workspaceId', 'workspaceLocationId', 'workspaceCheckoutId'] as const) {
             delete (merged as Record<string, unknown>)[key];
         }
+    }
 
+    // The fact follows the selected placement, including a fresh observation
+    // that removed an association because this cwd is no longer a repository.
+    const preserveRepository = mode === 'attach'
+        && shouldPreserveCurrentIdentityOnAttach(opts.attachMetadataIdentityPolicy)
+        && (merged.path !== opts.next.path || merged.machineId !== opts.next.machineId);
+    const repository = readSessionRepositoryV1FromMetadata(preserveRepository ? opts.current : opts.next);
+    if (repository) merged.sessionRepositoryV1 = repository;
+    else delete merged.sessionRepositoryV1;
+
+    if (mode === 'attach') {
         for (const key of opts.metadataKeysToUnsetOnAttach ?? []) {
             if (typeof key !== 'string' || !key.trim()) continue;
-            delete (merged as any)[key];
+            delete (merged as Record<string, unknown>)[key];
         }
     }
 
@@ -394,6 +408,24 @@ export function mergeSessionMetadataForStartup(opts: {
     } else if (mode === 'attach') {
         delete (merged as any).mcpSelectionV1;
     }
+    // A runner carries the connected-service binding it was launched with. A binding persisted
+    // after that launch (for example an auth switch that raced a resume) is newer intent: keep it
+    // and its timestamp so the runner does not silently revert the session to a stale account.
+    const currentBindingsAt = typeof opts.current.connectedServicesUpdatedAt === 'number'
+        ? opts.current.connectedServicesUpdatedAt
+        : null;
+    const nextBindingsAt = typeof opts.next.connectedServicesUpdatedAt === 'number'
+        ? opts.next.connectedServicesUpdatedAt
+        : null;
+    if (
+        opts.current.connectedServices !== undefined
+        && currentBindingsAt !== null
+        && (nextBindingsAt === null || nextBindingsAt < currentBindingsAt)
+    ) {
+        merged.connectedServices = opts.current.connectedServices;
+        merged.connectedServicesUpdatedAt = currentBindingsAt;
+    }
+
     // The startup merge is the single point at which the desired MCP selection
     // becomes the running configuration. Any prior applied-selection baseline
     // is therefore obsolete, including stale markers left by older clients.

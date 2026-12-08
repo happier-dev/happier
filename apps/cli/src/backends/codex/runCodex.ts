@@ -7,6 +7,7 @@ import { logger } from '@/ui/logger';
 import { isConditionalPendingSteerClaim } from '@happier-dev/protocol';
 import { resolveHasTTY } from '@/ui/tty/resolveHasTTY';
 import { Credentials } from '@/persistence';
+import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import type { Metadata } from '@/api/types';
 import { initialMachineMetadata } from '@/daemon/machine/metadata';
 import {
@@ -53,7 +54,6 @@ import type { MessageBatch, SessionProviderInputConsumer } from '@/agent/runtime
 import {
     resolveRuntimeAwarePendingForegroundSteerability,
     resolveSessionPendingQueueDeliveryTiming,
-    resolveSessionPendingQueueMaxPopPerWake,
 } from '@/agent/runtime/sessionInput/pendingQueueDrainPolicy';
 import { connectionState } from '@/api/offline/serverConnectionErrors';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
@@ -184,6 +184,7 @@ import { shouldSendReadyPushNotification } from '@/settings/notifications/notifi
 import {
     createLocalAgentNativeResumeRecordStore,
     isAgentNativeResumeIdentityMismatchError,
+    resolveFailedResumeNoticeAction,
     prepareAgentNativeReturnStrictResume,
 } from '@/session/agentTransition/agentNativeReturn';
 import { runStartupCoordinator } from '@/agent/runtime/startup/startupCoordinator';
@@ -302,9 +303,7 @@ export async function runCodex(opts: {
          */
         localId?: string | null;
         model?: string;
-        promptMetadata?: unknown;
         suppressUserEcho?: boolean;
-        providerPromptAlreadyResolved?: boolean;
         pendingProviderAction?: import('@/agent/runtime/modeMessageQueue').PendingProviderAction;
     }
 
@@ -413,7 +412,6 @@ export async function runCodex(opts: {
     // Resume suppresses account defaults only for permission seeding. MCP selection is
     // persisted session configuration and must remain available when reattaching.
     const accountSettings = hasResumeArg ? null : loadedAccountSettings;
-    const pendingQueueDrainMaxPopPerWake = resolveSessionPendingQueueMaxPopPerWake(opts.accountSettingsContext?.settings ?? null);
     const permissionModeSeed = resolvePermissionModeSeedForAgentStart({
         agentId: 'codex',
         explicitPermissionMode: opts.permissionMode,
@@ -470,16 +468,16 @@ export async function runCodex(opts: {
     const confirmProviderAcceptedPrompt = (message: Readonly<{
         userMessageLocalIds?: readonly string[] | null;
         mode?: Readonly<{ localId?: string | null }> | null;
-    }>, appliedModelId?: string | null): void => {
+    }>, appliedModelId?: string | null, delivery?: Readonly<{ kind: 'command' }>): void => {
         const localIds = normalizeProviderPromptLocalIds([
             ...(message.userMessageLocalIds ?? []),
             message.mode?.localId ?? null,
         ]);
         if (useCodexAppServer) {
-            codexAppServerProviderInputOutcomes?.observeAcceptedLocalInput({ localIds });
+            codexAppServerProviderInputOutcomes?.observeAcceptedLocalInput({ localIds, ...(delivery ? { delivery } : {}) });
             return;
         }
-        codexAcpProviderInputOutcomes?.observeAccepted({ localIds, appliedModelId });
+        codexAcpProviderInputOutcomes?.observeAccepted({ localIds, appliedModelId, ...(delivery ? { delivery } : {}) });
     };
     const blockProviderPromptDeliveryBeforeAcceptance = async (input: Readonly<{
         localIds: readonly string[];
@@ -848,6 +846,9 @@ export async function runCodex(opts: {
     };
     // Offline reconnection handle (only relevant when creating a new session and server is unreachable)
     let reconnectionHandle: { cancel: () => void } | null = null;
+    const firstInputLifetime = new AbortController();
+    const firstInputStop = new AbortController();
+    let bindStopHandler: ((targetSession: ApiSessionClient) => void) | null = null;
     const stopRunSessionSpan = timing.startSpan('initialize_backend_run_session');
     const initializedSession = await initializeBackendRunSession({
         api,
@@ -873,6 +874,7 @@ export async function runCodex(opts: {
         allowOfflineStub: true,
         deferPendingFirstInputCommitUntilRuntimeReady: true,
         onSessionSwap: (newSession) => {
+            bindStopHandler?.(newSession);
             session = newSession;
             if (useCodexAppServer) {
                 codexAppServerProviderInputOutcomes = createCodexAppServerProviderInputOutcomeBridge(newSession, {
@@ -1118,7 +1120,6 @@ export async function runCodex(opts: {
             ...resolveAppendSystemPromptModeOverride(message.meta),
             localId: message.localId ?? null,
             model: messageModel,
-            promptMetadata: message.meta,
             ...(info?.pendingProviderAction ? { pendingProviderAction: info.pendingProviderAction } : {}),
         };
 
@@ -1143,6 +1144,7 @@ export async function runCodex(opts: {
                         message: text,
                         text,
                         mode: enhancedMode,
+                        providerPromptMeta: message.meta,
                         userMessageSeq,
                         userMessageLocalIds: localIds,
                         providerAcceptancePending: info?.providerAcceptancePending === true,
@@ -1179,7 +1181,6 @@ export async function runCodex(opts: {
                 const resolvedMode: EnhancedMode = {
                     ...enhancedMode,
                     suppressUserEcho: true,
-                    providerPromptAlreadyResolved: true,
                 };
                 try {
                     const inputConsumer = providerInputConsumer;
@@ -1242,6 +1243,7 @@ export async function runCodex(opts: {
                         });
                         return;
                     }
+                    liveSteerReplaySeedRetirement.register(localIds.length === 1 ? localIds[0] : null, null);
                     if (isConditionalSteer) {
                         await blockProviderPromptDeliveryBeforeAcceptance({
                             localIds, reason: 'steering_unavailable', userMessageSeq, providerEffect: 'none',
@@ -1250,9 +1252,10 @@ export async function runCodex(opts: {
                     }
                     pushMessageToQueueWithSpecialCommands({
                         queue: messageQueue,
-                        message: providerPromptText,
-                        text: providerPromptText,
+                        message: text,
+                        text,
                         mode: resolvedMode,
+                        providerPromptMeta: message.meta,
                         userMessageSeq,
                         userMessageLocalIds: localIds,
                         providerAcceptancePending: info?.providerAcceptancePending === true,
@@ -1276,6 +1279,7 @@ export async function runCodex(opts: {
             message: text,
             text,
             mode: enhancedMode,
+            providerPromptMeta: message.meta,
             userMessageSeq,
             userMessageLocalIds: normalizeProviderPromptLocalIds([message.localId ?? null]),
             providerAcceptancePending: info?.providerAcceptancePending === true,
@@ -1304,6 +1308,7 @@ export async function runCodex(opts: {
     let cleanupRunResourcesPromise: Promise<void> | null = null;
     const cleanupRunResourcesOnce = (): Promise<void> => {
         cleanupRunResourcesPromise ??= (async () => {
+            firstInputLifetime.abort();
             quotaSnapshotDeliveryOutbox.clearSession(session.sessionId);
             await closeProviderInputAdmission();
             try {
@@ -1453,7 +1458,7 @@ export async function runCodex(opts: {
     };
     const failStrictCodexResume = async (message: string, cause: unknown): Promise<never> => {
         messageBuffer.addMessage(message, 'status');
-        session.sendSessionEvent({ type: 'message', message });
+        session.sendSessionEvent({ type: 'message', message, ...resolveFailedResumeNoticeAction(cause) });
         await surfacePrimarySessionRuntimeIssue({
             provider: 'codex',
             session,
@@ -1521,6 +1526,7 @@ export async function runCodex(opts: {
      */
     async function handleAbort() {
         logger.debug('[Codex] Abort requested - stopping current task');
+        firstInputStop.abort();
         try {
             await permissionHandler.abortPendingRequestsAndFlush('Aborted by user');
             startOrLoadAbortController.abort();
@@ -1570,6 +1576,7 @@ export async function runCodex(opts: {
         sessionExitReport: { sessionId: session.sessionId },
         onTerminationRequested: () => {
             session.beginRuntimeTermination?.();
+            firstInputLifetime.abort();
             void closeProviderInputAdmission();
         },
         onTerminate: async (event, outcome) => {
@@ -1612,8 +1619,8 @@ export async function runCodex(opts: {
         await terminationHandlers.whenTerminated;
     };
 
-    // Register abort handler
-    session.rpcHandlerManager.registerHandler('abort', handleAbort);
+    bindStopHandler = (targetSession) => targetSession.rpcHandlerManager.registerHandler('abort', handleAbort);
+    bindStopHandler(session);
     session.rpcHandlerManager.registerHandler(SESSION_RPC_METHODS.SESSION_ROLLBACK, async (raw: unknown) => {
         const parsed = SessionRollbackRpcParamsSchema.safeParse(raw);
         if (!parsed.success) {
@@ -1702,6 +1709,7 @@ export async function runCodex(opts: {
         onExit: async () => {
             logger.debug('[codex]: Exiting agent via Ctrl-C');
             shouldExit = true;
+            firstInputLifetime.abort();
             await handleAbort();
         },
         onSwitchToLocal: async () => {
@@ -1873,7 +1881,6 @@ export async function runCodex(opts: {
     const inputConsumer = createSessionProviderInputConsumer<EnhancedMode, string>({
         messageQueue,
         session: createCodexInputConsumerSession(),
-        pendingDrainMaxPopPerWake: pendingQueueDrainMaxPopPerWake,
         resolveActiveTurnSteerability: resolvePendingForegroundSteerability,
         resolvePendingQueueDeliveryTiming: () => resolveSessionPendingQueueDeliveryTiming(
             getActiveAccountSettingsSnapshot()?.settings
@@ -1935,7 +1942,6 @@ export async function runCodex(opts: {
             permissionMode: initialPermissionMode,
             getPermissionMode: () => currentPermissionMode ?? initialPermissionMode,
             onThinkingChange: (value) => { thinking = value; },
-            pendingQueueDrainMaxPopPerWake,
             providerInputConsumer: inputConsumer as SessionProviderInputConsumer<unknown, unknown>,
             onTurnFailure: createCodexRuntimeAuthFailureTurnHook(async (classification, error) => {
                 await reportRuntimeAuthFailure(classification, { error });
@@ -1994,7 +2000,6 @@ export async function runCodex(opts: {
                 drainPending: (drainOpts) => inputConsumer.drainPending(drainOpts),
                 pumpPendingWhileActive: (pumpOpts) => inputConsumer.pumpPendingWhileActive(pumpOpts),
                 drainAfterStartOrLoad: true,
-                maxPopPerWake: pendingQueueDrainMaxPopPerWake,
             },
             onInFlightSteerAvailabilityChange: () => {
                 const runtime = codexAppServerRuntime;
@@ -2131,7 +2136,13 @@ export async function runCodex(opts: {
         }
     }
 
-    await initializedSession.commitPendingFirstInputAfterRuntimeReady?.();
+    await initializedSession.commitPendingFirstInputAfterRuntimeReady?.(
+        firstInputLifetime.signal, { stopSignal: firstInputStop.signal },
+    ).catch((error) => {
+        if (!firstInputLifetime.signal.aborted && !session.hasRuntimeTerminationStarted?.()) throw error;
+        logger.warnFile('[codex] first input commit stopped by runner shutdown', serializeAxiosErrorForLog(error));
+    });
+    if (session.hasRuntimeTerminationStarted?.()) return;
 
     const callbackMetadata = session.getMetadataSnapshot?.();
     if ((!useCodexAppServer || startedInLocalMode) && callbackMetadata && session.sessionId?.trim()) {
@@ -2542,9 +2553,7 @@ export async function runCodex(opts: {
                     permissionModeUpdatedAt: message.mode.permissionModeUpdatedAt,
                 });
 
-                const specialCommand: SpecialCommandResult = message.mode.providerPromptAlreadyResolved
-                    ? { type: null }
-                    : parseSpecialCommand(message.message);
+                const specialCommand: SpecialCommandResult = parseSpecialCommand(message.message);
                 if (specialCommand.type === 'clear') {
                     logger.debug('[Codex] Handling /clear command - resetting session');
                 if (client) {
@@ -2567,7 +2576,7 @@ export async function runCodex(opts: {
                     shouldExit,
                     sendReady,
                 });
-                confirmProviderAcceptedPrompt(message);
+                confirmProviderAcceptedPrompt(message, undefined, { kind: 'command' });
                 continue;
             }
 
@@ -2610,7 +2619,7 @@ export async function runCodex(opts: {
                 let resolvedProviderDispatch: Readonly<{ text: string; metadata: unknown }> | null = null;
                 // Prompt finalization runs once per queued message and owns BOTH the provider
                 // prompt text and the dispatch metadata: every Codex send/steer below reads
-                // `metadata` from here, never from `message.mode.promptMetadata` directly, so
+                // `metadata` from here, never from `message.providerPromptMeta` directly, so
                 // composer references cannot reach `turnInput.ts` unresolved (R-10).
                 const resolveProviderDispatch = async (): Promise<Readonly<{ text: string; metadata: unknown }>> => {
                     if (resolvedProviderDispatch !== null) return resolvedProviderDispatch;
@@ -2618,9 +2627,9 @@ export async function runCodex(opts: {
                         sessionClient: session,
                         text: message.message,
                         localId,
-                        replaySeedAllowed: specialCommand.type === null && !message.mode.providerPromptAlreadyResolved,
+                        replaySeedAllowed: specialCommand.type === null,
                         didBootstrap: didReplaySeedBootstrap,
-                        metadata: message.mode.promptMetadata,
+                        metadata: message.providerPromptMeta,
                         catalogs: codexDispatchCatalogReaders(),
                     });
                     didReplaySeedBootstrap = dispatchResolution.didBootstrap;
@@ -2844,7 +2853,7 @@ export async function runCodex(opts: {
                         if (shouldLogAcpDebug) {
                             logger.debug('[CodexACP] compactContext complete');
                         }
-                        confirmProviderAcceptedPrompt(message);
+                        confirmProviderAcceptedPrompt(message, undefined, { kind: 'command' });
                         continue;
                     }
 

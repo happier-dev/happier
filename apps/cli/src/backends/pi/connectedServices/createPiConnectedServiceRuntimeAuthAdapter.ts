@@ -6,7 +6,6 @@ import type {
   ConnectedServiceRuntimeFailureClassification,
   ConnectedServiceRuntimeLimitCategory,
   ConnectedServiceRuntimeAuthTargetInput,
-  ConnectedServiceRuntimeQuotaScope,
 } from '@/daemon/connectedServices/runtimeAuth/types';
 
 import { summarizePiConnectedServiceActiveProfiles } from './piConnectedServiceActiveProfiles';
@@ -121,6 +120,7 @@ function candidateServiceIdsForProvider(provider: string | null, serviceId: stri
 function chooseSelection(params: Readonly<{
   selection: unknown;
   serviceIds: readonly string[];
+  explicitProvider: boolean;
 }>): PiRuntimeSelection | null {
   const selections = readSelections(params.selection);
   if (selections.length === 0) return null;
@@ -128,11 +128,10 @@ function chooseSelection(params: Readonly<{
     const match = selections.find((selection) => selection.serviceId === serviceId);
     if (match) return match;
   }
-  return params.serviceIds.length === 0 && selections.length > 1 ? null : selections[0] ?? null;
-}
-
-function quotaScopeForCategory(category: ConnectedServiceRuntimeLimitCategory): ConnectedServiceRuntimeQuotaScope | undefined {
-  return category === 'usage_limit' || category === 'rate_limit' ? 'account' : undefined;
+  // A failure that names a provider belongs to that provider's selection or to none; only a
+  // provider-less failure with a single selection can be attributed to it.
+  if (params.explicitProvider || params.serviceIds.length > 0) return null;
+  return selections.length === 1 ? selections[0] ?? null : null;
 }
 
 function isDependencyFailureText(text: string): boolean {
@@ -168,12 +167,11 @@ function classifyPiRuntimeAuthFailure(
 
   const provider = readProviderFromError(evidence);
   const serviceIds = candidateServiceIdsForProvider(provider, readServiceIdFromError(evidence));
-  const selection = chooseSelection({ selection: input.selection, serviceIds });
+  const selection = chooseSelection({ selection: input.selection, serviceIds, explicitProvider: provider !== null });
   const serviceId = selection?.serviceId ?? serviceIds[0] ?? null;
   if (!serviceId) return null;
 
   const timing = parseProviderResetAt({ nowMs: Date.now(), body: readRecord(evidence) ?? { message: evidence } });
-  const quotaScope = quotaScopeForCategory(category);
 
   return {
     kind,
@@ -183,7 +181,6 @@ function classifyPiRuntimeAuthFailure(
     groupId: selection?.groupId ?? null,
     resetsAtMs: timing.resetAtMs,
     retryAfterMs: timing.retryAfterMs,
-    ...(quotaScope ? { quotaScope } : {}),
     providerLimitId: null,
     action: null,
     planType: null,

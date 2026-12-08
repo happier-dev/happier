@@ -73,6 +73,12 @@ export type CustomModalChromeCardConfig = Readonly<{
     titleTestID?: string;
     subtitleTestID?: string;
     closeButtonTestID?: string;
+    /**
+     * `bar` (default) draws the titled header row. `floatingClose` draws no bar, only the close
+     * button over the body's top-right corner, for content that carries its own headline; the
+     * title then only names the dialog for assistive tech.
+     */
+    header?: 'bar' | 'floatingClose';
     layout?: 'fit' | 'fill';
     bodyScroll?: 'none' | 'auto';
     dimensions?: ModalCardDimensionOptions;
@@ -98,6 +104,12 @@ export interface CustomModalConfig<P extends CustomModalInjectedProps = any> ext
      * Defaults to true.
      */
     closeOnBackdrop?: boolean;
+    /**
+     * `none` draws no scrim: the content floats over the page as it is (a corner card, a preview of
+     * an in-place surface). The page underneath still does not take input while it is open.
+     * Defaults to `scrim`.
+     */
+    backdrop?: 'scrim' | 'none';
 }
 
 export type ModalConfig = AlertModalConfig | ConfirmModalConfig | PromptModalConfig | CustomModalConfig<any>;
@@ -107,6 +119,7 @@ export interface ModalState {
 }
 
 export interface ModalContextValue {
+    hasOpenModal?: () => boolean;
     isKeyboardLiftSuppressedByModal: boolean;
     state: ModalState;
     showModal: (config: Omit<ModalConfig, 'id'>) => string;

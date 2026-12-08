@@ -109,6 +109,16 @@ on:
         required: false
         default: ""
         type: string
+      fingerprint_mode:
+        description: "Native builds — Build always or only when the native fingerprint changed"
+        required: false
+        default: always
+        type: string
+      ios_best_effort:
+        description: "Keep optional development TestFlight failures non-blocking"
+        required: false
+        default: false
+        type: boolean
       release_message:
         description: "Release notes — Exact approved candidate changelog projection"
         required: false
@@ -176,6 +186,16 @@ on:
         required: false
         default: ""
         type: string
+      fingerprint_mode:
+        description: "Native builds — Build always or only when the native fingerprint changed"
+        required: false
+        default: always
+        type: string
+      ios_best_effort:
+        description: "Keep optional development TestFlight failures non-blocking"
+        required: false
+        default: false
+        type: boolean
       release_message:
         required: false
         default: ""
@@ -186,6 +206,8 @@ on:
         type: string
     secrets:
       EXPO_TOKEN:
+        required: false
+      SENTRY_AUTH_TOKEN:
         required: false
       APPLE_API_PRIVATE_KEY:
         required: false
@@ -211,7 +233,7 @@ jobs:
     name: Trusted workflow ref guard
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Admit trusted workflow control ref
@@ -229,13 +251,15 @@ jobs:
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/main") ;;
             *) echo "Untrusted workflow control ref: $WORKFLOW_REF" >&2; exit 1 ;;
           esac
+    if: ${{ !(github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) }}
 
   release_actor_guard:
+    if: ${{ !((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))) }}
     needs: [trusted_ref_guard]
     name: Release actor guard
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - name: Checkout
@@ -252,9 +276,12 @@ jobs:
           private_key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   validate_expo_token:
+    needs:
+      - trusted_ref_guard
+      - release_actor_guard
     name: Validate EXPO_TOKEN
-    if: ${{ inputs.retry_version == '' && inputs.action != 'retry_testflight_distribution' && inputs.action != 'retry_store_publication' && (inputs.action == 'ota' || inputs.action == 'retry_android_store_submit' || inputs.platform == 'all' || inputs.platform == 'android' || inputs.platform == 'ios') }}
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && (inputs.retry_version == '' && inputs.action != 'retry_testflight_distribution' && inputs.action != 'retry_store_publication' && (inputs.action == 'ota' || inputs.action == 'retry_android_store_submit' || inputs.platform == 'all' || inputs.platform == 'android' || inputs.platform == 'ios')) }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release-shared
     steps:
@@ -268,9 +295,13 @@ jobs:
           fi
 
   validate_apple_api_private_key:
+    continue-on-error: ${{ inputs.ios_best_effort }}
+    needs:
+      - trusted_ref_guard
+      - release_actor_guard
     name: Validate APPLE_API_PRIVATE_KEY (iOS submit)
-    if: ${{ ((inputs.action == 'build_and_submit' && (inputs.platform == 'all' || inputs.platform == 'ios')) || inputs.action == 'retry_testflight_distribution' || (inputs.action == 'retry_store_publication' && inputs.platform == 'ios')) && (inputs.environment == 'dev' || inputs.environment == 'preview' || inputs.environment == 'production') }}
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && (((inputs.action == 'build_and_submit' && (inputs.platform == 'all' || inputs.platform == 'ios')) || inputs.action == 'retry_testflight_distribution' || (inputs.action == 'retry_store_publication' && inputs.platform == 'ios')) && (inputs.environment == 'dev' || inputs.environment == 'preview' || inputs.environment == 'production')) }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release-shared
     steps:
@@ -285,9 +316,12 @@ jobs:
 
   build_android:
     name: Build (android)
-    if: ${{ inputs.retry_version == '' && inputs.action != 'ota' && inputs.action != 'retry_android_store_submit' && inputs.action != 'retry_testflight_distribution' && inputs.action != 'retry_store_publication' && (inputs.platform == 'all' || inputs.platform == 'android') }}
-    needs: [release_actor_guard, validate_expo_token]
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.validate_expo_token.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (inputs.retry_version == '' && inputs.action != 'ota' && inputs.action != 'retry_android_store_submit' && inputs.action != 'retry_testflight_distribution' && inputs.action != 'retry_store_publication' && (inputs.platform == 'all' || inputs.platform == 'android')) }}
+    needs:
+      - release_actor_guard
+      - validate_expo_token
+      - trusted_ref_guard
+    runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
       contents: read
@@ -301,6 +335,7 @@ jobs:
       EAS_CLI_VERSION: 18.0.1
       APP_ENV: ${{ inputs.environment }}
       EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
       EAS_PLATFORM: android
       GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
     steps:
@@ -308,8 +343,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ inputs.source_ref != '' && inputs.source_ref || github.sha }}
-          fetch-depth: 0
-
+          fetch-depth: 1
       - name: Checkout trusted mobile publication control bytes
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -318,12 +352,10 @@ jobs:
           path: .mobile-control
           fetch-depth: 1
           persist-credentials: false
-
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .mobile-control/.node-version
-
       - name: Bind built candidate identity
         id: candidate
         run: |
@@ -334,24 +366,52 @@ jobs:
           [[ "$candidate_sha" =~ ^[a-f0-9]{40}$ ]]
           [[ "$app_version" =~ $canonical_semver_re ]]
           printf 'candidate_sha=%s\napp_version=%s\n' "$candidate_sha" "$app_version" >> "$GITHUB_OUTPUT"
-
       - name: Enable Corepack (Yarn)
         uses: ./.github/actions/enable-corepack-yarn
-
       - name: Install dependencies
         env:
           YARN_PRODUCTION: "false"
           npm_config_production: "false"
-          # Keep builds mobile-focused (desktop/web builds happen elsewhere).
-          HAPPIER_INSTALL_SCOPE: "ui,protocol,agents,cli-common,release-runtime,transfers,connection-supervisor,audio-stream-native,sherpa-native"
+          HAPPIER_INSTALL_SCOPE: ui,protocol,agents,cli-common,release-runtime,transfers,connection-supervisor,audio-stream-native,sherpa-native
           HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
           HAPPIER_EMBEDDED_POLICY_ENV: ${{ (inputs.environment == 'production' && 'production') || ((inputs.environment == 'dev' || inputs.environment == 'preview' || inputs.environment == 'internalpreview') && 'preview') || '' }}
         uses: ./.github/actions/install-yarn-dependencies
         with:
           args: --frozen-lockfile --ignore-engines
-
+      - name: Select hosted Android toolchain and compiler cache
+        if: inputs.native_build_mode == 'local'
+        run: |
+          set -euo pipefail
+          test -d "$JAVA_HOME_17_X64"
+          test -d "$ANDROID_HOME"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+          echo "CCACHE_DIR=$HOME/.ccache" >> "$GITHUB_ENV"
+          if ! command -v ccache >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ccache
+          fi
+          ccache_executable="$(command -v ccache)"
+          echo "CCACHE_EXECUTABLE=$ccache_executable" >> "$GITHUB_ENV"
+          echo "CMAKE_C_COMPILER_LAUNCHER=$ccache_executable" >> "$GITHUB_ENV"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=$ccache_executable" >> "$GITHUB_ENV"
+          ccache --version
+      - name: Cache Android native build inputs
+        if: inputs.native_build_mode == 'local'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.ccache
+          key: android-native-v1-${{ runner.os }}-${{ hashFiles('apps/ui/eas.json', 'yarn.lock', 'patches/**') }}-${{ steps.candidate.outputs.candidate_sha }}
+          restore-keys: |
+            android-native-v1-${{ runner.os }}-${{ hashFiles('apps/ui/eas.json', 'yarn.lock', 'patches/**') }}-
       - name: EAS build (pipeline)
         env:
+          GH_TOKEN: ${{ github.token }}
+          FINGERPRINT_MODE: ${{ inputs.fingerprint_mode }}
+          RELEASE_MESSAGE: ${{ inputs.release_message }}
           RELEASE_NOTES_ID: ${{ inputs.release_notes_id }}
           HAPPIER_PIPELINE_REPO_ROOT: ${{ github.workspace }}
         run: |
@@ -370,13 +430,14 @@ jobs:
             --platform "${EAS_PLATFORM}" \
             --profile "${{ inputs.profile == 'auto' && inputs.environment || inputs.profile }}" \
             --native-build-mode "${{ inputs.native_build_mode }}" \
-            --build-json "/tmp/eas_build_${EAS_PLATFORM}.json" \
+            --native-local-runtime host \
+            --fingerprint-mode "$FINGERPRINT_MODE" \
+            --build-json "dist/ui-mobile/native-build_${EAS_PLATFORM}.json" \
             --out-dir "dist/ui-mobile" \
             --publish-apk-release false \
-            --release-message "${{ inputs.release_message }}" \
+            --release-message="$RELEASE_MESSAGE" \
             ${store_args[@]+"${store_args[@]}"} \
             --secrets-source env
-
       - name: Persist Android candidate identity for recovery
         if: ${{ always() }}
         env:
@@ -398,7 +459,6 @@ jobs:
               profile: process.env.RELEASE_PROFILE,
             }, null, 2)}\n`);
           '
-
       - name: Locate built APK candidate
         id: apk
         if: ${{ inputs.publish_apk_release == 'true' || (inputs.publish_apk_release == 'auto' && (inputs.environment == 'dev' || inputs.environment == 'preview' || inputs.environment == 'production')) }}
@@ -410,7 +470,6 @@ jobs:
             exit 1
           fi
           printf 'has_apk=%s\n' "$([ "${#apks[@]}" -eq 1 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-
       - name: Upload mobile build artifact
         id: mobile_artifact
         if: ${{ always() && (inputs.native_build_mode == 'local' || steps.apk.outputs.has_apk == 'true') }}
@@ -422,9 +481,12 @@ jobs:
 
   publish_android_apk:
     name: Sign and publish Android APK
-    if: ${{ inputs.retry_version == '' && inputs.action != 'ota' && (inputs.platform == 'all' || inputs.platform == 'android') && needs.build_android.outputs.has_apk == 'true' }}
-    needs: [release_actor_guard, build_android]
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.build_android.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (inputs.retry_version == '' && inputs.action != 'ota' && (inputs.platform == 'all' || inputs.platform == 'android') && needs.build_android.outputs.has_apk == 'true') }}
+    needs:
+      - release_actor_guard
+      - build_android
+      - trusted_ref_guard
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: write
@@ -437,26 +499,21 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-
       - name: Enable Corepack (Yarn)
         uses: ./.github/actions/enable-corepack-yarn
-
       - name: Install release verifier dependencies
         env:
           HAPPIER_INSTALL_SCOPE: release-runtime
         uses: ./.github/actions/install-yarn-dependencies
-
       - name: Download built APK candidate
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           artifact-ids: ${{ needs.build_android.outputs.artifact_id }}
           path: dist/ui-mobile
-
       - name: Create GitHub App token (APK publishing)
         id: app_token
         uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
@@ -466,7 +523,6 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
-
       - name: Sign and publish APK with trusted control
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
@@ -486,15 +542,20 @@ jobs:
           node scripts/pipeline/expo/publish-apk-release.mjs \
             --environment "${{ inputs.environment }}" \
             --apk-path "${apks[0]}" \
+            --build-json "dist/ui-mobile/native-build_android.json" \
             --version "$APP_VERSION" \
             --target-sha "$AUTHORIZED_SHA" \
-            --release-message "$RELEASE_MESSAGE"
+            --release-message="$RELEASE_MESSAGE"
 
   build_ios:
+    continue-on-error: ${{ inputs.ios_best_effort }}
     name: Build (ios)
-    if: ${{ inputs.retry_version == '' && inputs.action != 'ota' && inputs.action != 'retry_android_store_submit' && inputs.action != 'retry_testflight_distribution' && inputs.action != 'retry_store_publication' && (inputs.platform == 'all' || inputs.platform == 'ios') }}
-    needs: [release_actor_guard, validate_expo_token]
-    runs-on: macos-26
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.validate_expo_token.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (inputs.retry_version == '' && inputs.action != 'ota' && inputs.action != 'retry_android_store_submit' && inputs.action != 'retry_testflight_distribution' && inputs.action != 'retry_store_publication' && (inputs.platform == 'all' || inputs.platform == 'ios')) }}
+    needs:
+      - release_actor_guard
+      - validate_expo_token
+      - trusted_ref_guard
+    runs-on: xcode-27
     permissions:
       actions: write
       contents: read
@@ -523,8 +584,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ inputs.source_ref != '' && inputs.source_ref || github.sha }}
-          fetch-depth: 0
-
+          fetch-depth: 1
       - name: Checkout trusted deferred TestFlight control bytes
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -533,34 +593,33 @@ jobs:
           path: .testflight-control
           fetch-depth: 1
           persist-credentials: false
-
       - name: Setup Xcode (pin)
         uses: ./.github/actions/setup-xcode
         with:
-          xcode_version: "26.2"
-
+          xcode_version: "27.1"
+      - name: Reclaim iOS runner disk
+        uses: ./.github/actions/reclaim-ios-runner-disk
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .testflight-control/.node-version
-
       - name: Enable Corepack (Yarn)
         uses: ./.github/actions/enable-corepack-yarn
-
       - name: Install dependencies
         env:
           YARN_PRODUCTION: "false"
           npm_config_production: "false"
-          # Keep builds mobile-focused (desktop/web builds happen elsewhere).
-          HAPPIER_INSTALL_SCOPE: "ui,protocol,agents,cli-common,release-runtime,transfers,connection-supervisor,audio-stream-native,sherpa-native"
+          HAPPIER_INSTALL_SCOPE: ui,protocol,agents,cli-common,release-runtime,transfers,connection-supervisor,audio-stream-native,sherpa-native
           HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
           HAPPIER_EMBEDDED_POLICY_ENV: ${{ (inputs.environment == 'production' && 'production') || ((inputs.environment == 'dev' || inputs.environment == 'preview' || inputs.environment == 'internalpreview') && 'preview') || '' }}
         uses: ./.github/actions/install-yarn-dependencies
         with:
           args: --frozen-lockfile --ignore-engines
-
       - name: EAS build (pipeline)
         env:
+          GH_TOKEN: ${{ github.token }}
+          FINGERPRINT_MODE: ${{ inputs.fingerprint_mode }}
+          RELEASE_MESSAGE: ${{ inputs.release_message }}
           HAPPIER_PIPELINE_REPO_ROOT: ${{ github.workspace }}
           RELEASE_NOTES_ID: ${{ inputs.release_notes_id }}
         run: |
@@ -579,14 +638,15 @@ jobs:
             --platform "${EAS_PLATFORM}" \
             --profile "${{ inputs.profile == 'auto' && inputs.environment || inputs.profile }}" \
             --native-build-mode "${{ inputs.native_build_mode }}" \
-            --build-json "/tmp/eas_build_${EAS_PLATFORM}.json" \
+            --native-local-runtime host \
+            --fingerprint-mode "$FINGERPRINT_MODE" \
+            --build-json "dist/ui-mobile/native-build_${EAS_PLATFORM}.json" \
             --out-dir "dist/ui-mobile" \
             --publish-apk-release false \
             --testflight-distribution-mode deferred \
-            --release-message "${{ inputs.release_message }}" \
+            --release-message="$RELEASE_MESSAGE" \
             ${store_args[@]+"${store_args[@]}"} \
             --secrets-source env
-
       - name: Dispatch exact TestFlight reconciliation
         if: ${{ inputs.action == 'build_and_submit' }}
         env:
@@ -603,8 +663,7 @@ jobs:
             --environment "$RELEASE_ENVIRONMENT" \
             --profile "$RELEASE_PROFILE" \
             --release-id "$RELEASE_NOTES_ID" \
-            --build-json "/tmp/eas_build_${EAS_PLATFORM}.json"
-
+            --build-json "dist/ui-mobile/native-build_${EAS_PLATFORM}.json"
       - name: Upload mobile build artifact
         if: ${{ always() && inputs.native_build_mode == 'local' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -615,9 +674,12 @@ jobs:
 
   retry_android_store_submit:
     name: Resume Android store submission (preserved AAB)
-    if: ${{ inputs.action == 'retry_android_store_submit' }}
-    needs: [release_actor_guard, validate_expo_token]
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.validate_expo_token.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (inputs.action == 'retry_android_store_submit') }}
+    needs:
+      - release_actor_guard
+      - validate_expo_token
+      - trusted_ref_guard
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       actions: read
@@ -631,12 +693,10 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-
       - name: Checkout production submit candidate for bound notes
         if: ${{ inputs.environment == 'production' }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -645,7 +705,6 @@ jobs:
           path: candidate
           fetch-depth: 1
           persist-credentials: false
-
       - name: Bind origin run and source identity
         env:
           GH_TOKEN: ${{ github.token }}
@@ -681,7 +740,6 @@ jobs:
             });
             writeFileSync(`${process.env.RUNNER_TEMP}/mobile-retry-selected.json`, JSON.stringify(admitted));
           '
-
       - name: Download preserved Android build artifact
         env:
           GH_TOKEN: ${{ github.token }}
@@ -704,7 +762,6 @@ jobs:
             mkdir -p "retry-artifact/$artifact_id"
             unzip -q "$RUNNER_TEMP/mobile-retry-$artifact_id.zip" -d "retry-artifact/$artifact_id"
           done
-
       - name: Verify candidate identity and resubmit exact AAB
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
@@ -763,9 +820,11 @@ jobs:
 
   retry_store_publication:
     name: Resume production store publication (existing binary)
-    if: ${{ inputs.action == 'retry_store_publication' }}
-    needs: [release_actor_guard]
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (inputs.action == 'retry_store_publication') }}
+    needs:
+      - release_actor_guard
+      - trusted_ref_guard
+    runs-on: ubuntu-24.04
     timeout-minutes: 75
     permissions:
       contents: read
@@ -778,7 +837,6 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Checkout exact publication candidate
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -786,12 +844,10 @@ jobs:
           path: candidate
           fetch-depth: 1
           persist-credentials: false
-
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-
       - name: Publish exact uploaded store binary with bound release notes
         env:
           SOURCE_SHA: ${{ inputs.source_ref }}
@@ -825,7 +881,6 @@ jobs:
             --release-id "$RELEASE_NOTES_ID" --app-version "$candidate_version" \
             --eas-build-id "$EAS_BUILD_ID" --build-number "$BUILD_NUMBER" --android-version-code "$VERSION_CODE" \
             --out-json "$RUNNER_TEMP/store-publication-status.json"
-
       - name: Record observed store publication status
         if: ${{ always() }}
         run: |
@@ -836,9 +891,12 @@ jobs:
 
   retry_testflight_distribution:
     name: Resume TestFlight distribution (existing build)
-    if: ${{ inputs.action == 'retry_testflight_distribution' }}
-    needs: [release_actor_guard, validate_apple_api_private_key]
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.validate_apple_api_private_key.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (inputs.action == 'retry_testflight_distribution') }}
+    needs:
+      - release_actor_guard
+      - validate_apple_api_private_key
+      - trusted_ref_guard
+    runs-on: ubuntu-24.04
     timeout-minutes: 75
     permissions:
       contents: read
@@ -851,7 +909,6 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Checkout exact candidate source for EAS build lookup
         if: ${{ inputs.retry_testflight_eas_build_id != '' }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -860,12 +917,10 @@ jobs:
           path: candidate
           fetch-depth: 1
           persist-credentials: false
-
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-
       - name: Attach existing processed build to TestFlight groups
         env:
           RELEASE_ENVIRONMENT: ${{ inputs.environment }}
@@ -943,9 +998,12 @@ jobs:
 
   ota_update:
     name: OTA update
-    if: ${{ inputs.retry_version == '' && inputs.action == 'ota' }}
-    needs: [release_actor_guard, validate_expo_token]
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && needs.validate_expo_token.result == 'success' && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (inputs.retry_version == '' && inputs.action == 'ota') }}
+    needs:
+      - release_actor_guard
+      - validate_expo_token
+      - trusted_ref_guard
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     environment: release-shared
     env:
@@ -958,40 +1016,46 @@ jobs:
         with:
           ref: ${{ inputs.source_ref != '' && inputs.source_ref || github.sha }}
           fetch-depth: 0
-
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-
       - name: Enable Corepack (Yarn)
         uses: ./.github/actions/enable-corepack-yarn
-
       - name: Install dependencies
         env:
           YARN_PRODUCTION: "false"
           npm_config_production: "false"
-          HAPPIER_INSTALL_SCOPE: "ui,protocol,agents,cli-common,release-runtime,transfers,connection-supervisor,audio-stream-native,sherpa-native"
+          HAPPIER_INSTALL_SCOPE: ui,protocol,agents,cli-common,release-runtime,transfers,connection-supervisor,audio-stream-native,sherpa-native
           HAPPIER_UI_VENDOR_WEB_ASSETS: "0"
           HAPPIER_EMBEDDED_POLICY_ENV: ${{ (inputs.environment == 'production' && 'production') || ((inputs.environment == 'dev' || inputs.environment == 'preview' || inputs.environment == 'internalpreview') && 'preview') || '' }}
         uses: ./.github/actions/install-yarn-dependencies
         with:
           args: --frozen-lockfile --ignore-engines
-
+      - name: Checkout trusted workflow control bytes
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-control
+          fetch-depth: 1
+          persist-credentials: false
       - name: Publish OTA via pipeline
         run: |
           set -euo pipefail
-          node scripts/pipeline/run.mjs ui-mobile-release \
-            --environment "${{ inputs.environment }}" \
-            --action ota \
-            --platform all \
-            --secrets-source env
+          for platform in android ios; do
+            node "$GITHUB_WORKSPACE/.release-control/scripts/pipeline/expo/ota-update.mjs" \
+              --environment "$APP_ENV" --platform "$platform" \
+              --eas-cli-version "$EAS_CLI_VERSION"
+          done
 
   promote_existing_apk:
     name: Recover rolling APK projection
-    if: ${{ inputs.retry_version != '' }}
-    needs: [release_actor_guard]
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && (needs.release_actor_guard.result == 'success' || (needs.release_actor_guard.result == 'skipped' && ((github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)) || (github.event_name == 'workflow_dispatch' && github.workflow_ref == format('{0}/.github/workflows/promote-ui.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref))))) && (needs.trusted_ref_guard.result == 'success' || (needs.trusted_ref_guard.result == 'skipped' && (github.repository == 'happier-dev/happier' && github.event_name == 'workflow_dispatch' && github.triggering_actor == github.actor && github.workflow_ref == format('{0}/.github/workflows/release.yml@{1}', github.repository, github.ref) && contains(fromJSON('["refs/heads/dev","refs/heads/preview","refs/heads/main"]'), github.ref)))) && (inputs.retry_version != '') }}
+    needs:
+      - release_actor_guard
+      - trusted_ref_guard
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     environment: release-shared
     permissions:
@@ -1004,20 +1068,16 @@ jobs:
           ref: ${{ job.workflow_sha }}
           fetch-depth: 1
           persist-credentials: false
-
       - name: Setup Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-
       - name: Enable Corepack (Yarn)
         uses: ./.github/actions/enable-corepack-yarn
-
       - name: Install release verifier dependencies
         env:
           HAPPIER_INSTALL_SCOPE: release-runtime
         uses: ./.github/actions/install-yarn-dependencies
-
       - name: Bind exact immutable APK tag SHA
         id: source
         env:
@@ -1028,7 +1088,6 @@ jobs:
             --source-ref "refs/tags/ui-mobile-v$RETRY_VERSION" \
             --remote origin \
             --github-output "$GITHUB_OUTPUT"
-
       - name: Checkout exact immutable APK candidate source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -1037,7 +1096,6 @@ jobs:
           path: candidate
           fetch-depth: 1
           persist-credentials: false
-
       - name: Project approved release notes from exact immutable candidate
         env:
           RETRY_VERSION: ${{ inputs.retry_version }}
@@ -1066,7 +1124,6 @@ jobs:
               if (typeof value !== "string") throw new Error("Missing github_markdown projection");
               writeFileSync(`${process.env.RUNNER_TEMP}/release-notes.md`, value, { mode: 0o600 });
             '
-
       - name: Create scoped release token
         id: app_token
         uses: actions/create-github-app-token@d72941d797fd3113feb6b93fd0dec494b13a2547
@@ -1076,7 +1133,6 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
-
       - name: Recover rolling APK projection from immutable bytes
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}

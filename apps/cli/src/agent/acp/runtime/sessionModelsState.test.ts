@@ -54,7 +54,7 @@ describe('publishAcpSessionModelsState', () => {
     const { session, getMetadata } = createSessionClientWithMetadata();
     publishAcpSessionModelsState({
       session, provider: 'pi', payload: { currentModelId: 'provider/current' },
-      logPrefix: '[test]', reason: 'current_model_update', preservePreviousAvailableModels: true,
+      logPrefix: '[test]', reason: 'current_model_update',
     });
     expect(getMetadata().sessionModelsV1).toMatchObject({
       currentModelId: 'provider/current', availableModels: [], updatedAt: 0,
@@ -72,12 +72,12 @@ describe('publishAcpSessionModelsState', () => {
     });
     publishAcpSessionModelsState({
       session, provider: 'gemini', payload: { currentModelId: 'new', availableModels: 'invalid' },
-      logPrefix: '[test]', reason: 'session_models_state', preservePreviousAvailableModels: true,
+      logPrefix: '[test]', reason: 'session_models_state',
     });
     expect(getMetadata().sessionModelsV1).toEqual(previous);
     publishAcpSessionModelsState({
       session, provider: 'gemini', payload: { currentModelId: 'new', availableModels: [] },
-      logPrefix: '[test]', reason: 'session_models_state', preservePreviousAvailableModels: true,
+      logPrefix: '[test]', reason: 'session_models_state',
     });
     expect(getMetadata().sessionModelsV1).toMatchObject({ currentModelId: 'new', availableModels: [] });
     expect(getMetadata().sessionModelsV1).toEqual(getMetadata().acpSessionModelsV1);
@@ -109,7 +109,6 @@ describe('publishAcpSessionModelsState', () => {
       payload: { currentModelId: 'gemini-next' },
       logPrefix: '[test]',
       reason: 'current_model_update',
-      preservePreviousAvailableModels: true,
     });
 
     expect(getMetadata().sessionModelsV1).toMatchObject({

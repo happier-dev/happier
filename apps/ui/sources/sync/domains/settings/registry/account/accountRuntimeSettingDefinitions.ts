@@ -2,6 +2,8 @@ import { AcpCatalogSettingsV1Schema, BackendTargetRefSchema, LlmTaskRunnerConfig
 import { z } from 'zod';
 import { isAgentId } from '@/agents/registry/registryCore';
 
+import { RELEASED_MACHINE_TERMINAL_HOSTS } from '../../terminalHostValues';
+
 function buildExecutionRunsGuidanceSummaryProperties(value: unknown): Record<string, number> {
     const entries = Array.isArray(value) ? value : [];
 
@@ -154,9 +156,18 @@ export const ExecutionRunsGuidanceEntrySchema = z.object({
 
 export const ACCOUNT_RUNTIME_SETTING_DEFINITIONS = defineSettingDefinitions({
     sessionTerminalHostByMachineId: {
-        schema: z.record(z.string(), z.enum(['zellij', 'herdr'])).default({}),
+        schema: z.record(z.string(), z.enum(RELEASED_MACHINE_TERMINAL_HOSTS)).default({}),
         default: {},
         description: 'Per-machine non-tmux terminal hosts; legacy tmux selections remain authoritative',
+        storageScope: 'account',
+    },
+    // Released readers reset sessionTerminalHostByMachineId when it holds a host outside
+    // their closed enum, so later hosts live here as open strings that readers ignore
+    // unless they know them.
+    sessionExtendedTerminalHostByMachineId: {
+        schema: z.record(z.string(), z.string()).default({}),
+        default: {},
+        description: 'Per-machine terminal hosts that released readers of sessionTerminalHostByMachineId cannot parse (herdr-core, agent-manager)',
         storageScope: 'account',
     },
     sessionReplaySummaryRunnerV1: {

@@ -178,8 +178,8 @@ describe('sessionAuthoring field artifacts', () => {
 
     expect(SyncedSessionAuthoringFieldIdV1Schema.safeParse('directory').success).toBe(true);
     expect(SyncedSessionAuthoringFieldIdV1Schema.safeParse('environmentVariables').success).toBe(false);
-    expect(SyncedSessionAuthoringValueV1Schema.shape.directory.safeParse('/tmp/project').success).toBe(true);
-    expect(SyncedSessionAuthoringValueV1Schema.shape.directory.safeParse('').success).toBe(false);
+    expect(SyncedSessionAuthoringValueV1Schema.shape.directory.parse('/tmp/project ')).toBe('/tmp/project ');
+    expect(SyncedSessionAuthoringValueV1Schema.shape.directory.safeParse('   ').success).toBe(false);
     expect(SyncedSessionAuthoringValueV1Schema.shape.terminal.safeParse({
       mode: 'tmux',
       tmux: { sessionName: 'safe', tmpDir: '/private/local/path' },

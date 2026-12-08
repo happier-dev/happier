@@ -599,6 +599,35 @@ const LAST_USER_INSTRUCTION_BUDGET_SHARE = 4;
 const SESSION_TITLE_BUDGET_SHARE = 16;
 
 /**
+ * Keeps slash commands quoted in replayed history from reading as commands to an agent that runs a
+ * known command found anywhere in a prompt: a word joiner (U+2060) after the slash leaves the text
+ * readable but no longer a command token. Only the agent's own `commands` change, when they open the
+ * text or follow whitespace or an escaped newline; paths and other `/word` text keep their exact bytes.
+ * Applied to Happier-authored prompt text only (through the CLI's one prompt-text owner), never to the user's message.
+ */
+export function makeHappierReplaySlashCommandsInert(seedText: string, commands: ReadonlyArray<string>): string {
+  if (commands.length === 0) return seedText;
+  return seedText.replace(promptSlashCommandsRunAnywherePattern(commands), '/\u2060');
+}
+
+/**
+ * The first of `commands` (names without the slash) that an agent running a known command found
+ * anywhere in a prompt would run for `text`, by the same match `makeHappierReplaySlashCommandsInert`
+ * neutralizes; null when none would run.
+ */
+export function findPromptSlashCommandRunAnywhere(text: string, commands: ReadonlyArray<string>): string | null {
+  if (commands.length === 0) return null;
+  const match = promptSlashCommandsRunAnywherePattern(commands).exec(text);
+  return match?.[1] ?? null;
+}
+
+/** A slash opening the text or following whitespace or an escaped newline, then one of `commands` as a whole token. */
+function promptSlashCommandsRunAnywherePattern(commands: ReadonlyArray<string>): RegExp {
+  const names = [...commands].sort((a, b) => b.length - a.length).map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return new RegExp(`(?<=^|\\s|\\\\n)\\/(?=(${names.join('|')})(?:\\s|\\\\n|$))`, 'gu');
+}
+
+/**
  * What the Session-reference block can still claim from the same total at
  * dispatch (`fitHappierReplaySeedWithinTotalBudget`).
  *

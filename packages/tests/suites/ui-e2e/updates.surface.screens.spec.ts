@@ -164,12 +164,21 @@ test.describe('ui e2e: Updates surface screens (R13 e)', () => {
               await expect(cachedCli).toContainText('hdev self update');
               await expect(cachedCli).not.toContainText('Up to date');
               await expect(cachedCli.getByTestId('updates.row.windows:happier-cli.action')).toHaveCount(0);
+              if (state === 'ready') {
+                const remoteCli = page.getByTestId('updates.row.studio:happier-cli');
+                await expect(remoteCli).toContainText('0.2.14 is installed');
+                await expect(remoteCli.getByTestId('updates.row.studio:happier-cli.action')).toHaveCount(0);
+              }
             }
             if (section === 'screen' && state === 'checking') {
               await expect(page.getByTestId('updates.checkNow.spinner')).toBeVisible();
               await expect(page.getByTestId('updates.checkNow')).toBeDisabled();
             }
-            if (section !== 'pills') await expect(page.getByTestId('updates.updateAll.spinner')).toBeVisible();
+            if (section !== 'pills') {
+              const updateAllSpinner = page.getByTestId('updates.updateAll.spinner');
+              if (state === 'ready') await expect(updateAllSpinner).toHaveCount(0);
+              else await expect(updateAllSpinner).toBeVisible();
+            }
             await page.waitForTimeout(300);
             const name = section === 'pills' ? `demo-${theme}-${size}-pills` : `demo-${theme}-${size}-${section}-${state}`;
             await page.getByTestId(`updates-demo.${section}`).screenshot({ path: join(screensDir, `${name}.png`) });

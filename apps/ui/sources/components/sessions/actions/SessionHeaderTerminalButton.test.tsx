@@ -1,5 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { renderScreen } from '@/dev/testkit';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { primeServerFeaturesForTests } from '@/hooks/server/serverFeaturesTestUtils';
+import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+
 import {
     installSessionActionsCommonModuleMocks,
     resetSessionActionsCommonModuleMockState,
@@ -54,7 +57,6 @@ const setBottomTabSpy = vi.fn();
 const openRightSpy = vi.fn();
 const closeRightSpy = vi.fn();
 const setRightTabSpy = vi.fn();
-const terminalFeatureScopeState = vi.hoisted(() => ({ enabledForServerId: 'server-session' as string | null }));
 
 const pane = {
     scopeId: 'session:s1',
@@ -84,18 +86,12 @@ vi.mock('@/components/appShell/panes/hooks/useAppPaneScope', async (importOrigin
     return { useAppPaneScope: (scopeId: string) => layoutState.useRealPane ? actual.useAppPaneScope(scopeId) : pane };
 });
 
-vi.mock('@/hooks/server/useFeatureEnabled', () => ({
-    useFeatureEnabled: (_featureId: string, scope?: { scopeKind?: string; serverId?: string | null }) =>
-        terminalFeatureScopeState.enabledForServerId == null
-        || (scope?.scopeKind === 'spawn' && scope.serverId === terminalFeatureScopeState.enabledForServerId),
-}));
-
 vi.mock('@/utils/platform/responsive', () => ({
     useDeviceType: () => layoutState.deviceType,
 }));
 
 describe('SessionHeaderTerminalButton', () => {
-    beforeEach(() => {
+    beforeEach(async () => {
         layoutState.useRealPane = false;
         resetSessionActionsCommonModuleMockState();
         openBottomSpy.mockClear();
@@ -108,12 +104,18 @@ describe('SessionHeaderTerminalButton', () => {
         pane.scopeState.bottom.activeTabId = null;
         pane.scopeState.right.isOpen = false;
         pane.scopeState.right.activeTabId = null;
-        terminalFeatureScopeState.enabledForServerId = 'server-session';
         routerPushSpy.mockClear();
         layoutState.dockLocation = 'bottom';
         layoutState.deviceType = 'tablet';
         layoutState.platformOS = 'web';
         layoutState.windowWidthPx = 1400;
+        await primeServerFeaturesForTests('https://server-session', { terminalEmbeddedPtyEnabled: true });
+    });
+
+    afterEach(() => {
+        standardCleanup();
+        resetServerFeaturesClientForTests();
+        vi.unstubAllGlobals();
     });
 
     it('switches an open attached terminal back to the workspace shell instead of closing the pane', async () => {
@@ -259,18 +261,16 @@ describe('SessionHeaderTerminalButton', () => {
     });
 
     it('uses the viewed session server scope for terminal visibility', async () => {
-        terminalFeatureScopeState.enabledForServerId = 'server-session';
         const { SessionHeaderTerminalButton } = await import('./SessionHeaderTerminalButton');
-        const ScreenScopedTerminalButton = SessionHeaderTerminalButton as any;
-
-        const screen = await renderScreen(
-            <ScreenScopedTerminalButton
-                sessionId="s1"
-                scopeId="session:s1"
-                serverId="server-session"
-            />,
+        const disabledServerId = await primeServerFeaturesForTests('https://other-session-server');
+        const enabled = await renderScreen(
+            <SessionHeaderTerminalButton sessionId="s1" scopeId="session:s1" serverId="server-session" />,
+        );
+        const disabled = await renderScreen(
+            <SessionHeaderTerminalButton sessionId="s1" scopeId="session:s1" serverId={disabledServerId} />,
         );
 
-        expect(screen.findByTestId('session-header-terminal-button')).toBeTruthy();
+        expect(enabled.findByTestId('session-header-terminal-button')).toBeTruthy();
+        expect(disabled.findByTestId('session-header-terminal-button')).toBeNull();
     });
 });

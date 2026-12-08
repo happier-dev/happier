@@ -1,9 +1,12 @@
 import { io } from 'socket.io-client';
-import { ConnectedServiceIdSchema, CONNECTED_SERVICE_READER_SUPPORT_SOCKET_AUTH_FIELD } from '@happier-dev/protocol';
+
+import { log } from '@/log';
+import { ConnectedServiceIdSchema, CONNECTED_SERVICE_READER_SUPPORT_SOCKET_AUTH_FIELD, LIVE_TRANSCRIPT_DISABLED_SOCKET_AUTH_FIELD } from '@happier-dev/protocol';
 
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { resolveSocketIoTransports } from '@/sync/runtime/socketIoTransports';
 import { applyUiClientUpgradeRequired } from '@/sync/runtime/clientCompatibility/uiClientUpgradeRequired';
+import { createOpaqueTokenCacheKey } from '@/sync/runtime/opaqueTokenCacheKey';
 import {
     startServerReachabilitySupervisor,
     subscribeServerReachabilityNetworkAllowed,
@@ -26,7 +29,7 @@ type SocketLike = Readonly<{
 
 type ReachabilityDeps = Readonly<{
     startReachability: (params: Readonly<{ serverUrl: string; token: string }>) => Promise<void>;
-    waitForReachable: (params: Readonly<{ serverUrl: string; token: string; timeoutMs: number }>) => Promise<void>;
+    waitForReachable: (params: Readonly<{ serverUrl: string; token: string; timeoutMs: number; signal: AbortSignal }>) => Promise<void>;
     subscribeNetworkAllowed: (listener: (allowed: boolean) => void) => () => void;
 }>;
 
@@ -42,7 +45,7 @@ type PoolEntry = {
     token: string;
     socket: SocketLike;
     inUseCount: number;
-    connectInFlight: Promise<void> | null;
+    connectInFlight: { controller: AbortController; result: Promise<void> } | null;
     idleDisconnectTimer: ReturnType<typeof setTimeout> | null;
 };
 
@@ -78,11 +81,7 @@ function getOrCreateTokenCacheKey(token: string): string {
         return key;
     }
 
-    const cryptoAny = (globalThis as any).crypto as { randomUUID?: () => string } | undefined;
-    key =
-        typeof cryptoAny?.randomUUID === 'function'
-            ? cryptoAny.randomUUID()
-            : `tk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
+    key = createOpaqueTokenCacheKey();
     tokenCacheKeyByToken.set(token, key);
 
     while (tokenCacheKeyByToken.size > GLOBAL_TOKEN_CACHE_KEY_MAX_ENTRIES) {
@@ -108,6 +107,12 @@ function readScopedRpcSocketIdleDisconnectMsFromEnv(): number {
     return parsed;
 }
 
+class ScopedRpcSocketConnectionTimeoutError extends Error {
+    constructor() {
+        super('Scoped RPC socket connection timeout');
+    }
+}
+
 async function connectSocketWithTimeout(socket: SocketLike, timeoutMs: number, signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) throw new Error('Scoped RPC socket connection aborted');
     if (socket.connected) return;
@@ -117,7 +122,7 @@ async function connectSocketWithTimeout(socket: SocketLike, timeoutMs: number, s
             if (settled) return;
             settled = true;
             cleanup();
-            reject(new Error('Scoped RPC socket connection timeout'));
+            reject(new ScopedRpcSocketConnectionTimeoutError());
         }, Math.max(1, timeoutMs));
 
         const cleanup = () => {
@@ -175,6 +180,8 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
                     token: params.token,
                     clientType: 'user-scoped' as const,
                     clientPurpose: 'scoped-rpc' as const,
+                    // This connection does not consume live transcript frames.
+                    [LIVE_TRANSCRIPT_DISABLED_SOCKET_AUTH_FIELD]: true,
                 },
                 forceNew: true,
                 ...(transports ? { transports } : null),
@@ -192,6 +199,7 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
                     serverUrl: params.serverUrl,
                     token: params.token,
                     timeoutMs: params.timeoutMs,
+                    signal: params.signal,
                 });
             },
             subscribeNetworkAllowed: subscribeServerReachabilityNetworkAllowed,
@@ -205,15 +213,20 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
 
     const buildKey = (serverUrl: string, token: string) => `${serverUrl}::${getOrCreateTokenCacheKey(token)}`;
 
-    const stopEntrySocket = async (entry: PoolEntry): Promise<void> => {
+    const stopEntrySocket = (entry: PoolEntry): void => {
         if (entry.idleDisconnectTimer) {
             clearTimeout(entry.idleDisconnectTimer);
             entry.idleDisconnectTimer = null;
         }
+        // A physical disconnect during the handshake does not emit a namespace
+        // disconnect event. Retire the pending attempt before it can be rejoined.
+        const attempt = entry.connectInFlight;
+        entry.connectInFlight = null;
+        attempt?.controller.abort();
         try {
             entry.socket.disconnect();
-        } catch {
-            // ignore
+        } catch (error) {
+            log.log(`[serverScopedRpcSocketPool] Failed to disconnect pooled socket: ${error instanceof Error ? error.message : String(error)}`);
         }
     };
 
@@ -225,13 +238,13 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             entry.idleDisconnectTimer = null;
         }
         if (idleMs === 0) {
-            void stopEntrySocket(entry);
+            stopEntrySocket(entry);
             return;
         }
         entry.idleDisconnectTimer = setTimeout(() => {
             entry.idleDisconnectTimer = null;
             if (entry.inUseCount > 0) return;
-            void stopEntrySocket(entry);
+            stopEntrySocket(entry);
         }, idleMs);
     };
 
@@ -250,30 +263,36 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
             idleDisconnectTimer: null,
         };
 
-        socket.on('connect_error', (error: unknown) => {
-            applyUiClientUpgradeRequired(error);
-        });
-
         entriesByKey.set(key, entry);
         return entry;
     };
 
     const ensureConnected = async (entry: PoolEntry, timeoutMs: number): Promise<void> => {
         if (entry.socket.connected) return;
-        if (entry.connectInFlight) {
-            await entry.connectInFlight;
-            return;
-        }
-        const run = (async () => {
+        if (entry.connectInFlight) return await entry.connectInFlight.result;
+
+        const controller = new AbortController();
+        const { signal } = controller;
+        const result = (async () => {
             await deps.reachability.startReachability({ serverUrl: entry.serverUrl, token: entry.token });
-            await deps.reachability.waitForReachable({ serverUrl: entry.serverUrl, token: entry.token, timeoutMs });
-            await connectSocketWithTimeout(entry.socket, timeoutMs);
+            if (signal.aborted) throw new Error('Scoped RPC socket connection aborted');
+            await deps.reachability.waitForReachable({ serverUrl: entry.serverUrl, token: entry.token, timeoutMs, signal });
+            try {
+                await connectSocketWithTimeout(entry.socket, timeoutMs, signal);
+            } catch (error) {
+                // Socket.IO can retain a manager in "opening" after our deadline.
+                if (error instanceof ScopedRpcSocketConnectionTimeoutError && !signal.aborted) {
+                    stopEntrySocket(entry);
+                }
+                throw error;
+            }
         })();
-        entry.connectInFlight = run;
+        const attempt = { controller, result };
+        entry.connectInFlight = attempt;
         try {
-            await run;
+            await result;
         } finally {
-            if (entry.connectInFlight === run) {
+            if (entry.connectInFlight === attempt) {
                 entry.connectInFlight = null;
             }
         }
@@ -352,11 +371,9 @@ export function createServerScopedRpcSocketPool(overrides?: Partial<Deps>): Read
     };
 
     const stopAll = async (): Promise<void> => {
-        const entries = Array.from(entriesByKey.values());
-        await Promise.allSettled(entries.map(async (entry) => {
-            entry.inUseCount = 0;
-            await stopEntrySocket(entry);
-        }));
+        for (const entry of entriesByKey.values()) {
+            stopEntrySocket(entry);
+        }
     };
 
     const resetForTests = () => {

@@ -63,6 +63,17 @@ describe('computeQuotaSnapshotFingerprint', () => {
     expect(changed).not.toBe(original);
   });
 
+  it('changes when a window gains model families, and keeps snapshots without them unchanged', () => {
+    const original = computeQuotaSnapshotFingerprint(buildSnapshot(), hmacKey);
+    const withFamilies = computeQuotaSnapshotFingerprint(buildSnapshot({
+      meters: [{ ...buildSnapshot().meters[0]!, modelFamilies: ['gemini'] }],
+    }), hmacKey);
+
+    expect(withFamilies).not.toBe(original);
+    // Pinned: adding the field must not republish every existing snapshot.
+    expect(original).toBe('098b7fce4fb62f259e9b930cf2a5d984');
+  });
+
   it('uses HMAC key separation for account/server-scoped dedupe material', () => {
     const snapshot = buildSnapshot();
 

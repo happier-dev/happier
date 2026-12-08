@@ -73,7 +73,9 @@ test('build-ui-mobile-local exposes immutable APK retry recovery as a workflow i
 test('build-ui-mobile-local passes approved release notes and projects exact retry-candidate notes', () => {
   const src = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'build-ui-mobile-local.yml'), 'utf8');
   assert.match(src, /release_message:/);
-  assert.match(src, /--release-message\s+"\$\{\{\s*inputs\.release_message\s*\}\}"/);
+  assert.match(src, /RELEASE_MESSAGE: \$\{\{\s*inputs\.release_message\s*\}\}/);
+  assert.match(src, /--release-message(?:=|\s+)"\$RELEASE_MESSAGE"/);
+  assert.doesNotMatch(src, /--release-message(?:=|\s+)"\$\{\{/);
   assert.match(src, /Project approved release notes from exact immutable candidate/);
   assert.match(src, /release-notes\.md/);
   assert.match(src, /ref: \$\{\{ steps\.source\.outputs\.authorized_sha \}\}[\s\S]*?path: candidate/);
@@ -100,7 +102,7 @@ test('APK build stays on candidate bytes while trusted workflow control owns sig
   assert.ok(build.outputs?.app_version);
   assert.equal(build.outputs?.has_apk, '${{ steps.apk.outputs.has_apk }}');
 
-  assert.deepEqual(publish.needs, ['release_actor_guard', 'build_android']);
+  assert.deepEqual(publish.needs, ['release_actor_guard', 'build_android', 'trusted_ref_guard']);
   assert.match(publish.if, /needs\.build_android\.outputs\.has_apk == 'true'/);
   assert.equal(publish.permissions?.contents, 'write');
   const checkout = publish.steps.find((step) => step.name === 'Checkout trusted workflow control bytes');
@@ -112,11 +114,11 @@ test('APK build stays on candidate bytes while trusted workflow control owns sig
   const publishStep = publish.steps.find((step) => step.name === 'Sign and publish APK with trusted control');
   assert.equal(publishStep?.env?.AUTHORIZED_SHA, '${{ needs.build_android.outputs.candidate_sha }}');
   assert.equal(publishStep?.env?.APP_VERSION, '${{ needs.build_android.outputs.app_version }}');
-  assert.equal(publishStep?.env?.RELEASE_MESSAGE, '${{ inputs.release_message }}');
+  assert.equal(publishStep?.env?.RELEASE_MESSAGE, "${{ inputs.release_message }}");
   assert.match(publishStep?.run ?? '', /scripts\/pipeline\/expo\/publish-apk-release\.mjs/);
   assert.match(publishStep?.run ?? '', /--version "\$APP_VERSION"/);
   assert.match(publishStep?.run ?? '', /--target-sha "\$AUTHORIZED_SHA"/);
-  assert.match(publishStep?.run ?? '', /--release-message "\$RELEASE_MESSAGE"/);
+  assert.match(publishStep?.run ?? '', /--release-message(?:=|\s+)"\$RELEASE_MESSAGE"/);
 
   const install = publish.steps.find((step) => step.uses === './.github/actions/install-yarn-dependencies');
   assert.equal(install?.env?.HAPPIER_INSTALL_SCOPE, 'release-runtime');
@@ -131,4 +133,40 @@ test('immutable APK recovery installs the release verifier runtime before promot
   assert.ok(publish.steps.find((step) => step.uses === './.github/actions/enable-corepack-yarn'));
   assert.ok(publish.steps.findIndex((step) => step.uses === './.github/actions/install-yarn-dependencies')
     < publish.steps.findIndex((step) => step.name === 'Recover rolling APK projection from immutable bytes'));
+});
+
+test('local native builds reuse independent Android caches and honor fingerprint admission', () => {
+  const workflow = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github/workflows/build-ui-mobile-local.yml'), 'utf8'));
+  assert.equal(workflow.on.workflow_call.inputs.fingerprint_mode.default, 'always');
+  assert.equal(workflow.on.workflow_call.inputs.ios_best_effort.default, false);
+  assert.equal(workflow.jobs.build_ios['continue-on-error'], '${{ inputs.ios_best_effort }}');
+  assert.equal(workflow.jobs.validate_apple_api_private_key['continue-on-error'], '${{ inputs.ios_best_effort }}');
+  for (const platform of ['android', 'ios']) {
+    const job = workflow.jobs[`build_${platform}`];
+    const build = job.steps.find(step => step.run?.includes('ui-mobile-release'));
+    assert.match(build.run, /--fingerprint-mode "\$FINGERPRINT_MODE"/);
+    assert.match(build.run, /--native-local-runtime host/);
+    assert.equal(build.env.FINGERPRINT_MODE, '${{ inputs.fingerprint_mode }}');
+    assert.equal(job.steps.find(step => step.uses?.startsWith('actions/checkout@')).with['fetch-depth'], 1);
+  }
+  const cache = workflow.jobs.build_android.steps.find(step => step.uses?.startsWith('actions/cache@'));
+  assert.ok(cache);
+  for (const location of ['~/.gradle/caches', '~/.gradle/wrapper', '~/.ccache']) assert.ok(cache.with.path.includes(location));
+  assert.match(cache.with.key, /android-native-v1-/);
+  assert.doesNotMatch(cache.with.key, /modules-v1/);
+  const toolchain = workflow.jobs.build_android.steps.find(step => step.name === 'Select hosted Android toolchain and compiler cache');
+  assert.match(toolchain.run, /command -v ccache/);
+  for (const variable of ['CCACHE_EXECUTABLE', 'CMAKE_C_COMPILER_LAUNCHER', 'CMAKE_CXX_COMPILER_LAUNCHER']) assert.ok(toolchain.run.includes(`${variable}=$ccache_executable`));
+
+});
+
+test('APK publication keeps fingerprint metadata from its separate native build', () => {
+  const workflow = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github/workflows/build-ui-mobile-local.yml'), 'utf8'));
+  assert.equal(workflow.on.workflow_call.inputs.build_android_apk, undefined);
+  const build = workflow.jobs.build_android.steps.find(step => step.run?.includes('ui-mobile-release'));
+  assert.equal(build.env.GH_TOKEN, '${{ github.token }}');
+  assert.doesNotMatch(build.run, /--apk-artifact-out/);
+  const publish = workflow.jobs.publish_android_apk.steps.find(step => step.run?.includes('publish-apk-release.mjs'));
+  assert.match(publish.run, /--build-json "dist\/ui-mobile\/native-build_android.json"/);
+  assert.equal(publish.env.RELEASE_MESSAGE, '${{ inputs.release_message }}');
 });

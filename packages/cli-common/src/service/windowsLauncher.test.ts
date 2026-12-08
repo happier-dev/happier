@@ -1,4 +1,4 @@
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 import {
+  planWindowsServiceLauncher,
   resolveInstalledWindowsServiceLauncherPaths,
   resolvePackagedWindowsServiceLauncherInstallSpec,
   resolveWindowsServiceLauncherInstallSpec,
@@ -30,6 +31,20 @@ function createPeFixture(overrides: Readonly<{
 }
 
 describe('Windows service launcher asset', () => {
+  it('plans the staged launcher and the quoted task action together', () => {
+    const plan = planWindowsServiceLauncher({
+      definitionPath: 'C:\\Users\\QA User\\services\\updater.ps1', label: 'updater',
+      windowsLauncher: { sourcePath: 'C:\\package\\happier-service-launcher.exe', version: 'test' },
+    });
+    expect(plan.copy).toEqual({
+      sourcePath: 'C:\\package\\happier-service-launcher.exe', destinationPath: plan.action.executable,
+      validation: 'windows-service-launcher-x64-v1',
+    });
+    expect(plan.commandLine).toBe(`"${plan.action.executable}" ${plan.action.arguments}`);
+    expect(plan.action.arguments).toContain('--wrapper "C:\\Users\\QA User\\services\\updater.ps1"');
+    expect(plan.action.arguments).toContain(`--diagnostic-log "${plan.diagnosticLogPath}"`);
+  });
+
   it('uses a versioned task-owned path and a sibling diagnostic log', () => {
     expect(resolveInstalledWindowsServiceLauncherPaths({
       definitionPath: 'C:\\Users\\Zoë & QA\\.happier\\services\\happier-daemon.default.ps1',
@@ -38,6 +53,19 @@ describe('Windows service launcher asset', () => {
     })).toEqual({
       launcherPath: 'C:\\Users\\Zoë & QA\\.happier\\services\\happier-daemon.default\\launcher-17\\happier-service-launcher.exe',
       diagnosticLogPath: 'C:\\Users\\Zoë & QA\\.happier\\services\\happier-daemon.default.launcher.log',
+    });
+  });
+
+  it('keeps a POSIX-rooted definition inside its own directory', () => {
+    // Windows-shaped discovery tests run on POSIX hosts with OS-temp homes. A
+    // win32 join turned `/tmp/...` into a relative `\tmp\...` name in the cwd.
+    expect(resolveInstalledWindowsServiceLauncherPaths({
+      definitionPath: '/tmp/happier-home/.happier/services/happier-daemon.default.ps1',
+      label: 'happier-daemon.default',
+      version: '17',
+    })).toEqual({
+      launcherPath: '/tmp/happier-home/.happier/services/happier-daemon.default/launcher-17/happier-service-launcher.exe',
+      diagnosticLogPath: '/tmp/happier-home/.happier/services/happier-daemon.default.launcher.log',
     });
   });
 
@@ -86,7 +114,10 @@ describe('Windows service launcher asset', () => {
     // The CLI build inlines this resolver into its own dist; npm installs cli-common under the
     // CLI's node_modules. Run the built resolver from that CLI dist location against that layout.
     const cliCommonRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-    const root = await mkdtemp(join(tmpdir(), 'happier-launcher-bundled-'));
+    // Keep external package resolution real while relocating the complete compiled module tree.
+    const fixtureDir = join(cliCommonRoot, 'node_modules', '.cache');
+    await mkdir(fixtureDir, { recursive: true });
+    const root = await mkdtemp(join(fixtureDir, 'happier-launcher-bundled-'));
     try {
       const cliRoot = join(root, 'node_modules', '@happier-dev', 'cli');
       const installedCliCommon = join(cliRoot, 'node_modules', '@happier-dev', 'cli-common');
@@ -96,13 +127,7 @@ describe('Windows service launcher asset', () => {
       await copyFile(join(cliCommonRoot, 'package.json'), join(installedCliCommon, 'package.json'));
       await writeFile(join(installedCliCommon, 'dist', 'service', 'index.js'), 'export {};\n');
       await writeFile(launcher, createPeFixture());
-      for (const relativePath of [
-        join('service', 'windowsLauncher.js'),
-        join('firstPartyRuntime', 'resolveSelfContainedCliRuntimeRoot.js'),
-      ]) {
-        await mkdir(dirname(join(cliRoot, 'dist', relativePath)), { recursive: true });
-        await copyFile(join(cliCommonRoot, 'dist', relativePath), join(cliRoot, 'dist', relativePath));
-      }
+      await cp(join(cliCommonRoot, 'dist'), join(cliRoot, 'dist'), { recursive: true });
 
       const bundled = await import(pathToFileURL(join(cliRoot, 'dist', 'service', 'windowsLauncher.js')).href) as
         typeof import('./windowsLauncher');

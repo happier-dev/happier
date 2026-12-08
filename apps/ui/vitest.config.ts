@@ -130,7 +130,9 @@ export default defineConfig({
         },
         server: {
             deps: {
-                inline: [/react-native-reanimated/, /react-native-keyboard-controller/],
+                // Keep the real voice SDK in the test graph so tests can replace its LiveKit transport boundary.
+                // Keep navigation inside Vite so its React Native imports use the platform stub.
+                inline: [/react-native-reanimated/, /react-native-keyboard-controller/, /@elevenlabs\/client/, /@react-navigation\/native/],
             },
         },
         setupFiles: [resolve('./sources/dev/vitestSetup.ts')],
@@ -218,7 +220,6 @@ export default defineConfig({
             { find: 'rn-encryption', replacement: resolve('./sources/dev/rnEncryptionStub.ts') },
             // RevenueCat native SDKs depend on RN native modules.
             { find: 'react-native-purchases', replacement: resolve('./sources/dev/reactNativePurchasesStub.ts') },
-            { find: 'react-native-purchases-ui', replacement: resolve('./sources/dev/reactNativePurchasesUiStub.ts') },
             { find: '@shopify/flash-list', replacement: resolve('./sources/dev/shopifyFlashListStub.ts') },
             // The pure web streaming-reveal module stays REAL under the stub below: it is the
             // shared word classifier for both streaming surfaces and its gate tests must

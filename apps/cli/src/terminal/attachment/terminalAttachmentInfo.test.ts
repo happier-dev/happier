@@ -6,9 +6,11 @@ import { join } from 'node:path';
 import {
   readTerminalAttachmentInfo,
   readTerminalAttachmentState,
+  terminalMetadataMatchesHostHandle,
   removeTerminalAttachmentInfo,
   writeTerminalAttachmentInfo,
 } from './terminalAttachmentInfo';
+import { buildTerminalAttachmentMetadataFromHostHandle } from '@/agent/runtime/terminal/attachmentMetadata';
 
 describe('terminalAttachmentInfo', () => {
   it('persists a Herdr attachment by stable terminal ID despite pane moves', async () => {
@@ -47,6 +49,61 @@ describe('terminalAttachmentInfo', () => {
         happyHomeDir: dir.name,
         sessionId: 'sess_herdr',
       })).resolves.toMatchObject({ terminal, handle });
+    } finally {
+      dir.removeCallback();
+    }
+  });
+
+  it('binds an agent-manager row by its exact tmux window and rejects a different window', async () => {
+    const dir = tmp.dirSync({ unsafeCleanup: true });
+    try {
+      const handle = {
+        kind: 'agent_manager',
+        sessionName: 'am_0123abcd',
+        socketPath: '/tmp/tmux-501/agentmgr',
+        terminalId: '0123abcd',
+        paneId: '@7',
+        attachMetadata: {
+          attachStrategy: 'terminal_host',
+          topology: 'exclusive',
+          locality: 'same_machine',
+          liveProbe: 'required',
+        },
+      } as const;
+      const terminal = buildTerminalAttachmentMetadataFromHostHandle(handle)!;
+      await writeTerminalAttachmentInfo({
+        happyHomeDir: dir.name, sessionId: 'sess_am', attachmentId: 'attachment-am', terminal, handle,
+      });
+      await expect(readTerminalAttachmentInfo({ happyHomeDir: dir.name, sessionId: 'sess_am' }))
+        .resolves.toMatchObject({ version: 2, terminal, handle });
+
+      await expect(writeTerminalAttachmentInfo({
+        happyHomeDir: dir.name, sessionId: 'sess_am', attachmentId: 'attachment-am', terminal,
+        handle: { ...handle, paneId: '@8' },
+      })).rejects.toThrow('does not match');
+    } finally {
+      dir.removeCallback();
+    }
+  });
+
+  it('persists a herdr-core attachment and rejects one whose handle names another terminal', async () => {
+    const dir = tmp.dirSync({ unsafeCleanup: true });
+    try {
+      const terminal = {
+        mode: 'herdr_core',
+        herdrCore: { sessionName: 'happier-claude-1', socketPath: '/run/user/1000/herdr-core/default.sock', terminalId: 't7' },
+      } as const;
+      const handle = {
+        kind: 'herdr_core', sessionName: 'happier-claude-1', socketPath: '/run/user/1000/herdr-core/default.sock',
+        terminalId: 't7', paneId: 't7',
+        attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine', liveProbe: 'required' },
+      } as const;
+      await writeTerminalAttachmentInfo({
+        happyHomeDir: dir.name, sessionId: 'sess_hc', attachmentId: 'attachment-hc', terminal, handle,
+      });
+      await expect(readTerminalAttachmentInfo({ happyHomeDir: dir.name, sessionId: 'sess_hc' }))
+        .resolves.toMatchObject({ terminal, handle });
+      expect(terminalMetadataMatchesHostHandle(terminal, { ...handle, terminalId: 't8' })).toBe(false);
     } finally {
       dir.removeCallback();
     }

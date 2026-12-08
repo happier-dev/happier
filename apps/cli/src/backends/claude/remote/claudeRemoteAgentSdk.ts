@@ -1,6 +1,7 @@
 import {
     query as agentSdkQuery,
     AbortError as AgentSdkAbortError,
+    type CanUseTool,
     type Query as AgentSdkQueryType,
     type SpawnOptions as AgentSdkSpawnOptions,
     type SpawnedProcess as AgentSdkSpawnedProcess,
@@ -17,8 +18,9 @@ import { PushableAsyncIterable } from '@/utils/PushableAsyncIterable';
 import { recordToolTraceEvent } from '@/agent/tools/trace/toolTrace';
 
 import type { EnhancedMode } from '@/backends/claude/loop';
-import { mapToClaudeMode, resolveClaudeSdkPermissionModeFromEnhancedMode } from '@/backends/claude/utils/permissionMode';
+import { mapToClaudeMode, resolveClaudeSdkPermissionModeFromEnhancedMode, shouldAllowClaudePermissionBypass } from '@/backends/claude/utils/permissionMode';
 import { resolveClaudeSettingSources } from '@/backends/claude/utils/resolveClaudeSettingSources';
+import type { ClaudeRemotePermissionOptions } from '@/backends/claude/utils/permissionHandler';
 import { getDefaultClaudeCodePathForAgentSdk } from '@/backends/claude/sdk/utils';
 import { normalizeAvailableCommands } from '@/agent/acp/commands/publishSlashCommands';
 import type { SessionHookData } from '@/backends/claude/utils/startHookServer';
@@ -36,11 +38,11 @@ import { tryMergeUserMcpConfigArgsIntoHappierMcp } from '@/backends/claude/utils
 import { ensureClaudeJsRuntimeExecutable } from '@/backends/claude/utils/ensureClaudeJsRuntimeExecutable';
 import {
     resolveModeEffortLevelsForModel,
-    buildClaudeUltracodeSettingsJson,
     resolveClaudeEffortForModel,
     resolveClaudeUltracodeForModel,
 } from '@/backends/claude/utils/claudeEffort';
 import { withCurrentHappierSessionId } from '@/agent/runtime/session/currentSessionIdEnv';
+import { resolveClaudeLaunchSettingsOverlayArg } from '@/backends/claude/utils/resolveClaudeLaunchSettingsOverlay';
 
 import type { SDKMessage, SDKSystemMessage, SDKUserMessage } from '@/backends/claude/sdk';
 import { readClaudeMainChainAssistantModelId } from '../sessionModels/readClaudeMainChainAssistantModelId';
@@ -70,9 +72,9 @@ import {
 import { repairClaudeTranscriptAfterInterrupt } from './agentSdk/repairClaudeTranscriptAfterInterrupt';
 import { readNonBlankOpaqueIdentifier } from '@/utils/opaqueIdentifiers';
 import { parseCheckpointsCommand, parseRewindCommand } from './agentSdk/claudeAgentSdkSlashCommands';
+import { completeClaudeRemoteClear } from './localCommands';
 import {
     mapClaudeRateLimitEventToQuotaEvidence,
-    readClaudeRateLimitEventWindows,
     mapClaudeProviderFailureToUsageDetails,
     type NormalizedProviderUsageLimitDetailsV1,
 } from '../connectedServices/mapClaudeRateLimitEventToUsageDetails';
@@ -157,14 +159,7 @@ export async function claudeRemoteAgentSdk(opts: {
         toolName: string,
         input: unknown,
         mode: EnhancedMode,
-        options: {
-            signal: AbortSignal;
-            toolUseId?: string | null;
-            agentId?: string | null;
-            suggestions?: unknown;
-            blockedPath?: string | null;
-            decisionReason?: string | null;
-        },
+        options: ClaudeRemotePermissionOptions,
     ) => Promise<PermissionResult>;
     /** JavaScript runtime to use for spawning Claude Code (default: 'node') */
     jsRuntime?: JsRuntime;
@@ -180,6 +175,8 @@ export async function claudeRemoteAgentSdk(opts: {
     /** Authenticated SDK hooks share the existing workflow observation channel without transcript output. */
     onSessionHook?: (data: SessionHookData) => void;
     onThinkingChange?: (thinking: boolean) => void;
+    /** Capture request-scoped evidence at submission, never while reading queued input ahead. */
+    onBeforeProviderPrompt?: () => void | Promise<void>;
     onProviderPromptStarted?: () => void | Promise<void>;
     onMessage: (message: SDKMessage) => void;
     /** Live provider ingress, before transcript filtering or buffering. */
@@ -193,6 +190,7 @@ export async function claudeRemoteAgentSdk(opts: {
     onSessionReset?: () => void;
     setUserMessageSender?: (sender: ((message: SDKUserMessage) => void) | null) => void;
     onPromptAcceptedByProvider?: ClaudeRemoteProviderPromptAcceptedHandler | null;
+    onHostPromptSubmitted?: ((uuid: string) => void) | null;
     onPromptTransportFailure?: ClaudeRemoteProviderPromptTransportFailureHandler | null;
     /** Exact availability of the SDK streaming-input boundary for the active foreground turn. */
     onInFlightSteerAvailabilityChange?: ((available: boolean) => void) | null;
@@ -208,10 +206,8 @@ export async function claudeRemoteAgentSdk(opts: {
     onCheckpointCaptured?: (checkpointId: string) => void;
     onCapabilities?: (caps: { slashCommands?: string[]; slashCommandDetails?: Array<{ command: string; description?: string }>; models?: unknown[] }) => void;
     onWorkStateSnapshot?: (snapshot: SessionWorkStateV1) => void | Promise<void>;
-    /** `observedWindows`: every window the same event reported, the limited one included. */
     onRateLimitEvent?: (
         details: NormalizedProviderUsageLimitDetailsV1,
-        observedWindows: readonly NormalizedProviderUsageLimitDetailsV1[],
     ) => void | Promise<void>;
     /** Every quota window reported by one rate-limit event; they form one quota snapshot. */
     onQuotaEvidence?: (windows: readonly NormalizedProviderUsageLimitDetailsV1[]) => void | Promise<void>;
@@ -352,6 +348,7 @@ export async function claudeRemoteAgentSdk(opts: {
 
     const promptSettlements = createClaudeRemotePromptSettlementTracker({
         onAccepted: opts.onPromptAcceptedByProvider,
+        onHostPromptSubmitted: opts.onHostPromptSubmitted,
         onTransportFailure: opts.onPromptTransportFailure,
     });
     promptSettlements.track(initial);
@@ -360,9 +357,7 @@ export async function claudeRemoteAgentSdk(opts: {
 
     const specialCommand = parseSpecialCommand(initial.message);
     if (specialCommand.type === 'clear') {
-        opts.onCompletionEvent?.('Context was reset');
-        opts.onSessionReset?.();
-        promptSettlements.accept(initial);
+        await completeClaudeRemoteClear(opts, () => promptSettlements.accept(initial));
         return;
     }
 
@@ -570,14 +565,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
         toolName: string,
         input: unknown,
         resolvedMode: EnhancedMode,
-        options: {
-            signal: AbortSignal;
-            toolUseId?: string | null;
-            agentId?: string | null;
-            suggestions?: unknown;
-            blockedPath?: string | null;
-            decisionReason?: string | null;
-        },
+        options: ClaudeRemotePermissionOptions,
     ): Promise<PermissionResult> => {
         if (!isSidechainSessionHook({ agentId: options.agentId })) opts.onProviderEvent?.();
         const result = await opts.canCallTool(toolName, input, resolvedMode, options);
@@ -610,32 +598,34 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
         return result;
     };
 
-	    const builtHooks = buildClaudeAgentSdkHooks({
-	        cwd: opts.path,
-	        claudeConfigDir,
-	        getMode: () => mode,
-	        onSessionFound: (sessionId, data) => recordSessionFound(sessionId, data as any),
-	        onSessionHook: (data) => {
-	            if (isLivePrimaryClaudeProviderHook(data, latestClaudeSessionId)) opts.onProviderEvent?.();
-	            opts.onSessionHook?.(data);
-	            const activity = readClaudeSessionHookProviderTaskActivity(data);
-	            if (!activity) return;
-	            publishClaudeProviderTaskRuntimeActivity({
-	                ...runtimeActivityEffectParams,
-	                activity,
-	            });
-	        },
-	        canCallTool: (toolName, input, resolvedMode, options) =>
-	            canCallToolWithModeTransitions(toolName, input, resolvedMode, {
-	                signal: options.signal,
-	                toolUseId: options.toolUseId ?? null,
-                agentId: options.agentId ?? null,
-                suggestions: options.suggestions,
-                blockedPath: options.blockedPath ?? null,
-                decisionReason: options.decisionReason ?? null,
-            }),
+    const canUseTool = (
+        toolName: string,
+        input: Record<string, unknown>,
+        options: Parameters<CanUseTool>[2],
+    ): Promise<PermissionResult> => canCallToolWithModeTransitions(toolName, input, mode, {
+        signal: options.signal,
+        toolUseId: options.toolUseID,
+        agentId: options.agentID,
+        suggestions: options.suggestions,
+        blockedPath: options.blockedPath,
+        decisionReason: options.decisionReason,
+        nativePrompt: true,
     });
-    const hooks = builtHooks.hooks as any;
+    const { hooks } = buildClaudeAgentSdkHooks({
+        cwd: opts.path,
+        claudeConfigDir,
+        onSessionFound: (sessionId, data) => recordSessionFound(sessionId, data as SessionHookData),
+        onSessionHook: (data) => {
+            if (isLivePrimaryClaudeProviderHook(data, latestClaudeSessionId)) opts.onProviderEvent?.();
+            opts.onSessionHook?.(data);
+            const activity = readClaudeSessionHookProviderTaskActivity(data);
+            if (!activity) return;
+            publishClaudeProviderTaskRuntimeActivity({
+                ...runtimeActivityEffectParams,
+                activity,
+            });
+        },
+    });
 
     let syntheticUuidCounter = 0;
     const createSyntheticUuid = () => `happier_synth_${process.pid}_${++syntheticUuidCounter}`;
@@ -722,17 +712,25 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             ultracode: mode.ultracode,
             supportedLevels: effortSupportedLevels,
         });
+        const claudeSubprocessEnv = withCurrentHappierSessionId({
+            ...buildClaudeSubprocessEnv({ envOverlay: sessionEnvOverlay }),
+        }, opts.happySessionId ?? '');
         const extraArgs = (() => {
             const out: Record<string, string | null> = Object.create(null);
             out['replay-user-messages'] = null;
             if (debugEnabled) out.debug = debugCategories.length > 0 ? debugCategories.join(',') : null;
             if (verboseEnabled) out.verbose = null;
-            if (resolvedUltracode) out.settings = buildClaudeUltracodeSettingsJson();
+            const settings = resolveClaudeLaunchSettingsOverlayArg({
+                settingsPath: undefined,
+                cwd: opts.path,
+                launchSettings: resolvedUltracode ? { ultracode: true } : {},
+                // The subprocess environment intentionally strips Happier's selection marker.
+                // Resolve launch policy from the runner before that boundary is sanitized.
+                env: { ...process.env, ...sessionEnvOverlay, ...claudeSubprocessEnv },
+            });
+            if (settings) out.settings = settings;
             return Object.keys(out).length > 0 ? out : undefined;
         })();
-        const claudeSubprocessEnv = withCurrentHappierSessionId({
-            ...buildClaudeSubprocessEnv({ envOverlay: sessionEnvOverlay }),
-        }, opts.happySessionId ?? '');
         logClaudeRuntimeAuthEnvDiagnostic({
             logPrefix: 'claudeRemoteAgentSdk',
             sessionId: opts.sessionId ?? null,
@@ -759,7 +757,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             // selected settingSources. Its runtime treats null as the omit sentinel, so use that
             // at this external boundary while continuing to pass explicit non-default modes.
             permissionMode: mappedPermissionMode === 'default' ? null : mappedPermissionMode,
-            allowDangerouslySkipPermissions: true,
+            allowDangerouslySkipPermissions: shouldAllowClaudePermissionBypass(claudeSubprocessEnv),
             ...(resolvedEffort ? { effort: resolvedEffort } : {}),
             model: argOverrides.model ?? mode.model,
             fallbackModel: argOverrides.fallbackModel ?? mode.fallbackModel,
@@ -775,6 +773,10 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             maxThinkingTokens:
                 typeof mode.claudeRemoteMaxThinkingTokens === 'number' ? mode.claudeRemoteMaxThinkingTokens : undefined,
             hooks,
+            ...(typeof advancedOptions?.permissionPromptToolName === 'string'
+                && advancedOptions.permissionPromptToolName.trim().length > 0
+                ? { permissionPromptToolName: advancedOptions.permissionPromptToolName }
+                : { canUseTool }),
             ...(claudeSubscriptionRefreshSelection ? {
                 getOAuthToken: createClaudeSubscriptionAccessTokenRefreshCallback({
                     sessionId: daemonRefreshSessionId,
@@ -799,7 +801,6 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             'maxBudgetUsd',
             'sandbox',
             'additionalDirectories',
-            'permissionPromptToolName',
             'tools',
             'systemPrompt',
             'debug',
@@ -1039,6 +1040,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
     };
 
 	    try {
+            if (initial.pendingProviderAction !== 'steer' && opts.onBeforeProviderPrompt) await opts.onBeforeProviderPrompt();
 	        response = createQuery({
 	            prompt: messages,
 	            options: queryOptions,
@@ -1472,6 +1474,85 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                 signal.addEventListener('abort', () => resolve(ABORTED), { once: true });
             });
 
+        const handleFileCheckpointCommand = async (next: ClaudeRemoteProviderAcceptedPrompt<EnhancedMode>): Promise<boolean> => {
+            const checkpointsCommand = parseCheckpointsCommand(next.message);
+            const rewindCommand = parseRewindCommand(next.message);
+            if (!checkpointsCommand && !rewindCommand) return false;
+
+            promptSettlements.accept(next);
+            if (checkpointsCommand) {
+                if (!enableFileCheckpointing) {
+                    opts.onCompletionEvent?.('No checkpoints are available unless file checkpointing is enabled.');
+                    return true;
+                }
+
+                if (checkpointIds.length === 0) {
+                    opts.onCompletionEvent?.('No checkpoints have been captured yet.');
+                    return true;
+                }
+
+                opts.onCompletionEvent?.(
+                    [
+                        'Available checkpoints (newest first):',
+                        ...checkpointIds
+                            .slice()
+                            .reverse()
+                            .map((id) => `- ${id}`),
+                        '',
+                        'Note: Agent SDK rewind restores files only; it does not rewind the conversation.',
+                        'To rewind: /rewind <checkpoint-id> --confirm',
+                    ].join('\n'),
+                );
+                return true;
+            }
+
+            if (rewindCommand) {
+                if (!enableFileCheckpointing) {
+                    opts.onCompletionEvent?.('Rewind is not available unless file checkpointing is enabled.');
+                    return true;
+                }
+
+                const checkpointId = rewindCommand.checkpointId ?? lastCheckpointId;
+                if (!checkpointId) {
+                    opts.onCompletionEvent?.('No checkpoint id is available yet. Send a normal message first, then try /rewind again.');
+                    return true;
+                }
+
+                if (!rewindCommand.confirmed) {
+                    opts.onCompletionEvent?.(
+                        [
+                            'Rewind is a destructive filesystem operation.',
+                            'It restores files to a previous checkpoint and may discard your local file edits.',
+                            '',
+                            'Important: Agent SDK rewind restores files only; it does not rewind the conversation.',
+                            '',
+                            `To confirm, re-run: /rewind ${checkpointId} --confirm`,
+                        ].join('\n'),
+                    );
+                    return true;
+                }
+
+                const result: unknown = await response.rewindFiles?.(checkpointId, undefined);
+                if (result && typeof result === 'object' && 'canRewind' in result && result.canRewind === false) {
+                    const error = 'error' in result && typeof result.error === 'string' ? result.error : 'Rewind failed';
+                    opts.onCompletionEvent?.(error);
+                    return true;
+                }
+
+                emitMessage({
+                    type: 'system',
+                    subtype: 'happier',
+                    happierTraceMarker: 'checkpoint-rewind',
+                    checkpointId,
+                });
+                recordTraceMarker({ kind: 'checkpoint-rewind', payload: { marker: 'checkpoint-rewind', checkpointId } });
+                opts.onCompletionEvent?.(`Rewound files to checkpoint ${checkpointId}`);
+                return true;
+            }
+
+            return false;
+        };
+
         const scheduleNextMessagePump = () => {
             if (nextMessagePump) return;
 
@@ -1507,90 +1588,17 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                             return;
                         }
 
-                        const checkpointsCommand = parseCheckpointsCommand(next.message);
-                        if (checkpointsCommand) {
-                            if (!enableFileCheckpointing) {
-                                opts.onCompletionEvent?.('No checkpoints are available unless file checkpointing is enabled.');
-                                promptSettlements.accept(next);
-                                continue;
-                            }
-
-                            if (checkpointIds.length === 0) {
-                                opts.onCompletionEvent?.('No checkpoints have been captured yet.');
-                                promptSettlements.accept(next);
-                                continue;
-                            }
-
-                            opts.onCompletionEvent?.(
-                                [
-                                    'Available checkpoints (newest first):',
-                                    ...checkpointIds
-                                        .slice()
-                                        .reverse()
-                                        .map((id) => `- ${id}`),
-                                    '',
-                                    'Note: Agent SDK rewind restores files only; it does not rewind the conversation.',
-                                    'To rewind: /rewind <checkpoint-id> --confirm',
-                                ].join('\n'),
-                            );
-                            promptSettlements.accept(next);
-                            continue;
-                        }
-
-                        const rewindCommand = parseRewindCommand(next.message);
-                        if (rewindCommand) {
-                            if (!enableFileCheckpointing) {
-                                opts.onCompletionEvent?.('Rewind is not available unless file checkpointing is enabled.');
-                                promptSettlements.accept(next);
-                                continue;
-                            }
-
-                            const checkpointId = rewindCommand.checkpointId ?? lastCheckpointId;
-                            if (!checkpointId) {
-                                opts.onCompletionEvent?.('No checkpoint id is available yet. Send a normal message first, then try /rewind again.');
-                                promptSettlements.accept(next);
-                                continue;
-                            }
-
-                            if (!rewindCommand.confirmed) {
-                                opts.onCompletionEvent?.(
-                                    [
-                                        'Rewind is a destructive filesystem operation.',
-                                        'It restores files to a previous checkpoint and may discard your local file edits.',
-                                        '',
-                                        'Important: Agent SDK rewind restores files only; it does not rewind the conversation.',
-                                        '',
-                                        `To confirm, re-run: /rewind ${checkpointId} --confirm`,
-                                    ].join('\n'),
-                                );
-                                promptSettlements.accept(next);
-                                continue;
-                            }
-
-                            promptSettlements.accept(next);
-                            const result = await (response as any).rewindFiles?.(checkpointId, undefined);
-                            if (result && typeof result === 'object' && (result as any).canRewind === false) {
-                                const error = typeof (result as any).error === 'string' ? (result as any).error : 'Rewind failed';
-                                opts.onCompletionEvent?.(error);
-                                continue;
-                            }
-
-                            emitMessage({
-                                type: 'system',
-                                subtype: 'happier',
-                                happierTraceMarker: 'checkpoint-rewind',
-                                checkpointId,
-                            } as any);
-                            recordTraceMarker({ kind: 'checkpoint-rewind', payload: { marker: 'checkpoint-rewind', checkpointId } });
-                            opts.onCompletionEvent?.(`Rewound files to checkpoint ${checkpointId}`);
+                        // A local command read after a result owns a new launcher turn, but an
+                        // explicit action during provider work must not complete that active turn.
+                        const completesLocalTurn = !foregroundTurnInterruptActive;
+                        if (await handleFileCheckpointCommand(next)) {
+                            if (completesLocalTurn) await opts.onReady();
                             continue;
                         }
 
                         const nextSpecial = parseSpecialCommand(next.message);
                         if (nextSpecial.type === 'clear') {
-                            opts.onCompletionEvent?.('Context was reset');
-                            opts.onSessionReset?.();
-                            promptSettlements.accept(next);
+                            await completeClaudeRemoteClear(opts, () => promptSettlements.accept(next));
                             messages.end();
                             try {
                                 response?.close?.();
@@ -1640,6 +1648,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                         }
 
                         if (pendingProviderAction !== 'steer') {
+                            if (opts.onBeforeProviderPrompt) await opts.onBeforeProviderPrompt();
                             resetForegroundTurn();
                         }
                         foregroundTurnInterruptActive = true;
@@ -1843,7 +1852,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
                 }
                 const rateLimitDetails = mapClaudeProviderFailureToUsageDetails(message);
                 if (rateLimitDetails) {
-                    await opts.onRateLimitEvent?.(rateLimitDetails, readClaudeRateLimitEventWindows(message));
+                    await opts.onRateLimitEvent?.(rateLimitDetails);
                 }
             }
             if (inboundType === 'rate_limit_event') {

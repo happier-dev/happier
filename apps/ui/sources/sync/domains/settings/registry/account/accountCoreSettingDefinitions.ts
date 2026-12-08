@@ -26,6 +26,7 @@ import {
     DEFAULT_SESSION_INACTIVE_RESUME_POLICY,
     SESSION_INACTIVE_RESUME_POLICY_VALUES,
 } from '@/sync/domains/session/control/inactiveResumePolicy';
+import { EXTENDED_TERMINAL_HOSTS, RELEASED_ACCOUNT_TERMINAL_HOSTS } from '../../terminalHostValues';
 
 export const SessionListDensitySchema = z.preprocess((raw) => {
     if (raw === 'compact') return 'cozy';
@@ -103,11 +104,17 @@ export const ACCOUNT_CORE_SETTING_DEFINITIONS = defineSettingDefinitions({
         analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'boolean', privacy: 'safe', identityScope: 'person' },
     },
     sessionTerminalHost: {
-        schema: z.enum(['legacy', 'none', 'tmux', 'zellij', 'herdr']),
+        schema: z.enum(['legacy', ...RELEASED_ACCOUNT_TERMINAL_HOSTS]),
         default: 'legacy',
         description: 'Terminal host for new sessions; legacy uses the existing tmux preference',
         storageScope: 'account',
         analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'enum', privacy: 'safe', identityScope: 'person' },
+    },
+    sessionExtendedTerminalHost: {
+        schema: z.enum(EXTENDED_TERMINAL_HOSTS).nullable(),
+        default: null,
+        description: 'Account terminal host for newer hosts, used with the legacy plain-session projection',
+        storageScope: 'account',
     },
     sessionWindowsRemoteSessionLaunchMode: {
         schema: z.enum(['hidden', 'windows_terminal', 'console']),
@@ -292,6 +299,13 @@ export const ACCOUNT_CORE_SETTING_DEFINITIONS = defineSettingDefinitions({
         storageScope: 'account',
         analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'boolean', privacy: 'safe', identityScope: 'person' },
     },
+    sessionListGroupGitWorktreesV1: {
+        schema: z.boolean(),
+        default: true,
+        description: 'Group Git worktrees from the same repository together in the session list',
+        storageScope: 'account',
+        analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'boolean', privacy: 'safe', identityScope: 'person' },
+    },
     sessionListActiveGroupingV1: {
         schema: z.enum(['project', 'date']),
         default: 'project',
@@ -415,6 +429,12 @@ export const ACCOUNT_CORE_SETTING_DEFINITIONS = defineSettingDefinitions({
         description: 'Which provider usage quota window the session composer gauge should prefer',
         storageScope: 'account',
         analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'enum', privacy: 'safe', identityScope: 'person' },
+    },
+    sessionProviderUsageGaugeNumberWindowMode: {
+        schema: z.enum(QUOTA_GAUGE_WINDOW_MODES),
+        default: 'most_constrained',
+        description: 'Quota window for the number inside provider usage rings; missing windows use the most constrained available quota',
+        storageScope: 'account',
     },
     sessionProviderUsageGaugeWindowModes: {
         schema: z.array(z.enum(QUOTA_GAUGE_WINDOW_MODES)).min(1).nullable(),

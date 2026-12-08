@@ -739,6 +739,46 @@ describe.skipIf(!shouldRunTmuxIntegration())('tmux (real) integration tests (opt
         }
     });
 
+    it('launches an owned host outside the ambient tmux server for a macOS executable', async () => {
+        const { createTmuxTerminalHostAdapter } = await import('./adapter');
+        const home = mkShortTempDir('hp-tmux-home-');
+        const ambientRoot = mkShortTempDir('hp-tmux-legacy-');
+        const sessionName = `hp-privacy-${process.pid}-${Date.now()}`;
+        const adapter = createTmuxTerminalHostAdapter({
+            happyHomeDir: home,
+            socketRuntime: { platform: 'darwin', execPath: join(home, 'versions', 'new', 'happier'), uid: process.getuid?.() },
+        });
+        const ambientEnv = { TMUX_TMPDIR: ambientRoot };
+        try {
+            await withCleanTmuxClientEnv(async () => {
+                process.env.TMUX_TMPDIR = ambientRoot;
+                expect(runTmux(['new-session', '-d', '-s', 'legacy', 'sleep 120'], { env: ambientEnv }).status).toBe(0);
+                const handle = await adapter.createOrAttachHost({
+                    sessionName,
+                    workingDirectory: home,
+                    spawnArgv: ['sleep', '120'],
+                    spawnEnv: {},
+                    isolatedEnv: true,
+                });
+                try {
+                    expect(runTmux(['has-session', '-t', `=${sessionName}`], { env: ambientEnv }).status).not.toBe(0);
+                    expect(handle.socketDir).toEqual(expect.any(String));
+                    expect(await adapter.evaluateLiveness(handle)).toMatchObject({ paneAlive: true });
+                } finally {
+                    await adapter.dispose(handle);
+                    if (handle.socketDir && handle.socketDir !== ambientRoot) {
+                        removeIsolatedTmuxTempDir(handle.socketDir);
+                    }
+                }
+                expect(runTmux(['has-session', '-t', '=legacy'], { env: ambientEnv }).status).toBe(0);
+            });
+        } finally {
+            runTmux(['kill-server'], { env: ambientEnv });
+            removeIsolatedTmuxTempDir(ambientRoot);
+            removeIsolatedTmuxTempDir(home);
+        }
+    });
+
     it('TMUX_TMPDIR affects which tmux server commands talk to (regression: PR107 wrong-server assumptions)', async () => {
         const dir = mkdtempSync(join(tmpdir(), 'happier-cli-tmux-it-'));
         // IMPORTANT: keep the socket path short to avoid unix domain socket length limits (common on macOS).

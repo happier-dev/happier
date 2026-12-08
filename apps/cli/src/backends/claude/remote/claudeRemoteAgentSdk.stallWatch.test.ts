@@ -4,7 +4,7 @@ import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import type { Query, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { Options, Query, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { expect, it, vi } from 'vitest';
 
 import { createDeferred } from '@/testkit/async/deferred';
@@ -14,7 +14,6 @@ import type { TurnStallNotice } from '@/agent/runtime/session/turn/stallWatch';
 import { claudeRemoteAgentSdk } from './claudeRemoteAgentSdk';
 import { makeMode } from './claudeRemoteAgentSdk.testkit';
 
-type PermissionHook = (input: unknown, toolUseId: string | undefined, options: { signal?: AbortSignal }) => Promise<unknown>;
 type ObservationHook = (input: unknown) => Promise<unknown>;
 
 it('observes a main permission request before its decision and excludes replayed or sidechain hooks', async () => {
@@ -40,28 +39,27 @@ it('observes a main permission request before its decision and excludes replayed
             },
             onReady() {}, onSessionFound() {}, onMessage() {},
             onProviderEvent: () => lifecycle.observeProviderTurnEvent(),
-            createQuery: ({ options }) => {
-                // Only the external SDK's hook registration shape is asserted at this boundary.
+            createQuery: ({ options }: { options?: Options }) => {
                 const hooks = options?.hooks as {
-                    PermissionRequest: Array<{ hooks: PermissionHook[] }>;
                     PostToolUse: Array<{ hooks: ObservationHook[] }>;
                 };
                 const query: Pick<Query, typeof Symbol.asyncIterator | 'close' | 'setPermissionMode' | 'setModel' | 'setMaxThinkingTokens' | 'supportedCommands' | 'supportedModels'> = {
                     async *[Symbol.asyncIterator]() {
                         yield { type: 'system', subtype: 'init', session_id: 'native-main' } as SDKMessage;
                         await vi.advanceTimersByTimeAsync(75);
-                        const pending = hooks.PermissionRequest[0]!.hooks[0]!({
-                            hook_event_name: 'PermissionRequest', session_id: 'native-main', tool_name: 'Bash', tool_input: {},
-                        }, 'permission-1', { signal: new AbortController().signal });
+                        const canUseTool = options!.canUseTool!;
+                        const pending = canUseTool('Bash', {}, {
+                            toolUseID: 'permission-1', signal: new AbortController().signal,
+                        });
                         await vi.advanceTimersByTimeAsync(99);
                         expect(notices).toEqual([]);
                         await vi.advanceTimersByTimeAsync(1);
                         expect(notices).toMatchObject([{ lastEventAgeMs: 100 }]);
                         resolveDecision({ behavior: 'allow', updatedInput: {} });
                         await pending;
-                        await hooks.PermissionRequest[0]!.hooks[0]!({
-                            hook_event_name: 'PermissionRequest', session_id: 'native-main', tool_name: 'Bash', tool_input: {}, agent_id: 'child',
-                        }, 'permission-child', { signal: new AbortController().signal });
+                        await canUseTool('Bash', {}, {
+                            toolUseID: 'permission-child', agentID: 'child', signal: new AbortController().signal,
+                        });
                         await hooks.PostToolUse[0]!.hooks[0]!({ hook_event_name: 'PostToolUse', session_id: 'native-main', agent_id: 'child' });
                         await hooks.PostToolUse[0]!.hooks[0]!({ hook_event_name: 'PostToolUse', session_id: 'native-main', isReplay: true });
                         await vi.advanceTimersByTimeAsync(100);

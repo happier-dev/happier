@@ -1,4 +1,4 @@
-import type { ClaudeScreenState } from './screenState';
+import { CLAUDE_WORKSPACE_TRUST_LABELS, type ClaudeScreenState } from './screenState';
 import type { StructuredQuestionLike } from '@happier-dev/protocol';
 import type { ClaudeNativePermissionPresentation } from './nativePermissionScreen';
 
@@ -31,7 +31,7 @@ export type ClaudeUnifiedDialogDetectorStateKey =
   | 'effortChangeDialogVisible'
   | 'trustFolderPromptVisible';
 
-export type ClaudeUnifiedDialogOwner = 'slash_controls' | 'resume_startup';
+export type ClaudeUnifiedDialogOwner = 'slash_controls' | 'resume_startup' | 'prompt_injection';
 
 export type ClaudeUnifiedDialogOwnerRegistration = Readonly<{
   kind: ClaudeUnifiedDialogOwner;
@@ -138,16 +138,15 @@ function option(
 
 function resolveSelectionAnswer(
   state: ClaudeScreenState,
-  fallbackText: string,
+  fallbackText: string | null,
   matchers: readonly RegExp[],
 ): ClaudeUnifiedDialogOption['answer'] {
   const presentation = state.visibleDialogSelection;
-  if (!presentation) return { kind: 'literal', text: fallbackText };
-  const matches = presentation.options.filter((candidate) => (
+  const matches = presentation?.options.filter((candidate) => (
     matchers.some((matcher) => matcher.test(candidate.label.trim()))
   ));
-  if (matches.length !== 1) {
-    return presentation.kind === 'indexed'
+  if (!presentation || matches?.length !== 1) {
+    return fallbackText !== null && presentation?.kind !== 'focused'
       ? { kind: 'literal', text: fallbackText }
       : { kind: 'unavailable' };
   }
@@ -191,7 +190,7 @@ export const CLAUDE_UNIFIED_RECOGNIZED_DIALOG_REGISTRY: readonly ClaudeUnifiedRe
   {
     dialogId: 'usage_limit',
     detectorStateKey: 'usageLimitDialogVisible',
-    owner: null,
+    owner: { kind: 'prompt_injection', controlKeys: [] },
     questionId: 'claudeUnifiedTerminalUsageLimit',
     requestReason: 'claude_unified_terminal_usage_limit',
     header: 'Claude usage limit',
@@ -293,24 +292,29 @@ export const CLAUDE_UNIFIED_RECOGNIZED_DIALOG_REGISTRY: readonly ClaudeUnifiedRe
     requestReason: 'claude_unified_terminal_trust_folder',
     header: 'Trust this folder',
     question: 'Claude needs your permission to trust and run code from this folder.',
-    options: (state) => [
-      option('trust_once', 'Trust and proceed', 'Trust this workspace for this prompt.', resolveSelectionAnswer(state, '1', [/^yes\b.*(?:trust|proceed)/iu])),
-      option(
-        'always_trust_happier_workspaces',
-        'Always trust Happier workspaces',
-        'Trust this prompt and remember the choice for future Claude workspaces opened by Happier.',
-        resolveSelectionAnswer(state, '1', [/^yes\b.*(?:trust|proceed)/iu]),
-        { settingId: 'claudeUnifiedTerminalWorkspaceTrust', value: 'always_trust_happier_workspaces' },
-      ),
-      option('reject_once', 'Do not trust', 'Reject this workspace for this prompt.', resolveSelectionAnswer(state, '2', [/^no\b.*exit/iu])),
-      option(
-        'always_reject_happier_workspaces',
-        'Always reject Happier workspaces',
-        'Reject this prompt and remember the choice for future Claude workspaces opened by Happier.',
-        resolveSelectionAnswer(state, '2', [/^no\b.*exit/iu]),
-        { settingId: 'claudeUnifiedTerminalWorkspaceTrust', value: 'always_reject_happier_workspaces' },
-      ),
-    ],
+    options: (state) => {
+      const accept = resolveSelectionAnswer(state, null, [CLAUDE_WORKSPACE_TRUST_LABELS.accept]);
+      const reject = resolveSelectionAnswer(state, null, [CLAUDE_WORKSPACE_TRUST_LABELS.reject]);
+      if (accept.kind === 'unavailable' || reject.kind === 'unavailable') return [];
+      return [
+        option('trust_once', 'Trust and proceed', 'Trust this workspace for this prompt.', accept),
+        option(
+          'always_trust_happier_workspaces',
+          'Always trust Happier workspaces',
+          'Trust this prompt and remember the choice for future Claude workspaces opened by Happier.',
+          accept,
+          { settingId: 'claudeUnifiedTerminalWorkspaceTrust', value: 'always_trust_happier_workspaces' },
+        ),
+        option('reject_once', 'Do not trust', 'Reject this workspace for this prompt.', reject),
+        option(
+          'always_reject_happier_workspaces',
+          'Always reject Happier workspaces',
+          'Reject this prompt and remember the choice for future Claude workspaces opened by Happier.',
+          reject,
+          { settingId: 'claudeUnifiedTerminalWorkspaceTrust', value: 'always_reject_happier_workspaces' },
+        ),
+      ];
+    },
   },
 ]);
 
@@ -360,6 +364,8 @@ export function resolveClaudeUnifiedRegisteredDialogOption(
 export function resolveClaudeUnifiedVisibleDialog(state: ClaudeScreenState): ClaudeUnifiedVisibleDialog | null {
   for (const entry of CLAUDE_UNIFIED_RECOGNIZED_DIALOG_REGISTRY) {
     if (!isClaudeUnifiedRegisteredDialogVisible(state, entry)) continue;
+    const options = entry.options(state);
+    if (entry.dialogId === 'trust_folder' && options.length === 0) return CLAUDE_UNIFIED_UNRECOGNIZED_DIALOG_NOTICE;
     return {
       kind: 'recognized',
       dialogId: entry.dialogId,
@@ -369,7 +375,7 @@ export function resolveClaudeUnifiedVisibleDialog(state: ClaudeScreenState): Cla
       requestReason: entry.requestReason,
       header: entry.header,
       question: entry.question,
-      options: entry.options(state),
+      options,
     };
   }
   if (state.unrecognizedConfirmationDialogVisible) {
@@ -470,7 +476,14 @@ export function getClaudeUnifiedDialogIdentity(dialog: ClaudeUnifiedVisibleDialo
       dialogId: dialog.dialogId, occurrenceId: dialog.occurrenceId,
       toolName: dialog.toolName, toolInput: dialog.toolInput,
       ...(dialog.dialogId === 'tool_permission'
-        ? { context: dialog.permissionPresentation?.context, options: dialog.options }
+        ? {
+          // Claude's unattended safety countdown changes the display, not the permission.
+          context: dialog.permissionPresentation?.context.replace(
+            /(Claude\s+Code\s+will\s+automatically\s+block\s+this\s+request\s+in\s+)\d+:\d{2}(,)/u,
+            '$1<countdown>$2',
+          ),
+          options: dialog.options,
+        }
         : {}),
     });
   }

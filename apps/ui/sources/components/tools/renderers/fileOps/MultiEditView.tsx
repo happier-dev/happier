@@ -109,7 +109,8 @@ const styles = StyleSheet.create((theme) => ({
     },
     replaceAllText: {
         fontSize: 12,
-        color: theme.colors.button.primary.tint,
+        // Surface ink inverts with the accent fill; the primary-button ink stays light in the dark theme.
+        color: theme.colors.surface.base,
         fontWeight: '600',
     },
     separator: {

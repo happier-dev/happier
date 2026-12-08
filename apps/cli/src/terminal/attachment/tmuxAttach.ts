@@ -8,7 +8,7 @@ import { createTmuxSingleWindowAttachPlan } from './tmuxSingleWindowAttachPlan';
 import type { TerminalAttachmentInfo } from './terminalAttachmentInfo';
 import { fail } from '@happier-dev/cli-common/output';
 
-function spawnTmux(params: {
+export function spawnTmux(params: {
   args: string[];
   env: NodeJS.ProcessEnv;
   stdio: 'inherit' | 'ignore';
@@ -25,7 +25,7 @@ function spawnTmux(params: {
   });
 }
 
-type SpawnTmuxFn = typeof spawnTmux;
+export type SpawnTmuxFn = typeof spawnTmux;
 
 export async function runTmuxAttach(params: {
   sessionId: string;
@@ -38,6 +38,7 @@ export async function runTmuxAttach(params: {
   currentTmuxSocketPath?: string | null;
   processId?: number;
   nowMs?: number;
+  env?: NodeJS.ProcessEnv;
 }>): Promise<number> {
   const isTmuxAvailableFn = deps?.isTmuxAvailableFn ?? isTmuxAvailable;
   if (!(await isTmuxAvailableFn())) {
@@ -45,11 +46,12 @@ export async function runTmuxAttach(params: {
     return 1;
   }
 
-  const insideTmux = deps?.insideTmux ?? Boolean(process.env.TMUX);
+  const callerEnv = deps?.env ?? process.env;
+  const insideTmux = deps?.insideTmux ?? Boolean(callerEnv.TMUX);
   const currentTmuxSocketPath = deps && Object.prototype.hasOwnProperty.call(deps, 'currentTmuxSocketPath')
     ? deps.currentTmuxSocketPath
-    : typeof process.env.TMUX === 'string'
-      ? process.env.TMUX.split(',')[0]?.trim() || null
+    : typeof callerEnv.TMUX === 'string'
+      ? callerEnv.TMUX.split(',')[0]?.trim() || null
       : null;
   const plan = createTerminalAttachPlan({
     terminal: params.terminal,
@@ -66,33 +68,30 @@ export async function runTmuxAttach(params: {
     return 1;
   }
 
-  const env: NodeJS.ProcessEnv = { ...process.env, ...plan.tmuxCommandEnv };
+  const env: NodeJS.ProcessEnv = { ...callerEnv, ...plan.tmuxCommandEnv };
   if (plan.shouldUnsetTmuxEnv) {
     delete env.TMUX;
     delete env.TMUX_PANE;
   }
   const spawnTmuxFn = deps?.spawnTmuxFn ?? spawnTmux;
 
-  const selectExit = await spawnTmuxFn({
-    args: plan.selectWindowArgs,
-    env,
-    stdio: 'ignore',
-  });
+  const runTmux = (args: string[], stdio: 'inherit' | 'ignore') =>
+    spawnTmuxFn({ args: [...(plan.serverArgs ?? []), ...args], env, stdio });
 
-  if (selectExit !== 0) {
-    console.error(fail(`Failed to select tmux window (${plan.target}).`));
-    return selectExit;
+  if (plan.selectWindowArgs) {
+    const selectExit = await runTmux(plan.selectWindowArgs, 'ignore');
+    if (selectExit !== 0) {
+      console.error(fail(`Failed to select tmux window (${plan.target}).`));
+      return selectExit;
+    }
   }
 
   if (params.refreshRemoteControl === true) {
-    await spawnTmuxFn({
-      args: ['send-keys', '-t', plan.target, 'C-l'],
-      env,
-      stdio: 'ignore',
-    });
+    await runTmux(['send-keys', '-t', plan.target, 'C-l'], 'ignore');
   }
 
   if (!plan.shouldAttach) return 0;
+  if (plan.directAttachStdio) return await runTmux(plan.attachSessionArgs, plan.directAttachStdio);
 
   const singleWindowAttachPlan = createTmuxSingleWindowAttachPlan({
     sessionId: params.sessionId,

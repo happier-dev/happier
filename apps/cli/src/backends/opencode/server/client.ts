@@ -9,7 +9,11 @@ import {
   parseOpenCodeBrokerSelections,
 } from '@/backends/opencode/brokerPlugin';
 
-import { resolveOpenCodeServerAuthHeadersFromEnv } from './openCodeServerAuth';
+import {
+  resolveOpenCodeServerAuthHeaders,
+  resolveOpenCodeServerAuthHeadersFromEnv,
+  type OpenCodeServerAuthCredential,
+} from './openCodeServerAuth';
 import { subscribeSseJson } from './openCodeSse';
 import type { OpenCodeGlobalEvent, OpenCodeModelRef, OpenCodeSession } from './types';
 import { waitForOpenCodeServerHealth } from './waitForOpenCodeServerHealth';
@@ -127,9 +131,8 @@ async function fetchOpenCodeJson<T>(params: {
     : null;
   timer?.unref?.();
 
-  let response: Response;
   try {
-    response = await fetch(params.url, {
+    const response = await fetch(params.url, {
       method: params.method,
       headers: {
         ...params.headers,
@@ -140,6 +143,16 @@ async function fetchOpenCodeJson<T>(params: {
         ? { signal: ctrl && params.signal ? AbortSignal.any([ctrl.signal, params.signal]) : (ctrl?.signal ?? params.signal) }
         : {}),
     });
+    if (!response.ok) {
+      // Provider error bodies can echo prompt content or credentials. Keep request diagnostics to
+      // method, redacted URL, and HTTP status; do not deserialize or log the response body.
+      void response.body?.cancel().catch(() => {});
+      throw new Error(
+        `OpenCode HTTP ${params.method} ${redactOpenCodeUrlForError(params.url)} failed: ${response.status} ${response.statusText}`
+      );
+    }
+    if (response.status === 204) return undefined as unknown as T;
+    return (await response.json()) as T;
   } catch (error) {
     if (timedOut && timeoutMs) {
       throw new Error(`OpenCode HTTP ${params.method} ${redactOpenCodeUrlForError(params.url)} timed out after ${timeoutMs}ms`);
@@ -148,16 +161,6 @@ async function fetchOpenCodeJson<T>(params: {
   } finally {
     if (timer) clearTimeout(timer);
   }
-  if (!response.ok) {
-    // Provider error bodies can echo prompt content or credentials. Keep request diagnostics to
-    // method, redacted URL, and HTTP status; do not deserialize or log the response body.
-    void response.body?.cancel().catch(() => {});
-    throw new Error(
-      `OpenCode HTTP ${params.method} ${redactOpenCodeUrlForError(params.url)} failed: ${response.status} ${response.statusText}`
-    );
-  }
-  if (response.status === 204) return undefined as unknown as T;
-  return (await response.json()) as T;
 }
 
 type ManagedServerTransportFailureKind =
@@ -307,6 +310,7 @@ export type OpenCodeServerRuntimeClient = Readonly<{
   sessionSetModel: (opts: { sessionId: string; model?: OpenCodeModelRef; variant?: string }) => Promise<void>;
   /** V2 durably selects the native session agent; V1 keeps its prompt-owned selection. */
   sessionSetAgent: (opts: { sessionId: string; agent: string }) => Promise<void>;
+  sessionMessageGet: (opts: { sessionId: string; messageId: string; signal?: AbortSignal }) => Promise<unknown>;
   sessionMessagesList: (opts: { sessionId: string }) => Promise<unknown[]>;
   /** Raw provider envelope reserved for fail-closed authoritative inventory readers. */
   sessionMessagesListRaw?: (opts: { sessionId: string }) => Promise<unknown>;
@@ -642,15 +646,17 @@ async function createOpenCodeServerRuntimeClientUnderLock(
   const probeHealth = async (
     candidateBaseUrl: string,
     apiGeneration: 'auto' | 'v2' = 'auto',
+    auth?: OpenCodeServerAuthCredential | null,
   ): Promise<boolean> => {
     try {
+      const probeHeaders = auth === undefined ? headers : resolveOpenCodeServerAuthHeaders(auth);
       const probeTimeoutMs = httpTimeoutMs ? Math.min(2_000, httpTimeoutMs) : 900;
       const paths = apiGeneration === 'v2'
           ? OPEN_CODE_V2_READINESS_PATHS
           : OPEN_CODE_AUTO_READINESS_PATHS;
       for (const path of paths) {
         const body = await fetchJson<unknown>({
-          url: buildUrl(candidateBaseUrl, path), method: 'GET', headers, timeoutMs: probeTimeoutMs,
+          url: buildUrl(candidateBaseUrl, path), method: 'GET', headers: probeHeaders, timeoutMs: probeTimeoutMs,
         }).catch(() => null);
         if (isOpenCodeServerReadyResponse(path, body)) return true;
       }
@@ -1131,6 +1137,17 @@ async function createOpenCodeServerRuntimeClientUnderLock(
         return { api, raw };
       });
       return api.kind === 'v2' ? normalizeOpenCodeV2Session(readWrappedOpenCodeV2Data(raw)) : raw as OpenCodeSession;
+    },
+    sessionMessageGet: async ({ sessionId, messageId, signal }) => {
+      if ((await ensureApiGeneration()).kind !== 'v2') return null;
+      const raw = await fetchJson<unknown>({
+        url: buildUrl(baseUrl, `/api/session/${encodeURIComponent(sessionId)}/message/${encodeURIComponent(messageId)}`),
+        method: 'GET',
+        headers,
+        timeoutMs: httpTimeoutMs,
+        signal,
+      });
+      return normalizeOpenCodeV2Message(readWrappedOpenCodeV2Data(raw), sessionId);
     },
     sessionMessagesList: async ({ sessionId }) => {
       const raw = await fetchSessionMessagesListRaw(sessionId);

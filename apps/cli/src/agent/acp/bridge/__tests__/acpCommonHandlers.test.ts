@@ -89,19 +89,19 @@ describe('forwardAcpPermissionRequest', () => {
 
     const msg = {
       type: 'permission-request',
-      id: 'read_file-1',
-      reason: 'read',
+      id: 'edit_file-1',
+      reason: 'edit',
       payload: {
-        toolName: 'read',
-        input: { locations: [{ path: '/tmp/x' }] },
-        toolCall: { kind: 'read', title: 'ignored' },
+        toolName: 'edit',
+        input: { file_path: '/tmp/x', old_string: 'before', new_string: 'after' },
+        toolCall: { kind: 'edit', locations: [{ path: '/tmp/x' }] },
       },
     } as any;
 
     forwardAcpPermissionRequest({ msg, session, agent: 'gemini' as any });
 
     const [, message] = sendAgentMessage.mock.calls[0];
-    expect((message as any).options.input).toEqual({ locations: [{ path: '/tmp/x' }] });
+    expect(message.options.input).toEqual({ file_path: '/tmp/x', old_string: 'before', new_string: 'after' });
   });
 });
 

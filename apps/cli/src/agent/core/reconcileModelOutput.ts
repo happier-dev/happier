@@ -15,8 +15,22 @@ export function resetModelOutputSegment(state: ModelOutputReconciliationState): 
   state.segmentText = '';
 }
 
-export function isModelOutputSegmentBoundary(msg: AgentMessage): boolean {
+/**
+ * Whether `msg` ends the current assistant segment. Streamed reasoning after visible text starts a
+ * new model step, so the reply that follows is a new row; an authoritative reasoning snapshot only
+ * restates the current message and never splits it.
+ */
+export function isModelOutputSegmentBoundary(
+  msg: AgentMessage,
+  state: Pick<ModelOutputReconciliationState, 'segmentText'>,
+): boolean {
   switch (msg.type) {
+    case 'event': {
+      if (msg.name !== 'thinking' || !state.segmentText) return false;
+      const payload = msg.payload;
+      const text = payload && typeof payload === 'object' ? (payload as { text?: unknown }).text : undefined;
+      return typeof text === 'string' && text.length > 0;
+    }
     case 'tool-call':
     case 'tool-result':
     case 'fs-edit':

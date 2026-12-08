@@ -19,11 +19,13 @@ import {
     SESSION_ACTION_SET_APPEARANCE_COLOR_ID,
     SESSION_ACTION_SET_ATTENTION_STANDING_ID,
     SESSION_ACTION_STOP_ID,
+    SESSION_ACTION_UNARCHIVE_ID,
     resolveAttentionStandingFromSessionActionId,
     resolveManualReadStateFromSessionActionId,
     SESSION_ACTION_UNPIN_ID,
 } from '@/components/sessions/actions/sessionActionIds';
 import { createSessionActionDropdownItem } from '@/components/sessions/actions/sessionActionPresentation';
+import { promptToRenameSession } from '@/components/sessions/actions/promptToRenameSession';
 import type { SessionActionTarget } from '@/components/sessions/actions/sessionActionTypes';
 import type { SessionReminderPresentation } from '@/sync/domains/session/organization/attentionStanding';
 
@@ -202,28 +204,10 @@ export function useSessionRowActionMenu(params: Readonly<{
         performArchiveMutation();
     }, [performArchiveMutation]);
 
-    const handleRenameSession = React.useCallback(async () => {
-        const newName = await Modal.prompt(
-            t('sessionInfo.renameSession'),
-            undefined,
-            {
-                defaultValue: params.sessionName,
-                placeholder: t('sessionInfo.renameSessionPlaceholder'),
-                confirmText: t('common.save'),
-                cancelText: t('common.cancel'),
-            },
-        );
-        if (!newName?.trim()) return;
-        try {
-            await executeSessionAction({
-                actionId: SESSION_ACTION_RENAME_ID,
-                target,
-                input: { title: newName },
-            });
-        } catch (error) {
-            showActionError(error);
-        }
-    }, [params.sessionName, target]);
+    const handleRenameSession = React.useCallback(
+        () => promptToRenameSession(target, params.sessionName),
+        [params.sessionName, target],
+    );
 
     const handleReadStateAction = React.useCallback(async (targetState: 'read' | 'unread') => {
         try {
@@ -382,6 +366,13 @@ export function useSessionRowActionMenu(params: Readonly<{
                 break;
             case SESSION_ACTION_ARCHIVE_ID:
                 await confirmArchiveSession();
+                break;
+            case SESSION_ACTION_UNARCHIVE_ID:
+                try {
+                    await executeSessionAction({ actionId: SESSION_ACTION_UNARCHIVE_ID, target });
+                } catch (error) {
+                    showActionError(error);
+                }
                 break;
             case SESSION_ACTION_DELETE_ID:
                 try {

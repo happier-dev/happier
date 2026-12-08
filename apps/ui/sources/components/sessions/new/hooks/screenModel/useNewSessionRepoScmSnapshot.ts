@@ -6,6 +6,7 @@ import {
     scmRepositoryService,
 } from '@/scm/scmRepositoryService';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
+import { readNonBlankPath } from '@/utils/path/pathUtils';
 
 import { pathBelongsToRepo } from './worktreePathComparison';
 
@@ -33,7 +34,7 @@ export function useNewSessionRepoScmSnapshot(input: Readonly<{
 }>): ScmWorkingSnapshot | null {
     const [snapshot, setSnapshot] = React.useState<ScmWorkingSnapshot | null>(() => {
         const machineId = input.machineId?.trim() ?? '';
-        const path = input.path.trim();
+        const path = readNonBlankPath(input.path);
         if (!machineId || !path) return null;
         const light = scmRepositoryService.readCachedSnapshotForMachinePath({
             machineId,
@@ -49,7 +50,7 @@ export function useNewSessionRepoScmSnapshot(input: Readonly<{
 
     const refreshSnapshot = React.useCallback(() => {
         const machineId = input.machineId?.trim() ?? '';
-        const path = input.path.trim();
+        const path = readNonBlankPath(input.path);
         if (!machineId || !path) {
             setSnapshot(null);
             return () => {};

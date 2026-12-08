@@ -27,10 +27,10 @@ function throwUnsupportedResponse(method: string): never {
 
 export async function machineMcpServersDetect(
     machineId: string,
-    input: Omit<DaemonMcpServersDetectRequest, 'machineId'>,
+    input: Omit<DaemonMcpServersDetectRequest, 'machineId' | 'supportsExplicitWorkspaceRoot'>,
     opts?: MachineMcpServersOpts,
 ): Promise<DaemonMcpServersDetectResponse> {
-    const payload = DaemonMcpServersDetectRequestSchema.parse({ ...input, machineId });
+    const payload = DaemonMcpServersDetectRequestSchema.parse({ ...input, machineId, supportsExplicitWorkspaceRoot: true });
     const response = await machineRpcWithServerScope<unknown, DaemonMcpServersDetectRequest>({
         machineId,
         serverId: opts?.serverId,

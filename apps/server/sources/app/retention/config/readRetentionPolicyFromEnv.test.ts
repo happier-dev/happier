@@ -47,6 +47,16 @@ describe('retention/readRetentionPolicyFromEnv', () => {
         });
     });
 
+    it('parses an explicit dry-run setting and validates an optional start timestamp', () => {
+        const startsAt = '2026-12-31T00:00:00.000Z';
+        expect(readRetentionPolicyFromEnv({
+            HAPPIER_SERVER_RETENTION__DRY_RUN: 'false',
+            HAPPIER_SERVER_RETENTION__STARTS_AT: startsAt,
+        })).toMatchObject({ dryRun: false, startsAt: Date.parse(startsAt), noticeDays: 7 });
+        expect(() => readRetentionPolicyFromEnv({ HAPPIER_SERVER_RETENTION__STARTS_AT: 'tomorrow' }))
+            .toThrow('HAPPIER_SERVER_RETENTION__STARTS_AT');
+    });
+
     it('parses finite retention policies from env', () => {
         const policy = readRetentionPolicyFromEnv({
             HAPPIER_SERVER_RETENTION__ENABLED: 'true',
@@ -84,6 +94,13 @@ describe('retention/readRetentionPolicyFromEnv', () => {
                 voiceSessionLeases: { mode: 'delete_older_than', days: 7 },
             },
         });
+    });
+
+    it('parses cloud-copy removal as a distinct finite session policy', () => {
+        expect(readRetentionPolicyFromEnv({
+            HAPPIER_SERVER_RETENTION__SESSIONS__MODE: 'remove_cloud_copy',
+            HAPPIER_SERVER_RETENTION__SESSIONS__INACTIVITY_DAYS: '30',
+        }).domains.sessions).toEqual({ mode: 'remove_cloud_copy', inactivityDays: 30 });
     });
 
     it('throws when a finite retention mode is missing its day value', () => {

@@ -23,6 +23,18 @@ function resolveCliBuildVersion(env = process.env) {
   return normalizeCliBuildVersion(env?.HAPPIER_CLI_BUILD_VERSION);
 }
 
+function resolvePackageJsonBuildVersion(packageJsonPath) {
+  try {
+    return normalizeCliBuildVersion(
+      JSON.parse(readFileSync(packageJsonPath, 'utf8'))?.version,
+    );
+  } catch {
+    // An unreadable or malformed version leaves the manifest unstamped; the
+    // daemon then falls back to its running version and does not self-restart.
+    return '';
+  }
+}
+
 async function reclaimAbandonedCliBuildDirs(packageRoot, activeOutputDir) {
   const activeOutputPath = resolve(packageRoot, activeOutputDir);
   const entries = await readdir(packageRoot, { withFileTypes: true });
@@ -212,6 +224,7 @@ async function buildCliDistUnlocked(options = {}) {
       cwd: immutableSource.packageRoot,
       env,
     });
+    const effectiveBuildVersion = resolvePackageJsonBuildVersion(immutableSource.packageJsonPath);
     runPkgrollBuildImpl({
       packageJsonPath: immutableSource.packageJsonPath,
       outputDir,
@@ -228,7 +241,7 @@ async function buildCliDistUnlocked(options = {}) {
       packageRoot,
       stagingDir: resolvedOutputDir,
       expectedCurrentFingerprint,
-      ...(buildVersion ? { buildVersion } : {}),
+      ...(effectiveBuildVersion ? { buildVersion: effectiveBuildVersion } : {}),
     });
     return {
       outputDir: resolve(packageRoot, 'dist'),

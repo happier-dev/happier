@@ -5,6 +5,7 @@ import {
   ConnectedServiceQuotaSourceV1Schema,
   type ConnectedServiceQuotaSnapshotV1,
   type ProviderAccountUsageConfidenceV1,
+  type ProviderAccountUsageDiagnosticV1,
   type ProviderAccountUsageRecordKeyV1,
   type ProviderAccountUsageSourceV1,
   type ProviderAccountUsageSnapshotV1,
@@ -29,6 +30,11 @@ function mapQuotaSourceToUsageSource(source: ConnectedServiceQuotaSnapshotV1['so
   return mapped[normalized];
 }
 
+/** Whether a quota observation came from a live session's runtime (in-band events), not a Happier read. */
+export function isRuntimeConnectedServiceQuotaSource(source: ConnectedServiceQuotaSnapshotV1['source']): boolean {
+  return mapQuotaSourceToUsageSource(source) === 'runtimeSignal';
+}
+
 function mapQuotaConfidenceToUsageConfidence(
   confidence: ConnectedServiceQuotaSnapshotV1['confidence'],
 ): ProviderAccountUsageConfidenceV1 {
@@ -42,6 +48,7 @@ export function buildProviderAccountUsageSnapshotFromConnectedServiceQuotaObserv
   snapshot: ConnectedServiceQuotaSnapshotV1;
   observedAtMs?: number;
   sourceProviderAccountId?: string | null;
+  refreshError?: ProviderAccountUsageDiagnosticV1;
 }>): ProviderAccountUsageSnapshotV1 {
   const snapshot = input.snapshot;
   const providerId = (snapshot.providerId ?? snapshot.serviceId).trim();
@@ -76,7 +83,8 @@ export function buildProviderAccountUsageSnapshotFromConnectedServiceQuotaObserv
     staleAfterMs: snapshot.staleAfterMs,
     source: mapQuotaSourceToUsageSource(snapshot.source),
     confidence: mapQuotaConfidenceToUsageConfidence(snapshot.confidence),
-    state: snapshot.confidence === 'stale'
+    ...(input.refreshError ? { diagnostics: [input.refreshError] } : {}),
+    state: input.refreshError ? 'error_last_known_good' : snapshot.confidence === 'stale'
       ? 'stale_data'
       : snapshot.meters.length > 0
         ? 'loaded_data'

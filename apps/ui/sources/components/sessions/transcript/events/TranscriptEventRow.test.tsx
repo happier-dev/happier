@@ -1,8 +1,10 @@
 import { StyleSheet } from 'react-native';
+import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
-import { renderScreen } from '@/dev/testkit';
+import { createSessionFixture, renderScreen } from '@/dev/testkit';
+import { storage } from '@/sync/domains/state/storage';
 import { rawRecordSchema, type AgentEvent } from '@/sync/typesRaw/schemas';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
@@ -14,7 +16,21 @@ const eventRowMocks = vi.hoisted(() => ({
     actionExecute: vi.fn(),
     modalAlert: vi.fn(),
     modalConfirm: vi.fn(),
+    modalShow: vi.fn(),
+    openExternalUrl: vi.fn(),
 }));
+
+vi.mock('@/utils/url/openExternalUrl', () => ({
+    openExternalUrl: (...args: unknown[]) => eventRowMocks.openExternalUrl(...args),
+}));
+
+const terminalDraftSession = createSessionFixture({
+    active: true,
+    agentState: {
+        controlledByUser: false,
+        capabilities: { terminalComposerDraftPresent: true, terminalComposerClearSupported: true },
+    },
+});
 
 vi.mock('@/sync/ops/actions/defaultActionExecutor', () => ({
     createDefaultActionExecutor: () => ({
@@ -26,6 +42,7 @@ vi.mock('@/modal', () => ({
     Modal: {
         alert: (...args: unknown[]) => eventRowMocks.modalAlert(...args),
         confirm: (...args: unknown[]) => eventRowMocks.modalConfirm(...args),
+        show: (...args: unknown[]) => eventRowMocks.modalShow(...args),
     },
 }));
 
@@ -65,56 +82,133 @@ describe('TranscriptEventRow', () => {
         expect(screen.findAllByType(Text).some((node) => node.props.children === message)).toBe(true);
     });
 
+    it('offers a notice\'s link as a labelled action instead of the raw URL', async () => {
+        const url = 'https://accounts.google.com/signin/continue?plt=abc';
+        const prose = 'Google needs to verify this Antigravity account before it can be used. Verify it, then resend your message.';
+        const event = parseProtocolValidAgentEvent({
+            type: 'message', message: `${prose} ${url}`,
+            actionV1: { kind: 'open_url', labelKey: 'verify_account', url },
+        } as AgentEvent);
+        const screen = await renderScreen(<TranscriptEventRow event={event} sessionId="session-1" />);
+        expect(screen.getTextContent()).not.toContain(url);
+        expect(screen.getTextContent()).toContain(prose);
+        expect(screen.findByTestId('transcriptEvent.openUrlAction')?.props.accessibilityLabel).toBe(t('message.eventActionVerifyAccount'));
+        await screen.pressByTestIdAsync('transcriptEvent.openUrlAction');
+        expect(eventRowMocks.openExternalUrl).toHaveBeenCalledWith(url);
+    });
+
+    it('continues a Session whose native conversation is gone with its history in one tap', async () => {
+        const event = parseProtocolValidAgentEvent({
+            type: 'message', message: 'Resume failed; cannot continue: Session not found',
+            actionV1: { kind: 'continue_with_history' },
+        } as AgentEvent);
+        const forkCommon = {
+            sessionReplayEnabled: true,
+            sessionReplayMaxSeedChars: undefined,
+            sessionReplayStrategy: undefined,
+            sessionReplaySummaryRunnerV1: undefined,
+            executionRunsEnabled: false,
+            agentSwitchingEnabled: false,
+            sessionForkSupportSource: {
+                metadata: { flavor: 'agy', machineId: 'machine-1', path: '/repo' },
+                metadataLayoutVersion: 1,
+                ownerMetadataView: null,
+                serverId: 'server-1',
+            },
+        } as never;
+
+        // Without a fork-capable interaction (read-only viewer) the prose stays and no action shows.
+        const readOnly = await renderScreen(<TranscriptEventRow event={event} sessionId="session-1" />);
+        expect(readOnly.findByTestId('transcriptEvent.continueWithHistoryAction')).toBeFalsy();
+        expect(readOnly.getTextContent()).toContain('Session not found');
+
+        const screen = await renderScreen(
+            <TranscriptEventRow event={event} sessionId="session-1" forkCommon={forkCommon} isForkAllowed={() => true} />,
+        );
+        expect(screen.findByTestId('transcriptEvent.continueWithHistoryAction')?.props.accessibilityLabel)
+            .toBe(t('message.eventActionContinueWithHistory'));
+        await screen.pressByTestIdAsync('transcriptEvent.continueWithHistoryAction');
+        expect(eventRowMocks.modalShow).toHaveBeenCalledTimes(1);
+        const shown = eventRowMocks.modalShow.mock.calls[0]?.[0] as { props: Record<string, any> };
+        expect(shown.props.initialRoute).toBe('replay');
+        expect(shown.props.request).toMatchObject({ parentSessionId: 'session-1', forkPoint: { type: 'latest' } });
+    });
+
+    it('makes a URL inside a notice tappable', async () => {
+        const url = 'https://example.com/help';
+        const event = parseProtocolValidAgentEvent({ type: 'message', message: `See ${url} for details.` });
+        const screen = await renderScreen(<TranscriptEventRow event={event} sessionId="session-1" />);
+        const link = screen.findAllByType(Text).find((node) => node.props.accessibilityRole === 'link');
+        if (!link) throw new Error('expected a link span');
+        expect(link.props.children).toBe(url);
+        await act(async () => { await link.props.onPress(); });
+        expect(eventRowMocks.openExternalUrl).toHaveBeenCalledWith(url);
+    });
+
     beforeEach(() => {
         eventRowMocks.actionExecute.mockReset();
+        eventRowMocks.openExternalUrl.mockReset();
+        eventRowMocks.openExternalUrl.mockResolvedValue(true);
         eventRowMocks.actionExecute.mockResolvedValue({ ok: true, result: { ok: true, status: 'cleared' } });
         eventRowMocks.modalAlert.mockReset();
         eventRowMocks.modalConfirm.mockReset();
         eventRowMocks.modalConfirm.mockResolvedValue(true);
+        eventRowMocks.modalShow.mockReset();
     });
 
-    it('renders typed terminal composer draft blocked events with the clear-composer action', async () => {
-        const event = parseProtocolValidAgentEvent({
+    it.each([
+        {
             type: 'terminal-composer-draft-blocked',
             reason: 'idle_draft_guard',
             stateAtMs: 1781788925696,
             message: 'Your queued message is waiting: the terminal composer holds an unsent draft.',
-        });
-
-        const screen = await renderScreen(
-            <TranscriptEventRow
-                event={event}
-                sessionId="session-1"
-            />,
-        );
-
-        expect(screen.findByProps({ testID: 'transcript-event-terminal-composer-draft-blocked' })).toBeTruthy();
-        expect(screen.findByTestId('transcriptEvent.clearTerminalComposer')).toBeTruthy();
-
-        await screen.pressByTestIdAsync('transcriptEvent.clearTerminalComposer');
-
-        expect(eventRowMocks.modalConfirm).toHaveBeenCalledTimes(1);
-        expect(eventRowMocks.actionExecute).toHaveBeenCalledWith(
-            'session.terminalComposer.clear',
-            { sessionId: 'session-1', expectedStateAtMs: 1781788925696 },
-            expect.objectContaining({ defaultSessionId: 'session-1', surface: 'ui_button' }),
-        );
-    });
-
-    it('renders legacy terminal composer draft session messages with the clear-composer action', async () => {
-        const event = parseProtocolValidAgentEvent({
+        },
+        {
             type: 'message',
             message: 'Your queued message is waiting: the terminal composer holds an unsent draft. Clear the draft in the terminal to deliver it.',
-        });
+        },
+    ] satisfies AgentEvent[])('offers the clear-composer action for $type while a live draft is reported', async (draftEvent) => {
+        const previousSessions = storage.getState().sessions;
+        const { id } = terminalDraftSession;
+        storage.setState({ sessions: { ...previousSessions, [id]: terminalDraftSession } });
+        try {
+            const event = parseProtocolValidAgentEvent(draftEvent);
+            const screen = await renderScreen(<TranscriptEventRow event={event} sessionId={id} />);
 
-        const screen = await renderScreen(
-            <TranscriptEventRow
-                event={event}
-                sessionId="session-1"
-            />,
-        );
+            expect(screen.findByTestId('transcriptEvent.clearTerminalComposer')).toBeTruthy();
+            await screen.pressByTestIdAsync('transcriptEvent.clearTerminalComposer');
 
-        expect(screen.findByTestId('transcriptEvent.clearTerminalComposer')).toBeTruthy();
+            expect(eventRowMocks.modalConfirm).toHaveBeenCalledTimes(1);
+            expect(eventRowMocks.actionExecute).toHaveBeenCalledWith(
+                'session.terminalComposer.clear',
+                event.type === 'terminal-composer-draft-blocked' ? { sessionId: id, expectedStateAtMs: event.stateAtMs } : { sessionId: id },
+                expect.objectContaining({ defaultSessionId: id, surface: 'ui_button' }),
+            );
+            await screen.unmount();
+        } finally {
+            storage.setState({ sessions: previousSessions });
+        }
+    });
+
+    it('keeps the draft event visible without offering to clear an inactive session', async () => {
+        const previousSessions = storage.getState().sessions;
+        const session = { ...terminalDraftSession, active: false };
+        storage.setState({ sessions: { ...previousSessions, [session.id]: session } });
+        try {
+            const event = parseProtocolValidAgentEvent({
+                type: 'terminal-composer-draft-blocked',
+                reason: 'idle_draft_guard',
+                stateAtMs: 42,
+                message: 'Terminal draft blocked delivery.',
+            });
+            const screen = await renderScreen(<TranscriptEventRow event={event} sessionId={session.id} />);
+
+            expect(screen.findByTestId('transcript-event-terminal-composer-draft-blocked')).toBeTruthy();
+            expect(Boolean(screen.findByTestId('transcriptEvent.clearTerminalComposer'))).toBe(false);
+            await screen.unmount();
+        } finally {
+            storage.setState({ sessions: previousSessions });
+        }
     });
 
     it('derives started context compaction loading from the phase', async () => {
@@ -800,11 +894,15 @@ describe('TranscriptEventRow', () => {
         expect(serialized).not.toContain(t('message.unknownEvent'));
     });
 
-    it('does not describe a terminal policy decision as a user cancellation', async () => {
+    it.each([
+        'switch_reason_disabled',
+        'connected_service_continuation_turn_projection_unavailable',
+        'connected_service_continuation_failure_superseded',
+    ])('renders terminal recovery reason %s as a stopped notice', async (reason) => {
         const screen = await renderScreen(<TranscriptEventRow event={{
             type: 'connected-service-runtime-auth-recovery',
             status: 'cancelled', serviceId: 'claude-subscription', profileId: 'work',
-            terminal: true, reason: 'switch_reason_disabled',
+            terminal: true, reason,
         }} />);
         const serialized = JSON.stringify(screen.tree.toJSON());
         expect(serialized).not.toContain(t('message.connectedServiceRuntimeAuthRecoveryCancelled'));

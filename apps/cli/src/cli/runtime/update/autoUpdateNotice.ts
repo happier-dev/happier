@@ -15,6 +15,7 @@ import {
 } from '@happier-dev/cli-common/update';
 import { resolveManagedCliToolNameForRing } from '@happier-dev/cli-common/firstPartyRuntime';
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { formatCliReleaseRingRetirementNotice } from './releaseRingRetirementNotice';
 import { parseRuntimeContextPrefixArgs } from '@/utils/env/runtimeContextArgv';
 
 const DEFAULT_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -190,17 +191,24 @@ export function maybeAutoUpdateNotice(params: Readonly<{
   const updateAvailable = Boolean(cached?.updateAvailable) && latestMatchesRing && candidateIsNewer;
   const notifiedAt = typeof cached?.notifiedAt === 'number' ? cached.notifiedAt : null;
 
+  const retirementNotice = formatCliReleaseRingRetirementNotice(publicReleaseRing, params.cliRootDir);
   const shouldNotify = shouldNotifyUpdate({
     isTTY: params.isTTY,
     cmd,
-    updateAvailable,
-    latest,
+    updateAvailable: retirementNotice !== null || updateAvailable,
+    latest: retirementNotice ? publicReleaseRing : latest,
     notifiedAt,
     notifyIntervalMs: notifyInterval,
     nowMs: now,
   });
 
-  if (shouldNotify && cached) {
+  if (shouldNotify && retirementNotice) {
+    console.error(retirementNotice);
+    writeUpdateCache(cachePath, {
+      checkedAt, latest: null, current: null, runtimeVersion: null, invokerVersion: null, updateAvailable: false,
+      ...cached, notifiedAt: now,
+    });
+  } else if (shouldNotify && cached) {
     const from = current || cached.runtimeVersion || cached.invokerVersion || 'current';
     const msg = formatUpdateNotice({
       toolName: resolveManagedCliToolNameForRing(publicReleaseRing),

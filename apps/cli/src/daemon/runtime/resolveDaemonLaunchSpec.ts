@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 
 import { parseOptionalBooleanEnv } from '@happier-dev/protocol';
 
@@ -18,6 +18,11 @@ export type DaemonLaunchSpec = Readonly<{
   args: string[];
   env?: Record<string, string>;
 }>;
+
+type DaemonLaunchTarget =
+  | { kind: 'direct'; filePath: string; embeddedEntrypoint?: string; versionedEntrypoint?: string }
+  | { kind: 'stack-dist' }
+  | { kind: 'source' | 'packaged' | 'missing'; entrypoint: string };
 
 function normalizeExecutableBase(pathLike: string): string {
   const normalized = String(pathLike ?? '').trim().replaceAll('\\', '/');
@@ -61,18 +66,17 @@ function shouldPreferDaemonTsxSourceEntrypoint(env: Readonly<NodeJS.ProcessEnv>)
   return env.HAPPIER_VARIANT === 'dev' || hasDaemonStackContext(env);
 }
 
-function resolveBundledCurrentProcessLaunchSpec(
-  cliArgs: readonly string[],
+function resolveCurrentProcessLaunchTarget(
   env: Readonly<NodeJS.ProcessEnv>,
-): DaemonLaunchSpec | null {
+): DaemonLaunchTarget | null {
   const currentExecPath = String(process.execPath ?? '').trim();
   if (!currentExecPath) return null;
 
   const bundledScriptPath = String(process.argv[1] ?? '').trim();
   if (!isRuntimeExecutablePath(currentExecPath)) {
     return {
+      kind: 'direct',
       filePath: currentExecPath,
-      args: [...cliArgs],
     };
   }
 
@@ -83,8 +87,9 @@ function resolveBundledCurrentProcessLaunchSpec(
     const currentExecBase = normalizeExecutableBase(currentExecPath);
     if (currentExecBase !== 'bun' && currentExecBase !== 'bun.exe') {
       return {
+        kind: 'direct',
         filePath: currentExecPath,
-        args: [bundledScriptPath, ...cliArgs],
+        versionedEntrypoint: bundledScriptPath,
       };
     }
   }
@@ -104,8 +109,9 @@ function resolveBundledCurrentProcessLaunchSpec(
   }
 
   return {
+    kind: 'direct',
     filePath: currentExecPath,
-    args: [bundledScriptPath, ...cliArgs],
+    embeddedEntrypoint: bundledScriptPath,
   };
 }
 
@@ -121,11 +127,9 @@ function resolveSourceEntrypoint(): string {
 
 function resolveDaemonTsxSourceLaunchSpec(
   runtimeExecutable: string,
+  sourceEntrypoint: string,
   cliArgs: readonly string[],
-): DaemonLaunchSpec | null {
-  const sourceEntrypoint = resolveSourceEntrypoint();
-  if (!existsSync(sourceEntrypoint)) return null;
-
+): DaemonLaunchSpec {
   const tsxHookSpecifier = resolveTsxImportHookSpecifier();
   if (!tsxHookSpecifier) {
     throw new Error('Daemon launch requires tsx for source fallback, but tsx could not be resolved');
@@ -177,32 +181,14 @@ function resolveWindowsSiblingPackagedBinary(packagedEntrypoint: string): string
   return siblingBinaryNativeSeparators;
 }
 
-export async function resolveDaemonLaunchSpec(
-  cliArgs: readonly string[],
-  env: Readonly<NodeJS.ProcessEnv> = process.env,
-): Promise<DaemonLaunchSpec> {
-  const bundledCurrentProcessLaunchSpec = resolveBundledCurrentProcessLaunchSpec(cliArgs, env);
-  if (bundledCurrentProcessLaunchSpec) {
-    return bundledCurrentProcessLaunchSpec;
-  }
+function resolveDaemonLaunchTarget(env: Readonly<NodeJS.ProcessEnv>): DaemonLaunchTarget {
+  const currentProcessTarget = resolveCurrentProcessLaunchTarget(env);
+  if (currentProcessTarget) return currentProcessTarget;
 
   const packagedEntrypoint = resolvePackagedRuntimeEntrypoint('index.mjs');
   if (shouldPreferWindowsPackagedBinaryForEmbeddedBunLaunch()) {
     const siblingPackagedBinary = resolveWindowsSiblingPackagedBinary(packagedEntrypoint);
-    if (siblingPackagedBinary) {
-      return {
-        filePath: siblingPackagedBinary,
-        args: [...cliArgs],
-      };
-    }
-  }
-
-  const runtimeExecutable = await ensureJavaScriptRuntimeExecutable({
-    isBunRuntime: false,
-    currentExecPath: process.execPath,
-  });
-  if (!runtimeExecutable) {
-    throw new Error('Daemon launch requires a JavaScript runtime, but none could be resolved');
+    if (siblingPackagedBinary) return { kind: 'direct', filePath: siblingPackagedBinary };
   }
 
   const admittedStackDistConfigured = Boolean(
@@ -213,6 +199,59 @@ export async function resolveDaemonLaunchSpec(
     admittedStackDistConfigured
     && parseOptionalBooleanEnv(env.HAPPIER_CLI_SUBPROCESS_PREFER_TSX) !== true
   ) {
+    return { kind: 'stack-dist' };
+  }
+
+  const sourceEntrypoint = resolveSourceEntrypoint();
+  if (shouldPreferDaemonTsxSourceEntrypoint(env) && existsSync(sourceEntrypoint)) {
+    return { kind: 'source', entrypoint: sourceEntrypoint };
+  }
+
+  const packagedEntrypointIsWindowsEmbeddedBundle =
+    process.platform === 'win32' && isEmbeddedBunBundlePath(packagedEntrypoint);
+  if (existsSync(packagedEntrypoint) && !packagedEntrypointIsWindowsEmbeddedBundle) {
+    return { kind: 'packaged', entrypoint: packagedEntrypoint };
+  }
+
+  if (shouldAllowDaemonTsxFallback(env) && existsSync(sourceEntrypoint)) {
+    return { kind: 'source', entrypoint: sourceEntrypoint };
+  }
+
+  return { kind: 'missing', entrypoint: packagedEntrypoint };
+}
+
+/** Return the independently replaceable JS build selected by the daemon launcher. */
+export function resolveDaemonLaunchVersionedEntrypoint(): string | null {
+  const target = resolveDaemonLaunchTarget(process.env);
+  if (target.kind === 'direct') return target.versionedEntrypoint ?? null;
+  if (target.kind === 'packaged') return target.entrypoint;
+  // Stack owns selection and updates of admitted closures. Source and native launches
+  // have no separately versioned JS build to compare.
+  return null;
+}
+
+export async function resolveDaemonLaunchSpec(
+  cliArgs: readonly string[],
+  env: Readonly<NodeJS.ProcessEnv> = process.env,
+): Promise<DaemonLaunchSpec> {
+  const target = resolveDaemonLaunchTarget(env);
+  if (target.kind === 'direct') {
+    const entrypoint = target.versionedEntrypoint ?? target.embeddedEntrypoint;
+    return {
+      filePath: target.filePath,
+      args: entrypoint ? [entrypoint, ...cliArgs] : [...cliArgs],
+    };
+  }
+
+  const runtimeExecutable = await ensureJavaScriptRuntimeExecutable({
+    isBunRuntime: false,
+    currentExecPath: process.execPath,
+  });
+  if (!runtimeExecutable) {
+    throw new Error('Daemon launch requires a JavaScript runtime, but none could be resolved');
+  }
+
+  if (target.kind === 'stack-dist') {
     const launchSpec = buildHappyCliSubprocessLaunchSpec([...cliArgs], {
       allowAdmittedDaemonStartupClosure: true,
       environment: env,
@@ -223,25 +262,14 @@ export async function resolveDaemonLaunchSpec(
       ...(launchSpec.env ? { env: launchSpec.env } : {}),
     };
   }
-
-  if (shouldPreferDaemonTsxSourceEntrypoint(env)) {
-    const sourceLaunchSpec = resolveDaemonTsxSourceLaunchSpec(runtimeExecutable, cliArgs);
-    if (sourceLaunchSpec) return sourceLaunchSpec;
+  if (target.kind === 'source') {
+    return resolveDaemonTsxSourceLaunchSpec(runtimeExecutable, target.entrypoint, cliArgs);
   }
-
-  const packagedEntrypointIsWindowsEmbeddedBundle =
-    process.platform === 'win32' && isEmbeddedBunBundlePath(packagedEntrypoint);
-  if (existsSync(packagedEntrypoint) && !packagedEntrypointIsWindowsEmbeddedBundle) {
+  if (target.kind === 'packaged') {
     return {
       filePath: runtimeExecutable,
-      args: ['--no-warnings', '--no-deprecation', packagedEntrypoint, ...cliArgs],
+      args: ['--no-warnings', '--no-deprecation', target.entrypoint, ...cliArgs],
     };
   }
-
-  if (shouldAllowDaemonTsxFallback(env)) {
-    const sourceLaunchSpec = resolveDaemonTsxSourceLaunchSpec(runtimeExecutable, cliArgs);
-    if (sourceLaunchSpec) return sourceLaunchSpec;
-  }
-
-  throw new Error(`Daemon packaged entrypoint is missing: ${packagedEntrypoint}`);
+  throw new Error(`Daemon packaged entrypoint is missing: ${target.entrypoint}`);
 }

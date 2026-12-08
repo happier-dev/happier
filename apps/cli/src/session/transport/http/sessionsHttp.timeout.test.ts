@@ -35,4 +35,22 @@ describe('sessionControl.sessionsHttp timeouts', () => {
     expect(getSpy.mock.calls[0]?.[1]?.timeout).toBe(54_321);
     expect(getSpy.mock.calls[1]?.[1]?.timeout).toBe(54_321);
   });
+
+  it('caps the turns projection timeout by the caller budget only when given', async () => {
+    process.env.HAPPIER_SERVER_URL = 'http://server.example.test';
+    process.env.HAPPIER_SESSION_CONTROL_HTTP_TIMEOUT_MS = '54321';
+
+    vi.resetModules();
+    const { fetchSessionTurnsProjection } = await import('./sessionsHttp');
+
+    const getSpy = vi.spyOn(axios, 'get');
+    getSpy.mockResolvedValue({ status: 404, data: {} } as any);
+
+    await fetchSessionTurnsProjection({ token: 't', sessionId: 's1' });
+    await fetchSessionTurnsProjection({ token: 't', sessionId: 's1', timeoutMs: 1_234 });
+    await fetchSessionTurnsProjection({ token: 't', sessionId: 's1', timeoutMs: 99_999 });
+    await fetchSessionTurnsProjection({ token: 't', sessionId: 's1', timeoutMs: 0 });
+
+    expect(getSpy.mock.calls.map((call) => call[1]?.timeout)).toEqual([54_321, 1_234, 54_321, 1]);
+  });
 });

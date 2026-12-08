@@ -28,7 +28,6 @@ export function createCodexAcpRuntime(params: {
   getPermissionMode?: () => PermissionMode | null | undefined;
   onThinkingChange: (thinking: boolean) => void;
   onTurnFailure?: NonNullable<Parameters<typeof createAcpRuntime>[0]['hooks']>['onTurnFailure'];
-  pendingQueueDrainMaxPopPerWake?: number;
   providerInputConsumer: SessionProviderInputConsumer<unknown, unknown>;
 }) {
   const lastCodexAcpThreadIdPublished: { value: string | null; fingerprint?: string | null } = { value: null };
@@ -76,7 +75,6 @@ export function createCodexAcpRuntime(params: {
       // Drain server-pending messages mid-turn only in the provider harness / e2e context.
       // In normal interactive use, "queue for review" semantics should not be defeated.
       drainDuringTurn: drainPendingDuringTurn,
-      maxPopPerWake: params.pendingQueueDrainMaxPopPerWake,
       inputConsumer: params.providerInputConsumer,
     },
     ...(process.env.HAPPIER_TRANSCRIPT_STORAGE === 'direct'

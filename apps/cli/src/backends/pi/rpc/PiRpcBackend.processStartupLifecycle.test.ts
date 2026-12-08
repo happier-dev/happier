@@ -58,9 +58,11 @@ if (created) beginActivity();
 const finishFile = ${JSON.stringify(options.finishFile ?? null)};
 if (finishFile) {
   const fs = require('node:fs');
-  fs.watchFile(finishFile, { interval: 10, persistent: false }, stat => {
-    if (stat.size === 0) return;
-    fs.unwatchFile(finishFile);
+  // Install synchronously before answering RPC: watchFile can sample its initial
+  // state after the parent writes the signal and then never report that write.
+  const watcher = fs.watch(finishFile, { persistent: false }, () => {
+    if (fs.statSync(finishFile).size === 0) return;
+    watcher.close();
     active = false;
     out({ type: 'agent_end' });
   });
@@ -241,7 +243,7 @@ describe('PiRpcBackend process startup lifecycle', () => {
     backends.push(backend);
 
     const priv = backend as unknown as {
-      process: unknown | null;
+      channel: unknown | null;
       processTransitionInFlight: Promise<void> | null;
     };
     const start = backend.startSession();
@@ -262,7 +264,7 @@ describe('PiRpcBackend process startup lifecycle', () => {
     await transition;
     await expect(start).rejects.toThrow('Pi session open timed out during process startup');
     expect(settlementAtDeadline).toBe('rejected');
-    expect(priv.process).toBeNull();
+    expect(priv.channel).toBeNull();
     expect(cleanup).toHaveBeenCalledOnce();
   });
 
@@ -282,7 +284,7 @@ describe('PiRpcBackend process startup lifecycle', () => {
     backends.push(backend);
 
     const priv = backend as unknown as {
-      process: unknown | null;
+      channel: unknown | null;
       processTransitionInFlight: Promise<void> | null;
     };
     const load = backend.loadSession('pi-startup');
@@ -303,7 +305,7 @@ describe('PiRpcBackend process startup lifecycle', () => {
     await transition;
     await expect(load).rejects.toThrow('Pi session open timed out during process startup');
     expect(settlementAtDeadline).toBe('rejected');
-    expect(priv.process).toBeNull();
+    expect(priv.channel).toBeNull();
     expect(cleanup).toHaveBeenCalledOnce();
   });
 
@@ -321,7 +323,7 @@ describe('PiRpcBackend process startup lifecycle', () => {
     });
     backends.push(backend);
 
-    const priv = backend as unknown as { process: unknown | null };
+    const priv = backend as unknown as { channel: unknown | null };
     const load = backend.loadSession(join(dir, 'pi-startup.jsonl'));
     const settled = vi.fn();
     void load.then(
@@ -338,7 +340,7 @@ describe('PiRpcBackend process startup lifecycle', () => {
     await expect(load).rejects.toThrow('Pi session open timed out during session file discovery');
     expect(settlementAtDeadline).toBe('rejected');
     expect(artifactBoundary.materialize).not.toHaveBeenCalled();
-    expect(priv.process).toBeNull();
+    expect(priv.channel).toBeNull();
   });
 
   it('cleans the protected artifact when the Pi process cannot launch', async () => {

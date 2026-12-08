@@ -120,6 +120,19 @@ describe('createOpenCodeConnectedServiceRuntimeAuthAdapter', () => {
     });
   });
 
+  it('does not give an unqualified provider rate limit an account scope', () => {
+    const adapter = createOpenCodeConnectedServiceRuntimeAuthAdapter();
+
+    const classification = adapter.classifyRuntimeAuthFailure({
+      target: { agentId: 'opencode', targetId: 'session-1' },
+      error: { name: 'APIError', data: { statusCode: 429, message: 'Too Many Requests' } },
+      selection: { kind: 'group', serviceId: 'openai', groupId: 'pool', activeProfileId: 'primary' },
+    });
+
+    expect(classification).toMatchObject({ kind: 'rate_limit', serviceId: 'openai' });
+    expect(classification?.quotaScope).toBeUndefined();
+  });
+
   it('labels heuristic retry-status classifications with stable_provider_message provenance (synthetic names are text-derived)', () => {
     const adapter = createOpenCodeConnectedServiceRuntimeAuthAdapter();
 

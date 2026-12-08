@@ -2,6 +2,19 @@
 
 /** @typedef {'cliUpgrade'|'sessionContinuity'|'relayUpgrade'|'mysqlContract'|'platformServices'|'trustRoots'} ReleaseRiskId */
 
+/** Risks consumed by the post-build verification registry (source admission owns the others). */
+export const RELEASE_VERIFICATION_RISK_IDS = Object.freeze(['cliUpgrade', 'sessionContinuity', 'relayUpgrade']);
+
+/** @param {unknown} value */
+export function parseReleaseVerificationRisks(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('release verification risks must be an object');
+  const record = /** @type {Record<string, unknown>} */ (value);
+  return Object.fromEntries(RELEASE_VERIFICATION_RISK_IDS.map(id => {
+    if (typeof record[id] !== 'boolean') throw new Error(`release verification risk ${id} must be boolean`);
+    return [id, record[id]];
+  }));
+}
+
 /** @type {Readonly<Record<ReleaseRiskId, readonly RegExp[]>>} */
 const RISK_PATTERNS = Object.freeze({
   cliUpgrade: Object.freeze([

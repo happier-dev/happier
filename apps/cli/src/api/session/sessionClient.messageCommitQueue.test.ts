@@ -8,6 +8,7 @@ import {
   createApiSessionSocketStub,
 } from '@/testkit/backends/apiSessionSocketHarness';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import type { UsageReportV1 } from './acpTokenCountUsageReport';
 
 type Ack = { ok: true; id: string; seq: number; localId: string; didWrite?: boolean };
 
@@ -166,6 +167,49 @@ vi.mock('./snapshotSync', async (importOriginal) => {
 });
 
 describe('ApiSessionClient message commit queue', () => {
+  it('commits SDK text-block prompts as user messages', async () => {
+    vi.resetModules();
+    sessionSocketStub = createApiSessionSocketStub({ connected: true,
+      emitWithAckResult: { ok: true, id: 'prompt-row', seq: 1, localId: 'claude-jsonl:main:user:prompt', didWrite: true } });
+    userSocketStub = createApiSessionSocketStub({ connected: true });
+    const { ApiSessionClient } = await import('./sessionClient');
+    const client = new ApiSessionClient('tok', createPlainSessionFixture({ id: 's1' }));
+    try {
+      await client.sendClaudeSessionMessageCommittedExact({ type: 'user', uuid: 'prompt',
+        message: { content: [{ type: 'text', text: 'Keep this prompt visible' }] } });
+      const payload = sessionSocketStub.emitWithAck.mock.calls.find(([event]) => event === 'message')?.[1];
+      expect(payload).toMatchObject({
+        localId: 'claude-jsonl:main:user:prompt',
+        messageRole: 'user',
+        message: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Keep this prompt visible' } } },
+      });
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('publishes a Claude command body once through the persisted message transport', async () => {
+    vi.resetModules();
+    sessionSocketStub = createApiSessionSocketStub({ connected: true,
+      emitWithAckResult: { ok: true, id: 'command-row', seq: 1, localId: 'claude-jsonl:main:user:command', didWrite: true } });
+    userSocketStub = createApiSessionSocketStub({ connected: true });
+    const { ApiSessionClient } = await import('./sessionClient');
+    const client = new ApiSessionClient('tok', createPlainSessionFixture({ id: 's1' }));
+    const text = 'Full command report\n'.repeat(100);
+    const native = { stdout: text, backgroundTaskId: 'task-1', exit_code: 0 };
+    try {
+      await client.sendClaudeSessionMessageCommittedExact({ type: 'user', uuid: 'command', toolUseResult: native,
+        message: { content: [{ type: 'tool_result', tool_use_id: 'tool-1', content: text }] } });
+      const payload = sessionSocketStub.emitWithAck.mock.calls.find(([event]) => event === 'message')?.[1];
+      expect(payload).toMatchObject({ message: { t: 'plain', v: { content: { type: 'output', data: {
+        message: { content: [{ content: native }] },
+      } } } } });
+      expect(JSON.stringify(payload).split(JSON.stringify(text).slice(1, -1))).toHaveLength(2);
+    } finally {
+      await client.close();
+    }
+  });
+
   it('persists turn_failed as failed session turn runtime state', async () => {
     vi.resetModules();
     const runtimeStateUpdates: unknown[] = [];
@@ -292,6 +336,59 @@ describe('ApiSessionClient message commit queue', () => {
       await client.close();
     } finally {
       debugSpy.mockRestore();
+    }
+  });
+
+  it.each(['agent', 'codex'] as const)('preserves complete scalar usage across paid context, replay, and a fresh %s client', async (path) => {
+    vi.resetModules();
+    const stored = new Map<string, UsageReportV1>();
+    const { ApiSessionClient } = await import('./sessionClient');
+    const createClient = () => {
+      sessionSocketStub = createApiSessionSocketStub({
+        connected: true,
+        emit: (event, args) => {
+          if (event !== 'usage-report') return;
+          const report = args[0] as UsageReportV1;
+          // Released scalar servers replace the entire session/key row.
+          stored.set(JSON.stringify([report.sessionId, report.key]), report);
+        },
+        emitWithAckResult: { ok: true, id: 'message', seq: 1, localId: 'local' },
+      });
+      userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+      return new ApiSessionClient('tok', createPlainSessionFixture({ id: 'usage-session' }));
+    };
+    const totals = () => [...stored.values()].reduce((sum, report) => ({
+      tokens: sum.tokens + report.tokens.total,
+      cost: sum.cost + report.cost.total,
+    }), { tokens: 0, cost: 0 });
+    const send = (client: InstanceType<typeof ApiSessionClient>, tokens: Record<string, number>, cost: number) => {
+      const body = { type: 'token_count' as const, key: 'acp-usage-update', tokens, cost: { total: cost } };
+      if (path === 'agent') client.sendAgentMessage('opencode', body);
+      else client.sendCodexMessage(body);
+    };
+    const context = { total: 900, used: 900, size: 1000 };
+    const first = createClient();
+    try {
+      send(first, { total: 100, input: 80, output: 20 }, 0.1);
+      send(first, context, 0.2);
+      expect(totals()).toEqual({ tokens: 100, cost: 0.1 });
+      send(first, { total: 150, input: 120, output: 30 }, 0.3);
+      send(first, { total: 150, input: 120, output: 30 }, 0.3);
+      expect(totals()).toEqual({ tokens: 150, cost: 0.3 });
+    } finally {
+      await first.close();
+    }
+    const resumed = createClient();
+    try {
+      send(resumed, context, 0.4);
+      expect(totals()).toEqual({ tokens: 150, cost: 0.3 });
+      send(resumed, { total: 150, input: 120, output: 30 }, 0.3);
+      send(resumed, { total: 200, input: 160, output: 40 }, 0.5);
+      send(resumed, context, 0.6);
+      expect(totals()).toEqual({ tokens: 200, cost: 0.5 });
+      expect(stored.size).toBe(1);
+    } finally {
+      await resumed.close();
     }
   });
 

@@ -1,6 +1,21 @@
 import { posix as pathPosix } from 'node:path';
 
-export type TerminalMode = 'plain' | 'tmux' | 'zellij' | 'herdr' | 'windows_terminal' | 'windows_console';
+import { resolveMacOSTmuxSocketRoot, type TmuxSocketRuntime } from '@/integrations/tmux/socketRoot';
+
+export const TERMINAL_MODES = ['plain', 'tmux', 'zellij', 'herdr', 'herdr_core', 'agent_manager', 'windows_terminal', 'windows_console'] as const;
+export type TerminalMode = (typeof TERMINAL_MODES)[number];
+
+export function isTerminalMode(value: unknown): value is TerminalMode {
+  return (TERMINAL_MODES as readonly unknown[]).includes(value);
+}
+
+/** Hosts a Session selects for its terminal; the daemon passes the selection on as `--happy-terminal-requested`. */
+export const SELECTABLE_TERMINAL_HOSTS = ['tmux', 'zellij', 'herdr', 'herdr_core', 'agent_manager'] as const satisfies readonly TerminalMode[];
+export type SelectableTerminalHost = (typeof SELECTABLE_TERMINAL_HOSTS)[number];
+
+export function isSelectableTerminalHost(value: unknown): value is SelectableTerminalHost {
+  return (SELECTABLE_TERMINAL_HOSTS as readonly unknown[]).includes(value);
+}
 
 export type TerminalTmuxSpawnOptions = {
   /**
@@ -17,7 +32,7 @@ export type TerminalTmuxSpawnOptions = {
   isolated?: boolean;
   /**
    * Optional override for TMUX_TMPDIR. When null/undefined and isolated=true, we derive
-   * a deterministic directory under happyHomeDir.
+   * a managed directory for this Happier installation.
    */
   tmpDir?: string | null;
 };
@@ -31,7 +46,9 @@ export type TerminalSpawnOptions = {
 export type ResolvedTerminalRequest =
   | { requested: 'plain' }
   | { requested: 'zellij' }
+  | { requested: 'agent_manager' }
   | { requested: 'herdr'; herdr: { sessionName: string } }
+  | { requested: 'herdr_core' }
   | {
     requested: 'tmux';
     tmux: {
@@ -53,14 +70,15 @@ export function resolveTerminalRequestFromSpawnOptions(params: {
   happyHomeDir: string;
   terminal?: TerminalSpawnOptions;
   environmentVariables?: Record<string, string>;
+  tmuxSocketRuntime?: TmuxSocketRuntime;
 }): ResolvedTerminalRequest {
   const terminal = params.terminal;
   if (terminal?.mode === 'plain') {
     return { requested: 'plain' };
   }
 
-  if (terminal?.mode === 'zellij') {
-    return { requested: 'zellij' };
+  if (terminal?.mode === 'zellij' || terminal?.mode === 'agent_manager' || terminal?.mode === 'herdr_core') {
+    return { requested: terminal.mode };
   }
 
   if (terminal?.mode === 'herdr') {
@@ -72,7 +90,7 @@ export function resolveTerminalRequestFromSpawnOptions(params: {
     const isolated = terminal.tmux?.isolated ?? true;
     const tmpDirOverride = normalizeOptionalPath(terminal.tmux?.tmpDir ?? null);
     const tmpDir = isolated
-      ? (tmpDirOverride ?? pathPosix.join(params.happyHomeDir, 'tmux'))
+      ? (tmpDirOverride ?? resolveMacOSTmuxSocketRoot(params.happyHomeDir, params.tmuxSocketRuntime) ?? pathPosix.join(params.happyHomeDir, 'tmux'))
       : tmpDirOverride;
 
     return {

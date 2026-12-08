@@ -1,3 +1,5 @@
+import type { ServerRetentionDomainPolicyV2 } from '@happier-dev/protocol';
+
 export type KeepForeverRetentionPolicy = Readonly<{
     mode: 'keep_forever';
 }>;
@@ -7,13 +9,9 @@ export type DeleteOlderThanRetentionPolicy = Readonly<{
     days: number;
 }>;
 
-export type DeleteInactiveRetentionPolicy = Readonly<{
-    mode: 'delete_inactive';
-    inactivityDays: number;
-}>;
-
 export type RetentionAgePolicy = KeepForeverRetentionPolicy | DeleteOlderThanRetentionPolicy;
-export type SessionRetentionPolicy = KeepForeverRetentionPolicy | DeleteInactiveRetentionPolicy;
+export type SessionRetentionPolicy = Readonly<Exclude<ServerRetentionDomainPolicyV2, { mode: 'delete_older_than' }>>;
+export type FiniteSessionRetentionMode = Exclude<SessionRetentionPolicy['mode'], 'keep_forever'>;
 
 export type RetentionDomainPolicies = Readonly<{
     sessions: SessionRetentionPolicy;
@@ -38,6 +36,8 @@ export type RetentionPolicy = Readonly<{
     intervalMs: number;
     batchSize: number;
     dryRun: boolean;
+    startsAt?: number;
+    noticeDays?: number;
     maxDeletesPerRulePerRun: number;
     sweepTimeBudgetMs?: number;
     maxCandidatesPerRulePerRun?: number;

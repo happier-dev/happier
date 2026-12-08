@@ -91,6 +91,18 @@ failure, retry/reset and status facts. Stored identity is unchanged. Encrypted
 transcript records and recovery metadata retain their existing per-record
 degradation on older clients; the server cannot rewrite encrypted content.
 
+A session notice can carry an action as the `actionV1` sidecar on the passthrough
+`type:'message'` agent-event arm (`SessionEventActionV1Schema`). The `open_url`
+kind has the same shape as a runtime issue's `usageLimit.action`
+(`SessionOpenUrlActionV1Schema`); writers also end the prose with the URL, so
+older clients still show the link as text. The `continue_with_history` kind (a
+failed resume whose native conversation is gone) carries no payload; the prose
+states the failure, and the client starts the existing Replay fork from the
+latest message. Clients read the sidecar only through `readSessionEventActionV1`,
+which accepts http(s) links and returns `null` for an unknown kind, so a released
+client that predates a kind renders the notice as plain prose. The sidecar field
+stays `unknown` in the transcript schema, so no kind can invalidate a row.
+
 New-service authoring requires the server's typed `supportedServiceIds` operation
 declaration. Session launch separately requires the selected daemon's real
 materialization support. Current clients reject unsupported operations before
@@ -116,6 +128,24 @@ readers retire, consolidating at their existing owners. The undeployed 0.3 line
 uses qualified account services and its existing one-way upgrade boundary;
 0.2-created Antigravity data still needs its storage-ingress mapping there.
 
+### Pool application and legacy credential rows (0.2 development)
+
+Pool-capable servers return a revision for every credential row, including a
+stable `csr_` digest for rows predating explicit revision metadata. A missing
+commit-time read-back revision is therefore resolved by reading the selected
+account again at application. Successful application always carries that real
+revision into the existing available-truth RPC, which releases the runner's
+availability fence and exact-application Pending wake.
+
+The CLI 0.2.15 reader at `22ac8263cfdbcdb845441b9044ff18199cf7652e`
+requires a string revision in both available truth and generation application
+proof. Those wire shapes are unchanged; no nullable-proof negotiation is needed.
+The exact server 0.2.1 credential adapter remains for direct credentials, but
+that server has no pool/group routes and cannot originate this committed-pool
+flow. A genuinely revisionless application observation is retryable and never
+acknowledged as runner availability. Provider identity checks and write fences
+remain intact.
+
 ### Quota recovery details (0.2 development)
 
 Reset availability remains in the existing strict recovery-credit inventory.
@@ -138,6 +168,45 @@ The current server admits, persists and projects that facet through the existing
 usage-record owner and refuses it when disabled. Subscription gating does not
 erase independently supported recovery details. Tests use the exact released
 strict body and sealed-envelope declarations, rather than reconstructed readers.
+
+### Quota refresh outcomes (0.2 development)
+
+Provider observation time and refresh completion are separate facts. Protocol's
+`isProviderAccountUsageRefreshRequestSettled` settles a request only when
+`fetchedAt >= refreshRequestedAt` or `refreshErrorAt >= refreshRequestedAt`.
+A failure uses the existing `error_last_known_good` snapshot state and diagnostic
+`observedAtMs`; it preserves the last provider observation and meters. The quota
+projection carries the diagnostic as evidence, including retry timing when known.
+The server clears `refreshRequestedAt` through its usage-record write policy;
+the UI follows that marker after a successfully opened read rather than inferring
+completion from meter freshness.
+
+The released server and CLI stable baseline is 0.2.17 at
+`a2c45c86804b24e60ac0b76146a3ef36dfcaa15b`. The inspected active previews are
+server 0.2.18-preview.2 and CLI 0.2.18-preview.1 at
+`67123c84ca168ac6f7847532a531eaa7f5566111`. Their versioned release
+`latest.json` assets name those build commits and downloadable binary checksums:
+[stable server](https://github.com/happier-dev/happier/releases/download/server-v0.2.17/latest.json),
+[stable CLI](https://github.com/happier-dev/happier/releases/download/cli-v0.2.17/latest.json),
+[preview server](https://github.com/happier-dev/happier/releases/download/server-v0.2.18-preview.2/latest.json)
+and [preview CLI](https://github.com/happier-dev/happier/releases/download/cli-v0.2.18-preview.1/latest.json).
+This establishes published artifacts, not a claim about a running deployment.
+
+Both inspected server versions have strict V3 plain-write metadata. Updated
+daemons therefore keep that write shape unchanged: the server derives
+`refreshErrorAt` from the already-supported plain snapshot diagnostics. V2 sealed
+write metadata is passthrough, so the daemon adds optional `refreshErrorAt` there;
+the server cannot inspect the encrypted diagnostic. Updated reads add the same
+optional metadata fact; released UI and CLI readers accept it without changing
+the existing snapshot shape. Source-link identity and authorization are unchanged.
+
+An older server accepts these writes but cannot use the new failure fact to
+settle the request. An older daemon does not produce that fact. Older UIs retain
+their existing completion presentation; accepting additive metadata does not
+give them the new failure UX. Prompt failure completion therefore depends on
+updated producers, server lifecycle handling and UI consumers, while ordinary
+quota reads and successful provider observations retain their existing contract.
+No failure path advances provider observation time to emulate a successful read.
 
 ### Browser request headers and CORS
 
@@ -224,6 +293,22 @@ native code through OTA. Remove the guard only when no supported binary eligible
 for these updates can lack the SDK. Native renderer fixes and app-link entitlement
 changes still require a native app build.
 
+### Android device CA trust (development)
+
+Android native builds from development source opt into both the platform system
+and user-installed CA stores through the Expo network-security configuration
+plugin. HTTP and WebSocket clients retain platform certificate-chain and hostname
+verification. The configuration consumes the same resolved cleartext setting as
+Expo build properties because Android gives network-security configuration
+precedence over the manifest's cleartext flag.
+
+Older installed binaries retain their original trust policy; neither a server
+update nor an OTA JavaScript update changes their native CA trust. A new native
+Android build is required. This introduces no JavaScript/native API requirement
+or relay protocol change, and does not change iOS, web, or desktop trust policy.
+Published release availability and device-level TLS confirmation remain separate
+from source validation.
+
 ### Android file actions native runtime (development)
 
 The development UI's Android Save As, Open With, and Share actions require the
@@ -237,6 +322,21 @@ using the maintenance override.
 This changes the local Android handoff only. Encrypted workspace transfers and
 their daemon-owned limits retain their existing wire contracts. Web and iOS
 downloads keep their existing platform actions.
+
+### Android horizontal overflow native runtime (development)
+
+The development UI's shared horizontal overflow scroller requires the compiled
+`HappierHorizontalOverflowContainer` Expo view on Android. Released binaries on
+the `0.2.11-native` OTA runtime do not include it. Non-publicdev lanes use the new
+`0.2.12-native` runtime train for this native surface; publicdev continues to use
+the existing Expo fingerprint policy. Publish a new native build before updates
+for this train, and do not force this JavaScript bundle onto older native runtimes
+using the maintenance override.
+
+Code blocks, Markdown tables, and unwrapped diffs consume the same Android
+gesture owner. iOS and web retain their existing scrollers and text selection.
+This introduces no relay protocol or persisted-data change. Kotlin compilation
+and device gesture validation remain native release checks.
 
 ### Herdr terminal metadata (development)
 
@@ -264,6 +364,29 @@ new readers. The projection may be removed only when UIs with these strict enums
 are no longer supported; readers of persisted additive projections remain needed
 while such Session metadata can still be encountered.
 
+The agent-manager terminal host (`agent_manager`) uses the same projection, which
+every released UI needs because none of them knows the value: `plain` with
+`hostKind: 'agent_manager'` and, independently, `requestedHostKind:
+'agent_manager'`, plus an additive `agentManager` identity block (`sessionName`,
+`socketPath`, `terminalId`, `paneId`). Older UIs read these sessions as plain.
+
+### herdr-core terminal metadata (development)
+
+`herdr_core` is a later terminal host than every released UI enum, including released UIs
+that already accept `herdr`. It uses the same wire projection owner and rule as Herdr
+(`WIRE_PROJECTED_TERMINAL_HOSTS` in `terminalMetadata.ts`): `mode: 'plain'` with
+`hostKind: 'herdr_core'`, and `requested: 'plain'` with `requestedHostKind: 'herdr_core'`.
+Its identity is the additive `terminal.herdrCore` object, which strict released readers
+preserve as passthrough. Released UIs therefore keep the Session's core metadata and gain no
+herdr-core controls; the released-reader fixture covers the round trip.
+
+Its account and machine selections use the agent-manager extensions described under
+terminal-host account settings below. `herdr_core` is also a new value of the Claude setting
+`claudeUnifiedTerminalHost` (`CLAUDE_UNIFIED_TERMINAL_HOSTS`), which the CLI reads; settings
+are parsed per field, so a released UI falls back to that field's default. A daemon without
+the host receives `terminal.mode: 'herdr_core'` only from a UI that offers it; pair the
+updated app with an updated CLI on the target machine, as for Herdr.
+
 ### Terminal-host account settings (development)
 
 The same released UI at `a357c65536ba89669422977d6f7daf9aa0d17e73`
@@ -282,6 +405,32 @@ do not gain Herdr controls. Current readers normalize the development-only neste
 `terminalHost` shape when the top-level map is absent; an explicit new-map clear
 cannot revive it. Remove this development reader once retained nested development
 settings are no longer encountered.
+
+Released stable `ui-web-v0.2.27` at `59cc5917bcf338f9df7dacf8341f1859eb0fca6e`
+parses `sessionTerminalHost` and `sessionTerminalHostByMachineId` with closed
+enums: one unknown value resets the whole field to its default, and its machine
+editor writes the reset map back, erasing other machines' Herdr and Zellij
+choices. The per-machine agent-manager (`agent_manager`) and herdr-core (`herdr_core`)
+hosts are kept in the additive top-level `sessionExtendedTerminalHostByMachineId`,
+whose values are open strings that readers act on only when they know them.
+Choosing one writes `useTmux: false` and removes the machine's
+`sessionTerminalHostByMachineId` entry in the same patch; any other choice removes
+the machine's extended entry. For a machine, released `useTmux: true` wins,
+then `sessionTerminalHostByMachineId`, then the extended entry, then the existing
+fallback. A released UI can replace an extended host by choosing tmux, Herdr or
+Zellij for that machine, but its "none" and account-default choices leave the
+entry in effect for current UIs.
+
+The account default uses `sessionExtendedTerminalHost` with
+`sessionTerminalHost: 'legacy'` and `sessionUseTmux: false`. Released readers
+see a valid plain-session default and retain the additive field when updating
+unrelated settings. An explicit host in `sessionTerminalHost` or a legacy
+`sessionUseTmux: true` wins. Current writers clear the extension when choosing
+another account default. Machine overrides still take precedence over the
+account choice. Synchronized session drafts never carry
+`agent_manager` or `herdr_core`, which released draft readers reject; new-session spawns read the
+host from these settings. The extensions can fold back into their respective
+original fields when UIs with the closed enums are no longer supported.
 
 ### Same-machine session handoff (development)
 
@@ -349,6 +498,19 @@ an older daemon asks the user to update the daemon before starting work; it does
 not fall back to the synchronous import path. Existing relay RPC routing requires
 no server schema or persistence change.
 
+Development UIs persist Action Operations seen and terminal-dismissal decisions
+locally in the existing MMKV storage, under
+`action-operation-acknowledgements-v1` qualified by server and account. The shared
+operation store hydrates these decisions when sync activates that scope, before
+daemon replay. Complete machine lists prune acknowledgements for operations the
+daemon no longer retains. Snapshots and daemon outcomes remain authoritative:
+explicit dismissal hides a terminal failure from Activity and Inbox without
+changing its failed result; Clear recent preserves failures, active work, and
+unresolved setup attention. Dismissal of an unavailable active projection is
+session-local and is cleared when that work is observed again. These local
+preferences are not synchronized across devices. Older UIs ignore the new key;
+upgrading cannot recover acknowledgements lost by a previous app restart.
+
 Cancellation is cooperative during transcript reading and uploading. The current
 page/media/upload effect may finish before cancellation settles; no next message
 or runner startup follows. Accepted messages remain stored with the existing
@@ -376,6 +538,21 @@ The probe can be removed only when daemons predating this method are no longer s
 Directory validation remains daemon-owned after successful negotiation, and a relative `cwd`
 continues to return `invalid_request` rather than being reclassified as compatibility fallback.
 
+### Account-pool option policy (development)
+
+Pool policy stays on the existing V3 groups endpoint. The released account-profile
+group reader (UI/server 0.2.15 at `88d45f33a5e5faf3235f621ee168a6f0ca58762d`,
+also pinned in `releasedV0215AccountProfile.ts`) is strict, so adding policy to
+that projection would reject the profile for those readers. This correction
+changes neither the profile payload nor the V3 group schema.
+
+Updated option consumers receive nullable `autoSwitch`: true and false describe
+known V3 policy; null means unknown. A failed or unavailable V3 read retains
+profile-projected choices without claiming automatic switching is disabled.
+The adoption suggestion requires known true. Feature-disabled group choices
+remain hidden. No persisted binding, server migration, or old-client write path
+changes.
+
 ### Priority-pool primary recovery (development)
 
 The group active-member mutation records its cause in the existing
@@ -385,9 +562,11 @@ omit a cause, replace an automatic cause with `manual`; removing or disabling
 the active member does the same when it selects a replacement.
 
 With priority strategy and `autoRestorePrimaryWhenReset` enabled, the canonical
-candidate selector can restore an eligible primary from fresh healthy quota
-observed after an automatic limit fallback, even without a provider reset time
-or surviving member failure marker. Explicit manual provenance prevents this
+candidate selector can restore the highest-priority eligible member ahead of
+the active member from fresh healthy quota observed after an automatic limit
+fallback, even while the first member remains exhausted and without a provider
+reset time or surviving member failure marker. Restoration requires headroom
+above the soft-switch threshold. Explicit manual provenance prevents this
 override. Older persisted groups without provenance retain the landed-reset
 proof; missing evidence is not treated as an automatic fallback.
 
@@ -442,7 +621,35 @@ policy. Do not roll back a database containing this opt-in to that reader withou
 separately validated, authorized data reconciliation. No database rewrite is performed
 by the response projection.
 
+### Claude pool native waiting preference (development)
+
+The optional `claudeCodeAutoContinueAtUsageLimit` pool policy field defaults to
+Happier-managed recovery when absent. Updated V3 readers send
+`happierClaudeCodeAutoContinueAtUsageLimit=1`; the existing reader-capability
+projection omits the field for older strict clients. Older-client policy patches
+merge with the stored policy and preserve this preference. The predecessor query
+schema at `a2c45c86804b24e60ac0b76146a3ef36dfcaa15b` accepts and strips unknown
+query keys, so updated ordinary reads remain usable against that predecessor.
+This is source-schema evidence, not a live mixed-version deployment check.
+
+As with the other optional pool-policy extensions, this is forward coexistence,
+not old-server database rollback support. A pre-field server rejects the stored
+field and falls back to its whole default policy. A database containing the new
+preference needs separately validated, authorized reconciliation before such a
+rollback. The reader projection does not rewrite storage.
+
 ### Account-pool quota-limit selection (development)
+
+The development daemon's soft-switch target gate and live-session model exclusions
+use existing V1 member runtime state and group operations; they add no wire or
+persisted fields. For automatic active-member disable, the daemon commits the
+selector's replacement with the existing active-profile operation before disabling
+the former active member. Released server source at
+`22ac8263cfdbcdb845441b9044ff18199cf7652e` supports both operations. If no usable
+replacement exists, the runtime-state exclusion remains while physical disable
+waits. The server's priority fallback remains unchanged for manual disable,
+member/profile deletion, initial membership, and older daemons. This preserves
+their existing behavior without adding server-owned quota or model selection.
 
 `quotaLimitSelection` is optional in the V1 pool policy and absence means all
 provider-reported allowances. Updated clients author it only when the server
@@ -462,6 +669,16 @@ it for presentation and expiry-first ranking; absence preserves eligibility sema
 readers safely ignore it. Pool-selected usage projection filters only meters and
 preserves account-, subscription-, freshness-, and recovery-credit fields.
 
+Provider credits (Codex `credits`, Claude `extra_usage` or an in-band Claude
+`overageStatus`) travel as an ordinary quota meter with `unit: 'credits'` and no
+`details.limitCategory`; Codex adds the balance as `remaining` and the provider
+verdict as `isExhausted`. No wire field or enum value is added, so released readers
+parse it unchanged and treat it as one more meter. Updated readers classify it with
+the protocol `isConnectedServiceQuotaCreditMeter` owner: it is never an included
+allowance, every pool `quotaLimitSelection` keeps it, and an account whose included
+usage allowances are spent stays usable (ranked after accounts with included quota)
+while it has credit headroom. A provider usage-limit error remains authoritative.
+
 Provider rejection codes (for example Claude's `rate_limit`) are not allowance
 IDs. When the provider does not identify the exhausted allowance, recovery keeps
 that identity unknown and uses the existing account-level recovery policy; only
@@ -473,6 +690,36 @@ cancellation from recovery that stopped without an automatic retry. Current
 readers use the shared protocol interpretation; no new event enum or persisted
 recovery state is introduced. Primary-session failures remain visible even when
 independently owned background runs continue.
+
+### Failed-request account attribution (development)
+
+Runtime-auth failure classifications add optional `providerReportedOrganizationId`
+evidence. Explicit `null` means the provider organization is unproven; absence
+retains predecessor classification behavior. Request-issued provider account and
+organization fields likewise preserve explicit unknown values. Recovery intents
+keep their existing V1/V2 versions and keep the failed classification separate
+from their pending or adopted target. Intents written by the 0.2.18 and 0.2.19
+writers remain readable without migration; missing evidence cannot reconstruct
+an identity that was already recorded incorrectly.
+
+Member runtime state adds optional `lastFailureProviderLimitId` so fresh positive
+quota evidence can be matched to the failed allowance. Absence retains the
+conservative account-level rule. Existing freshness and policy cooldown govern
+clearing failure-derived blockers; the soft-switch freshness gate is unchanged.
+These are additive daemon/member-state facts, with no new server operation or
+recovery event version.
+
+Session group-binding metadata adds optional `appliedProfileId`. Updated session
+labels use it as observed account evidence; absent values retain the previous
+pool-account presentation. The existing `profileId` remains the fallback.
+Auth-choice writes omit observed evidence. Predecessor readers ignore this
+optional metadata fact without changing their selection behavior.
+
+Live Claude identity observations use the runner/daemon local turn-lifecycle
+transport. A predecessor daemon rejects the new observation event; the runner
+logs that rejection by default and retains existing session-account behavior.
+This evidence event is separate from turn success and failure, so it cannot
+clear blockers or prove a failed request's credential.
 
 ### Account-pool expiry-first strategy (development)
 
@@ -548,6 +795,28 @@ Draft documents preserve unknown extension fields as JSON. This lets a client wi
 composer contribution edit fields it understands without deleting newer semantic data; it does not
 authorize that client to execute the unknown contribution. Raw files, handles, secrets, and other
 device-only state remain outside the compatibility shape.
+
+### Unreadable account-settings entries (development)
+
+The released web readers `ui-web-v0.2.21` and
+`ui-web-v0.2.21-preview.212` at `f6f4032ffe21310f83a652c0c7dc07a205e66ee8`
+omit profiles, saved secrets and execution guidance entries they cannot parse
+from the runtime view. Replacing an array with that view can erase the omitted
+entries and their pruned profile-secret bindings.
+
+Updated 0.2 writeback uses the same entry schemas as the reader and retains
+unreadable baseline entries and their bindings. They remain unavailable to
+runtime consumers. Readable entries can still be edited or deleted; an unreadable
+collection or an identity collision refuses the affected write rather than
+overwriting unknown data. Profile editors validate with the canonical profile
+schema before submitting. The stored format and server API do not change.
+Older clients retain the destructive write behavior; this correction cannot
+restore entries already erased by an earlier write.
+
+0.3 keeps legacy profile/guidance arrays and bindings as read-only import sources;
+current profile entity admission and the saved-secret mutation owner validate
+writes separately. Its raw settings writer must not reintroduce writable legacy
+arrays to reproduce the 0.2 implementation.
 
 ### Request notification previews (development)
 
@@ -684,6 +953,18 @@ needs neither predecessor patch nor its source-build overrides.
 
 ### Inline question replies and notification presentation (development)
 
+Android remote action notifications in development use Expo data-only delivery
+when the existing push-token registration advertises the native
+`androidActionPresentationV1` capability. The CLI bounds the actual wire
+payload and preserves the selected category, channel, and request routing data.
+The native Expo presenter attaches the registered actions and applies the
+existing foreground policy. Firebase's automatic display bypasses that
+presenter for standard notification messages delivered in the background.
+This path requires the updated Android binary, relay, and CLI. Registrations
+without the capability continue to receive standard messages. Re-registering
+the same token without the capability clears it, including after an Android
+binary downgrade. iOS and non-action notifications use standard delivery.
+
 The existing structured-question descriptor normalizer projects supported single
 questions into optional `questionAnswerV1` notification data. Static native
 categories offer up to three numbered choices, whose complete mapping remains in
@@ -701,6 +982,13 @@ require their captured Account and occurrence, share the existing action lifetim
 and coordinator, and require an explicit success acknowledgement. Cached replies
 never replay. No second question store, permission-response fallback, or answer
 journal is added.
+
+Confirmed notification actions reconcile OS presentation immediately, including
+background execution without a loaded Session. Cleanup matches the saved Home,
+Account, request and occurrence against the current native inventory, preserving
+newer occurrences. Cleanup failure retains the confirmed decision and does not
+replay it. An RPC approval without answer fields cannot settle an
+`AskUserQuestion`; the question remains pending for a valid answer or denial.
 
 Released CLI `cli-v0.2.17` and `cli-v0.2.17-preview.1` at
 `a2c45c86804b24e60ac0b76146a3ef36dfcaa15b` use a strict structured-question request
@@ -761,6 +1049,20 @@ The migration edit and its retained-development reconciliation are one work unit
 That reconciliation is an operator/development action, not a shipped compatibility path. Do not add runtime checksum exceptions, migration-name aliases, duplicate no-op migrations, or automatic ledger repair merely to preserve unpublished development history.
 
 Keep PostgreSQL, SQLite, and MySQL migrations aligned by intent. Before publication, validate both a clean migration from the published baseline and the approved reconciliation path for any retained development database. After publication, preserve the exact migration history and test upgrades append-only.
+
+### Contributor grants (0.2 development)
+
+The migration creates a separate, database-assigned Contributor sequence and backfills attached legacy grants in grant-date order. For a legacy row that also carried a financial grant, the date comes from the original grant timestamp shared by that row. The migration keeps the historical Supporter rows and their numbers. The plan and public wall count active financial kinds only.
+
+GitHub grants a Contributor pass to an authenticated account after verifying a merged PR in `happier-dev/happier`. Detached codes continue to carry financial sponsorships. A self-hosted server that receives legacy contributor facts from a detached-code lookup assigns the local account its own Contributor number. Billing reconciliation changes financial facts independently and keeps an enabled avatar ring while the account has a Contributor pass.
+
+`GET /v1/account/plan` adds an optional `contributor` object with its number and ISO 8601 grant date. Updated readers accept the retired `supporterKind` value from older servers and normalize that value to null.
+
+### Wallet export (0.2 development)
+
+`GET /v1/account/plan` includes an optional `walletAvailable` object with boolean `apple` and `google` fields based on that server's credential configuration. Clients can hide both export controls on older servers that omit the field.
+
+With the Supporter feature enabled, authenticated `GET /v1/supporter/wallet/apple.pkpass` and `POST /v1/supporter/wallet/google` issue a signed export for the account's explicit `card` selection. The GET accepts the selection as a query parameter and the POST accepts it in a JSON body. An omitted selection prefers an active financial Supporter grant and falls back to a Contributor grant. Missing provider configuration returns `503 wallet_unavailable`. A missing grant returns `404 pass_not_found`. The exports carry the account's profile name and public QR destination. Google Wallet object IDs are scoped to the holder, so a grant transfer produces a new object. Saved passes are snapshots of the issued card.
 
 ### Unistyles native bindings (development)
 

@@ -1,11 +1,13 @@
 import chalk from 'chalk';
 import { randomUUID } from 'node:crypto';
 import { AGENTS_CORE, resolveAgentIdFromFlavor, type AgentId } from '@happier-dev/agents';
-import { parseBackendTargetKey } from '@happier-dev/protocol';
+import { buildBackendTargetKey, parseBackendTargetKey } from '@happier-dev/protocol';
 
 import { hasFlag } from '@/cli/commands/shared/argvFlags';
 import { wantsJson, printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { mapUnknownErrorToControlError } from '@/cli/control/controlErrorMapping';
+import { fetchCustomProfilesForProfileRouting, resolveProfileDefaultBackendTarget } from '@/cli/profileDefaultAgentRouting';
+import { resolveProfileByQuery } from '@/settings/profiles/resolveProfileForAgent';
 import type { Credentials } from '@/persistence';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { normalizeActionExecuteResult } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
@@ -25,6 +27,9 @@ async function resolveSessionCreateConnectedServices(params: Readonly<{
   executor: ReturnType<typeof createCliActionExecutorFromCredentials>;
   parsedOptions: ReturnType<typeof parseSessionCreateSpawnOptions>;
 }>): Promise<Record<string, unknown>> {
+  // Resume-only settles a submitted nonce. Current auth inventory cannot change that launch.
+  if (params.parsedOptions.resumeSpawnAttempt) return params.parsedOptions.actionInput;
+
   const intent = params.parsedOptions.connectedServicesAuthIntent;
   if (!intent || intent.kind === 'default') return params.parsedOptions.actionInput;
 
@@ -63,7 +68,9 @@ async function resolveSessionCreateConnectedServices(params: Readonly<{
 
 export async function cmdSessionCreate(
   argv: string[],
-  deps: Readonly<{ readCredentialsFn: () => Promise<Credentials | null> }>,
+  deps: Readonly<{
+    readCredentialsFn: () => Promise<Credentials | null>;
+  }>,
 ): Promise<void> {
   const json = wantsJson(argv);
   const parsedOptions = parseSessionCreateSpawnOptions(argv);
@@ -89,9 +96,29 @@ export async function cmdSessionCreate(
   const executor = createCliActionExecutorFromCredentials({ credentials });
   let actionRes;
   try {
+    let effectiveParsedOptions = parsedOptions;
+    if (parsedOptions.profileQuery && !parsedOptions.resumeSpawnAttempt) {
+      const profile = resolveProfileByQuery({
+        query: parsedOptions.profileQuery,
+        customProfiles: await fetchCustomProfilesForProfileRouting(credentials),
+      });
+      effectiveParsedOptions = { ...parsedOptions, actionInput: { ...parsedOptions.actionInput, profileId: profile.id } };
+      if (!parsedOptions.backendTargetKey) {
+        const defaultTarget = resolveProfileDefaultBackendTarget(profile);
+        if (defaultTarget) {
+          const backendTargetKey = buildBackendTargetKey(defaultTarget);
+          const { agentId: _implicitAgentId, ...actionInput } = effectiveParsedOptions.actionInput;
+          effectiveParsedOptions = {
+            ...effectiveParsedOptions,
+            backendTargetKey,
+            actionInput: { ...actionInput, backendTargetKey },
+          };
+        }
+      }
+    }
     const actionInput = await resolveSessionCreateConnectedServices({
       executor,
-      parsedOptions,
+      parsedOptions: effectiveParsedOptions,
     });
     actionRes = await executor.execute(
       'session.spawn_new',

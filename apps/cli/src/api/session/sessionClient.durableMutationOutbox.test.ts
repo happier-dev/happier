@@ -7,6 +7,8 @@ import { isDeepStrictEqual } from 'node:util';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  ACCEPTED_PENDING_SETTLEMENT_EVENT_V1,
+  AccountSettingsSchema,
   SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1,
   SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_V1,
   SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1,
@@ -46,17 +48,21 @@ const originalHappyHomeDir = process.env.HAPPIER_HOME_DIR;
 let pendingConsumerModules: Awaited<ReturnType<typeof loadPendingConsumerModules>> | null = null;
 
 async function loadPendingConsumerModules() {
-  const [client, queue, consumer, logging] = await Promise.all([
+  const [client, queue, consumer, logging, settings] = await Promise.all([
     import('./sessionClient'),
     import('@/agent/runtime/modeMessageQueue'),
     import('@/agent/runtime/sessionInput/SessionProviderInputConsumer'),
     import('@/ui/logger'),
+    import('@/settings/accountSettings/activeAccountSettingsSnapshot'),
   ]);
   return {
     ApiSessionClient: client.ApiSessionClient,
     MessageQueue2: queue.MessageQueue2,
     createSessionProviderInputConsumer: consumer.createSessionProviderInputConsumer,
     logger: logging.logger,
+    getActiveAccountSettingsSnapshot: settings.getActiveAccountSettingsSnapshot,
+    setActiveAccountSettingsSnapshot: settings.setActiveAccountSettingsSnapshot,
+    resetActiveAccountSettingsSnapshotForTests: settings.resetActiveAccountSettingsSnapshotForTests,
   };
 }
 
@@ -233,6 +239,235 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 });
 
 describe('ApiSessionClient durable mutation outbox', () => {
+  it.each(['new-turn', 'command', 'late-acceptance', 'aborted', 'reconnected', 'opaque', 'retry', 'accepted-continuation', 'unbound'] as const)(
+    'settles an accepted Pending input after its own publication: %s', async (kind) => {
+      useRealSupervisor = kind === 'reconnected';
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+        features: { sharing: { pendingQueueV2: { enabled: true }, pendingDeliveryState: { enabled: true } } },
+        capabilities: { session: { runtimeActivity: { protocolVersion: 2 }, pendingInput: { protocolVersion: 1 } } },
+      }), { status: 200 })));
+      const beginEntered = createDeferred<void>();
+      const releaseBegin = createDeferred<void>();
+      const releaseNewerBegin = createDeferred<void>();
+      const acceptedSettlement = createDeferred<void>();
+      let pendingCount = 1;
+      let claims = 0;
+      let begins = 0;
+      sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAck: async (event, payload) => {
+        if (event === 'session-runtime-activity-snapshot') {
+          const request = payload as { sessionId: string; mutationId: string; snapshot: { state: string; activeCount: number } };
+          return { status: 'applied', sessionId: request.sessionId, mutationId: request.mutationId,
+            projection: { ...request.snapshot, observedAt: 1, revision: 1 } };
+        }
+        if (event === 'pending-materialize-next') {
+          if (claims++ > 0) return { ok: true, didMaterialize: false, pendingCount, pendingBlockedCount: 0, pendingVersion: 2 };
+          return { ok: true, didMaterialize: true, didWrite: false, pendingCount, pendingBlockedCount: 0, pendingVersion: 2,
+            message: { id: null, seq: null, localId: 'publication-input', messageRole: 'user', providerAction: 'send',
+              requestedAction: { v: 1, kind: 'enqueue' }, deliveryState: { mode: 'provider', unresolved: true },
+              content: { t: 'plain', v: { role: 'user', localId: 'publication-input', content: { type: 'text', text: 'prompt' },
+                meta: { source: 'ui', sentFrom: 'web' } } }, createdAt: 1, updatedAt: 1 } };
+        }
+        if (event === 'session-turn-mutation') {
+          const mutation = payload as { action: string };
+          if (mutation.action === 'begin') {
+            if (begins++ === 0) { beginEntered.resolve(); await releaseBegin.promise; }
+            else if (kind === 'late-acceptance' || kind === 'retry' || kind === 'accepted-continuation') await releaseNewerBegin.promise;
+          }
+          return { ok: true, applied: true };
+        }
+        if (event === ACCEPTED_PENDING_SETTLEMENT_EVENT_V1) {
+          pendingCount = 0;
+          acceptedSettlement.resolve();
+          return { ok: true, didResolve: true, pendingCount, pendingBlockedCount: 0, pendingVersion: 3,
+            message: { id: 'committed-input', seq: 1, localId: 'publication-input', messageRole: 'user',
+              content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'prompt' } } }, createdAt: 1, updatedAt: 1 } };
+        }
+        return { ok: true };
+      } });
+      userSocketStub = createApiSessionSocketStub({ connected: false });
+      const { ApiSessionClient } = await import('./sessionClient');
+      const fixture = createPlainSessionFixture({ id: 'publication-session', pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 });
+      const client = new ApiSessionClient('tok', { ...fixture, metadata: { ...fixture.metadata, flavor: 'codex', machineId: 'machine-1' } });
+      try {
+        await client.getRuntimeActivitySnapshotPublisher().publish({ state: 'idle', activeCount: 0 });
+        await expect.poll(() => (client as unknown as {
+          sessionSyncPendingInputServerContract: { mode?: string } | null;
+        }).sessionSyncPendingInputServerContract?.mode).toBe('session_sync_v2_pending_input_v1');
+        await expect(client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' })).resolves.toMatchObject({
+          type: 'materialized', localId: 'publication-input',
+        });
+        const observe = client.bindProviderInputOutcomeProducer({ providerId: 'codex', mode: 'app-server', matchesCurrentSession: () => true });
+        if (kind === 'command') {
+          observe({ kind: 'accepted', localId: 'publication-input', delivery: { kind: 'command' } });
+          await acceptedSettlement.promise;
+          expect(pendingCount).toBe(0);
+          return;
+        }
+        if (kind === 'unbound') {
+          observe({ kind: 'accepted', localId: 'publication-input', delivery: { kind: 'primary_turn' } });
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(pendingCount).toBe(1);
+        }
+        const started = await client.sessionTurnLifecycle.beginTurn({ provider: 'codex', startingInputLocalIds: ['publication-input'] });
+        await beginEntered.promise;
+        if (kind === 'accepted-continuation') {
+          observe({ kind: 'accepted', localId: 'publication-input', delivery: { kind: 'primary_turn' } });
+          await client.sessionTurnLifecycle.completeTurn({ provider: 'codex' });
+          const continuation = await client.sessionTurnLifecycle.beginTurn({ provider: 'codex', startingInputLocalIds: ['publication-input'] });
+          expect(continuation.turnId).not.toBe(started.turnId);
+        }
+        if (kind === 'late-acceptance') {
+          await client.sessionTurnLifecycle.completeTurn({ provider: 'codex' });
+          const newer = await client.sessionTurnLifecycle.beginTurn({ provider: 'codex' });
+          expect(newer.turnId).not.toBe(started.turnId);
+        }
+        if (kind === 'retry') {
+          releaseBegin.resolve();
+          await expect.poll(() => readPersistedOutboxMutationCount('publication-session')).toBe(0);
+          await client.sessionTurnLifecycle.cancelTurn({ provider: 'codex' });
+          const retried = await client.sessionTurnLifecycle.beginTurn({ provider: 'codex', startingInputLocalIds: ['publication-input'] });
+          expect(retried.turnId).not.toBe(started.turnId);
+        }
+        observe({ kind: 'accepted', localId: 'publication-input', ...(kind === 'opaque' ? {} : { delivery: { kind: 'primary_turn' as const } }) });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        if (kind === 'opaque') {
+          await expect.poll(() => pendingCount).toBe(0);
+          return;
+        }
+        expect(pendingCount).toBe(1);
+        if (kind === 'aborted') {
+          client.beginRuntimeTermination();
+          releaseBegin.resolve();
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(pendingCount).toBe(1);
+          return;
+        }
+        if (kind === 'reconnected') {
+          expect(disconnectSessionTransport).not.toBeNull();
+          disconnectSessionTransport?.();
+          await expect.poll(() => transportCreationCount).toBe(2);
+          await expect.poll(() => (client as unknown as {
+            sessionConnectionEpoch: number;
+          }).sessionConnectionEpoch).toBe(2);
+        }
+        releaseBegin.resolve();
+        if (kind === 'retry') releaseNewerBegin.resolve();
+        await acceptedSettlement.promise;
+        expect(pendingCount).toBe(0);
+      } finally {
+        releaseBegin.resolve();
+        releaseNewerBegin.resolve();
+        await client.close();
+      }
+    },
+  );
+
+  it.each(['pending', 'late_failure', 'completed', 'canceled', 'scoped_cancel', 'disposed'] as const)(
+    'reconciles an offline permission on reconnect when it is %s', async (outcome) => {
+    useRealSupervisor = true;
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      features: { sharing: { pendingQueueV2: { enabled: true } } }, capabilities: {},
+    }), { status: 200 })));
+    vi.stubEnv('HAPPIER_SESSION_SOCKET_CONNECT_TIMEOUT_MS', '5');
+    const connectionReady = createDeferred<void>();
+    sessionConnectionGate = outcome === 'late_failure' ? null : connectionReady.promise;
+    const firstAckEntered = createDeferred<void>();
+    const releaseFirstAck = createDeferred<void>();
+    let failFirstAck = outcome === 'late_failure';
+    let serverState: AgentState = {};
+    let version = 0;
+    sessionSocketStub = createApiSessionSocketStub({ connected: false, emitWithAck: async (event, payload) => {
+      if (event !== 'update-state') return { ok: true };
+      const value = payload as { expectedVersion: number; agentState: string };
+      const proposed = JSON.parse(value.agentState) as AgentState;
+      if (failFirstAck && proposed.requests?.permission) {
+        failFirstAck = false;
+        firstAckEntered.resolve();
+        await releaseFirstAck.promise;
+        return { result: 'error' };
+      }
+      if (value.expectedVersion !== version) {
+        return { result: 'version-mismatch', version, agentState: JSON.stringify(serverState) };
+      }
+      serverState = proposed;
+      return { result: 'success', version: ++version, agentState: value.agentState };
+    } });
+    userSocketStub = createApiSessionSocketStub({ connected: false });
+    const { ApiSessionClient } = await import('./sessionClient');
+    const { AgentStateRequestStore } = await import('@/agent/permissions/agentStateRequestStore');
+    const { logger } = await import('@/ui/logger');
+    const infoFile = vi.spyOn(logger, 'infoFile');
+    const client = new ApiSessionClient('tok', createPlainSessionFixture({ id: 's-offline-permission' }));
+    const store = new AgentStateRequestStore({ session: client, logPrefix: '[OfflinePermission]' });
+    const request = {
+      requestId: 'permission', occurrenceId: 'offline-occurrence', toolName: 'Bash',
+      toolInput: { command: 'pwd' }, createdAt: 10,
+    };
+    try {
+      if (outcome === 'late_failure') {
+        await expect.poll(() => sessionSocketStub?.connected).toBe(true);
+        await realSupervisorConnectedCompletion;
+      }
+      store.publishRequest({ ...request, replaceCompletedRequest: outcome === 'completed' });
+      if (outcome === 'scoped_cancel') {
+        store.publishRequest({ ...request, requestId: 'retained', toolName: 'Write' });
+      }
+      if (outcome === 'late_failure') {
+        await firstAckEntered.promise;
+        disconnectSessionTransport?.();
+        await expect.poll(() => transportCreationCount).toBe(2);
+        await expect.poll(() => sessionSocketStub?.connected).toBe(true);
+        releaseFirstAck.resolve();
+      } else {
+        // This FIFO write settles after the publication's initial connection wait has expired.
+        await expect(client.updateAgentState((state) => state)).rejects.toMatchObject({ code: 'socket_not_connected' });
+      }
+      expect(serverState.requests).toBeUndefined();
+      if (outcome === 'completed') {
+        serverState = { completedRequests: { permission: {
+          tool: request.toolName, arguments: request.toolInput, createdAt: request.createdAt,
+          occurrenceId: request.occurrenceId, completedAt: Date.now(), status: 'approved',
+        } } };
+        version += 1;
+      } else if (outcome === 'canceled' || outcome === 'scoped_cancel') {
+        const { writeCredentialsLegacy } = await import('@/persistence');
+        await writeCredentialsLegacy({ secret: new Uint8Array(32).fill(7), token: 'tok' });
+        await store.cancelAllRequests({
+          reason: 'Dialog dismissed while offline', shouldCancel: (entry) => entry.tool !== 'Write',
+        });
+      } else if (outcome === 'disposed') {
+        store.dispose();
+      }
+      connectionReady.resolve();
+      if (outcome !== 'pending' && outcome !== 'late_failure') {
+        await expect.poll(() => sessionSocketStub?.connected).toBe(true);
+        await realSupervisorConnectedCompletion;
+        await client.updateAgentState((state) => state);
+        expect(serverState.requests?.permission).toBeUndefined();
+        if (outcome === 'completed') expect(serverState.completedRequests?.permission.status).toBe('approved');
+        if (outcome === 'scoped_cancel') expect(serverState.requests?.retained).toMatchObject({ tool: 'Write' });
+        return;
+      }
+      await expect.poll(() => serverState.requests?.permission).toMatchObject({
+        tool: 'Bash', arguments: request.toolInput, createdAt: 10, occurrenceId: expect.any(String),
+      });
+      const occurrenceId = serverState.requests?.permission.occurrenceId;
+      expect(infoFile).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+        operation: 'publish_request', sessionId: 's-offline-permission', error: expect.any(Object),
+      }));
+      store.publishRequest(request);
+      await client.updateAgentState((state) => state);
+      expect(Object.keys(serverState.requests ?? {})).toEqual(['permission']);
+      expect(serverState.requests?.permission.occurrenceId).toBe(occurrenceId);
+    } finally {
+      connectionReady.resolve();
+      releaseFirstAck.resolve();
+      store.dispose();
+      await client.close();
+      infoFile.mockRestore();
+    }
+  });
+
   it('acknowledges a fast-start permission through the attached Deferred client before resolving its provider', async () => {
     const request = { tool: 'Write', arguments: {}, createdAt: 1 };
     let serverState: AgentState = {};
@@ -851,42 +1086,90 @@ describe('ApiSessionClient durable mutation outbox', () => {
     await client.close();
   });
 
-  it.each(['offline', 'late-failure', 'discarded', 'opencode', 'deferred', 'deferred-before-attach'] as const)('publishes a streamed final after reconnect without another turn (%s)', async (scenario) => {
+  it.each(['offline', 'late-failure', 'discarded', 'opencode', 'deferred', 'deferred-before-attach', 'publisher-readiness'] as const)('publishes a streamed final after reconnect without another turn (%s)', async (scenario) => {
     useRealSupervisor = true;
+    const withPublisher = scenario === 'publisher-readiness';
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
-      features: { sharing: { pendingQueueV2: { enabled: true } } }, capabilities: {},
+      features: { sharing: { pendingQueueV2: { enabled: true } } },
+      capabilities: withPublisher ? { session: { runtimeActivity: { protocolVersion: 2 }, pendingInput: { protocolVersion: 1 } } } : {},
     }), { status: 200 })));
     const stored = new Map<string, unknown>();
     const firstAck = createDeferred<void>();
+    const reconnectActivity = createDeferred<void>();
+    const reconnectActivityAck = createDeferred<void>();
+    const finalAttempt = createDeferred<void>();
+    const finalAck = createDeferred<void>();
     let messageAttempts = 0;
     let committedMessageSeq = 0;
-    sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAck: async (event, payload) => {
-      if (event === 'message') {
-        const message = payload as { localId: string; message: unknown };
-        // Deferred attachment can also publish its startup-flush warning. Track
-        // only the final's identity when checking replay and duplicate delivery.
-        if (message.localId === 'final-segment') {
-          messageAttempts += 1;
-          if (scenario === 'late-failure' && messageAttempts === 1) {
-            await firstAck.promise;
-            return { ok: false, error: 'write_failed' };
+    let pendingClaims = 0;
+    const createSocket = (replacement: boolean) => {
+      let publisherRegistered = false;
+      return createApiSessionSocketStub({ connected: !replacement, emitWithAck: async (event, payload) => {
+        if (event === 'session-runtime-activity-snapshot') {
+          const request = payload as { sessionId: string; mutationId: string; snapshot: { state: string; activeCount: number } };
+          if (replacement) {
+            reconnectActivity.resolve();
+            await reconnectActivityAck.promise;
           }
-          stored.set(message.localId, message.message);
+          publisherRegistered = true;
+          return { status: 'applied', sessionId: request.sessionId, mutationId: request.mutationId,
+            projection: { ...request.snapshot, observedAt: 1, revision: 1 } };
         }
-        return { ok: true, id: message.localId, localId: message.localId, seq: ++committedMessageSeq };
-      }
-      return { ok: true };
-    } });
+        if (event === 'pending-materialize-next') {
+          pendingClaims += 1;
+          if (!publisherRegistered) return { ok: false, error: 'forbidden' };
+          return { ok: true, didMaterialize: false, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 2 };
+        }
+        if (event === 'session-runtime-activity-close') return { status: 'closed', sessionId: 'offline-final' };
+        if (event === 'message') {
+          const message = payload as { localId: string; message: unknown };
+          // Deferred attachment can also publish its startup-flush warning. Track
+          // only the final's identity when checking replay and duplicate delivery.
+          if (message.localId === 'final-segment') {
+            messageAttempts += 1;
+            if (withPublisher) {
+              if (!publisherRegistered) return { ok: false, error: 'forbidden' };
+              finalAttempt.resolve();
+              await finalAck.promise;
+            }
+            if (scenario === 'late-failure' && messageAttempts === 1) {
+              await firstAck.promise;
+              return { ok: false, error: 'write_failed' };
+            }
+            stored.set(message.localId, message.message);
+          }
+          return { ok: true, id: message.localId, localId: message.localId, seq: ++committedMessageSeq };
+        }
+        return { ok: true };
+      } });
+    };
+    const initialSocket = createSocket(false);
+    sessionSocketStub = initialSocket;
+    if (withPublisher) sessionSocketStubFactory = () => transportCreationCount === 1 ? initialSocket : createSocket(true);
     userSocketStub = createApiSessionSocketStub({ connected: false });
     const { ApiSessionClient } = await import('./sessionClient');
     const { createCurrentSessionTranscriptPort } = await import('./createCurrentSessionTranscriptPort');
     const { createStreamedTranscriptWriter } = await import('./streamedTranscriptWriter');
-    const client = new ApiSessionClient('tok', createPlainSessionFixture({ id: 'offline-final' }));
+    const fixture = createPlainSessionFixture({ id: 'offline-final', ...(withPublisher ? {
+      pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1,
+    } : {}) });
+    const lifecycle = withPublisher
+      ? await (await import('@/agent/runtime/initializeBackendRunSession')).createBackendRunRuntimeActivityLifecycle(undefined)
+      : null;
+    const start = createDeferred<void>();
+    if (withPublisher) sessionConnectionGate = start.promise;
+    const client = new ApiSessionClient('tok', withPublisher ? {
+      ...fixture, metadata: { ...fixture.metadata, machineId: 'machine-1' },
+    } : fixture, lifecycle?.clientConfig());
     let transcriptSession: StreamedTranscriptWriterSession = scenario === 'opencode'
       ? (await import('@/backends/opencode/server/createOpenCodeTranscriptStreamSession')).createOpenCodeTranscriptStreamSession({
         session: client, baseMeta: {},
       })
       : createCurrentSessionTranscriptPort(() => client);
+    if (withPublisher) {
+      transcriptSession = (await import('@/backends/claude/remote/createClaudeRemoteStreamedTranscriptSession'))
+        .createClaudeRemoteStreamedTranscriptSession(client);
+    }
     let deferredToAttach: DeferredApiSessionClient | null = null;
     if (scenario === 'deferred' || scenario === 'deferred-before-attach') {
       const { DeferredApiSessionClient } = await import('@/agent/runtime/startup/DeferredApiSessionClient');
@@ -899,11 +1182,13 @@ describe('ApiSessionClient durable mutation outbox', () => {
         .createClaudeRemoteStreamedTranscriptSession(deferred);
     }
     const writer = createStreamedTranscriptWriter({
-      provider: scenario === 'opencode' ? 'opencode' : 'codex', session: transcriptSession,
+      provider: scenario === 'opencode' ? 'opencode' : withPublisher ? 'claude' : 'codex', session: transcriptSession,
       makeLocalId: () => 'final-segment', initialCheckpointDelayMs: 60_000,
     });
     const reconnect = createDeferred<void>();
     try {
+      await lifecycle?.attachSession(client);
+      start.resolve();
       await expect.poll(() => realSupervisorConnectedCompletion).not.toBeNull();
       await realSupervisorConnectedCompletion;
       let inFlightFlush: Promise<unknown> | null = null;
@@ -927,6 +1212,16 @@ describe('ApiSessionClient durable mutation outbox', () => {
       if (scenario === 'discarded') writer.discard();
       reconnect.resolve();
       await expect.poll(() => client.getEphemeralStreamConnectionEpoch(), { timeout: 10_000 }).toBe(2);
+      if (withPublisher) {
+        await reconnectActivity.promise;
+        expect(messageAttempts).toBe(0);
+        reconnectActivityAck.resolve();
+        await finalAttempt.promise;
+        await expect(client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' }))
+          .resolves.toMatchObject({ type: 'retryable_transport' });
+        expect(pendingClaims).toBe(0);
+        finalAck.resolve();
+      }
       firstAck.resolve();
       await inFlightFlush;
       if (scenario === 'discarded') {
@@ -939,14 +1234,24 @@ describe('ApiSessionClient durable mutation outbox', () => {
       });
       await expect.poll(() => writer.hasPendingSegments()).toBe(false);
       expect(stored.size).toBe(1);
+      if (withPublisher) {
+        await realSupervisorConnectedCompletion;
+        await expect(client.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' }))
+          .resolves.toMatchObject({ type: 'no_pending' });
+        expect(pendingClaims).toBe(1);
+      }
       disconnectSessionTransport?.();
       await expect.poll(() => client.getEphemeralStreamConnectionEpoch(), { timeout: 10_000 }).toBe(3);
       await realSupervisorConnectedCompletion;
       expect(messageAttempts).toBe(scenario === 'late-failure' ? 2 : 1);
     } finally {
+      start.resolve();
       reconnect.resolve();
       firstAck.resolve();
+      reconnectActivityAck.resolve();
+      finalAck.resolve();
       writer.discard();
+      await lifecycle?.dispose();
       await client.close();
     }
   });
@@ -1139,9 +1444,14 @@ describe('ApiSessionClient durable mutation outbox', () => {
       'publisher readiness',
       'version-mismatch acknowledgement and matching hint',
       'version-mismatch acknowledgement without another hint',
+      'idle revision required by fresher account settings',
+      'idle revision on an attached deferred client',
     ] as const)('delivers Pending through the real consumer after %s without another queue mutation', async (contract) => {
-      const versionMismatch = contract !== 'publisher readiness';
+      const versionMismatch = contract.startsWith('version-mismatch');
       const withoutSecondHint = contract === 'version-mismatch acknowledgement without another hint';
+      const fresherSettingsRequireIdle = contract === 'idle revision required by fresher account settings';
+      const usesDeferredClient = contract === 'idle revision on an attached deferred client';
+      const requiresIdleRevision = fresherSettingsRequireIdle || usesDeferredClient;
       useRealSupervisor = true;
       vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
         features: { sharing: { pendingQueueV2: { enabled: true }, pendingDeliveryState: { enabled: true } } },
@@ -1152,6 +1462,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
       const activityAck = createDeferred<void>();
       const metadata = { ...createPlainSessionFixture().metadata, machineId: 'machine-1' };
       let pendingClaims = 0;
+      const idleClaims: unknown[] = [];
       sessionSocketStub = createApiSessionSocketStub({
         connected: true,
         emit: (event, args) => {
@@ -1174,6 +1485,15 @@ describe('ApiSessionClient durable mutation outbox', () => {
           }
           if (event === 'pending-materialize-next') {
             pendingClaims += 1;
+            if (requiresIdleRevision) {
+              idleClaims.push(payload);
+              if ((payload as { expectedRuntimeActivityRevision?: number }).expectedRuntimeActivityRevision !== 1) {
+                return {
+                  ok: true, didMaterialize: false, deferredReason: 'runtime_activity_unknown',
+                  pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1,
+                };
+              }
+            }
             if (versionMismatch) {
               expect(payload).toMatchObject({
                 sid: 's1',
@@ -1215,7 +1535,10 @@ describe('ApiSessionClient durable mutation outbox', () => {
       }) } });
 
       if (!pendingConsumerModules) throw new Error('Missing real Pending consumer test preparation');
-      const { ApiSessionClient, MessageQueue2, createSessionProviderInputConsumer, logger } = pendingConsumerModules;
+      const {
+        ApiSessionClient, MessageQueue2, createSessionProviderInputConsumer, logger,
+        getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests,
+      } = pendingConsumerModules;
       const decisions = vi.spyOn(logger, 'infoFile');
       const client = new ApiSessionClient('tok', createPlainSessionFixture({
         id: 's1', pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 0,
@@ -1223,9 +1546,36 @@ describe('ApiSessionClient durable mutation outbox', () => {
       }));
       const controller = new AbortController();
       const queue = new MessageQueue2<null>(() => 'mode');
-      const consumer = createSessionProviderInputConsumer({ messageQueue: queue, session: client });
+      let deferred: DeferredApiSessionClient | undefined;
+      if (usesDeferredClient) {
+        const { DeferredApiSessionClient } = await import('@/agent/runtime/startup/DeferredApiSessionClient');
+        deferred = new DeferredApiSessionClient({
+          placeholderSessionId: 'unattached', limits: { maxEntries: 10, maxBytes: 10_000 },
+        });
+      }
+      const consumer = createSessionProviderInputConsumer({
+        messageQueue: queue,
+        session: deferred ?? client,
+        pendingQueueDeliveryTiming: usesDeferredClient ? 'after_runtime_idle' : 'after_foreground_ready',
+        ...(fresherSettingsRequireIdle ? {
+          resolvePendingQueueDeliveryTiming: () => {
+            const current = getActiveAccountSettingsSnapshot();
+            if (current) return current.settings.sessionPendingQueueDeliveryTiming;
+            // The transport can observe a settings update after the consumer reads its option.
+            setActiveAccountSettingsSnapshot({
+              source: 'network',
+              settings: AccountSettingsSchema.parse({ sessionPendingQueueDeliveryTiming: 'after_runtime_idle' }),
+              settingsVersion: 1,
+              loadedAtMs: 1,
+              settingsSecretsReadKeys: [],
+            });
+            return 'after_foreground_ready';
+          },
+        } : {}),
+      });
       let publication: Promise<void> | null = null;
       try {
+        await deferred?.attach(client as unknown as DeferredApiSessionTarget);
         client.onUserMessage((message, info) => queue.push(message.content.text, null, {
           userMessageLocalId: message.localId,
           userMessageSeq: info?.seq ?? null,
@@ -1233,7 +1583,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
         }));
         publication = client.getRuntimeActivitySnapshotPublisher().publish({ state: 'idle', activeCount: 0 });
         await activityRequest.promise;
-        if (versionMismatch) {
+        if (versionMismatch || requiresIdleRevision) {
           activityAck.resolve();
           await publication;
           // Finish the real connection callback so its readiness wake cannot rescue a later lost ACK wake.
@@ -1247,7 +1597,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
         const batch = consumer.waitForNextInput({ abortSignal: controller.signal });
         const received: Array<Awaited<typeof batch>> = [];
         void batch.then((value) => { received.push(value); });
-        if (!versionMismatch) {
+        if (!versionMismatch && !requiresIdleRevision) {
           // Observe the real consumer's bounded pre-readiness rejoin before releasing the OS/network ACK.
           await expect.poll(() => decisions.mock.calls.filter(([label, detail]) => (
             label === '[pendingQueue] input consumer materialization decision'
@@ -1256,7 +1606,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
           )).length).toBeGreaterThanOrEqual(2);
           expect(pendingClaims).toBe(0);
           activityAck.resolve();
-        } else {
+        } else if (versionMismatch) {
           await expect.poll(() => decisions.mock.calls.filter(([label, detail]) => (
             label === '[pendingQueue] input consumer materialization decision'
             && detail !== null && typeof detail === 'object'
@@ -1272,12 +1622,23 @@ describe('ApiSessionClient durable mutation outbox', () => {
             });
           }
         }
+        if (requiresIdleRevision) {
+          // A real claim reached the server boundary under the idle policy and was deferred.
+          await expect.poll(() => idleClaims[0]).toMatchObject({ deliveryTiming: 'after_runtime_idle' });
+          expect(idleClaims[0]).not.toHaveProperty('expectedRuntimeActivityRevision');
+        }
         await expect.poll(() => received).toEqual([expect.objectContaining({
           message: 'prompt accepted before publisher readiness',
           userMessageLocalIds: ['early-pending'], providerAcceptancePending: true,
         })]);
         await batch;
-        expect(pendingClaims).toBe(versionMismatch ? 2 : 1);
+        expect(pendingClaims).toBe(versionMismatch || requiresIdleRevision ? 2 : 1);
+        if (requiresIdleRevision) {
+          expect(idleClaims).toMatchObject([
+            { deliveryTiming: 'after_runtime_idle' },
+            { deliveryTiming: 'after_runtime_idle', expectedRuntimeActivityRevision: 1 },
+          ]);
+        }
         expect(queue.size()).toBe(0);
       } finally {
         controller.abort();
@@ -1286,6 +1647,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
         await consumer.closeProviderInputAdmissionAndWaitForDispatches();
         await client.close();
         decisions.mockRestore();
+        if (fresherSettingsRequireIdle) resetActiveAccountSettingsSnapshotForTests();
       }
     });
   });

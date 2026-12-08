@@ -7,6 +7,7 @@ import { isClaudeCliJavaScriptFile } from '@/backends/claude/utils/resolveClaude
 import { readCredentials, readSettings } from '@/persistence';
 import { logger } from '@/ui/logger';
 import { authAndSetupMachineIfNeeded, ensureMachineIdForCredentials } from '@/ui/auth';
+import { assertBackendEnabledByAccountSettings } from '@/settings/backendEnabled';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { resolveSessionStartAccountSettingsContext } from '@/settings/accountSettings/resolveSessionStartAccountSettingsContext';
 import { resolveSessionStartAccountSettingsRefreshMode } from '@/settings/accountSettings/resolveSessionStartAccountSettingsRefreshMode';
@@ -26,7 +27,8 @@ import { readProviderCliOverride } from '@/runtime/managedTools/providerCliResol
 import { isBun } from '@/utils/runtime';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { handleResumeCommand } from '@/cli/commands/resume';
-import { partitionProviderSessionArgs, type ProviderSessionArgPartitionResult } from '@/cli/providerSessionArgPartition';
+import type { ProviderSessionArgPartitionResult } from '@/cli/providerSessionArgPartition';
+import { partitionClaudeSessionArgs } from '@/backends/claude/cli/partitionClaudeSessionArgs';
 import { HAPPY_STARTING_MODE_UNIFIED } from '@/terminal/tmux/headlessTmuxArgs';
 import {
   overlayDirectConnectedServiceEnvironment,
@@ -166,13 +168,7 @@ export async function handleClaudeCliCommand(context: CommandContext): Promise<v
   const strippedArgs = stripHappyInternalSettingsFlag(args);
 
   const claudeWrapperFlags = extractClaudeWrapperFlags(strippedArgs);
-  const parsed = partitionProviderSessionArgs({
-    args: claudeWrapperFlags.argsWithoutWrapperFlags,
-    providerSubcommand: 'claude',
-    forwardModelFlag: true,
-    forwardResumeFlag: true,
-    yoloProviderArgs: ['--dangerously-skip-permissions'],
-  });
+  const parsed = partitionClaudeSessionArgs(claudeWrapperFlags.argsWithoutWrapperFlags);
 
   const options: StartOptions = buildClaudeStartOptionsFromParsedArgs(parsed, claudeWrapperFlags.jsRuntime);
   if (parsed.startingMode) {
@@ -282,12 +278,12 @@ ${chalk.bold.cyan(`Claude Code Options (from \`${providerHelpCommand}\`):`)}
   const accountSettingsBootstrapMode = shouldPreferFastBootstrap ? 'fast' : 'blocking';
   const shouldForceAccountSettingsRefresh = refreshSettings || isDaemonStartedRemoteSession;
 
-  let credentials = await readCredentials();
+  let credentials = context.sessionStart?.credentials ?? await readCredentials();
   if (!credentials) {
     const auth = await authAndSetupMachineIfNeeded();
     credentials = auth.credentials;
   } else {
-    await ensureMachineIdForCredentials(credentials);
+    if (!context.sessionStart) await ensureMachineIdForCredentials(credentials);
     if (shouldAutoStartDaemonAfterAuth({ env: process.env, isDaemonProcess: configuration.isDaemonProcess, startedBy })) {
       void ensureDaemonRunningForSessionCommand().catch((error) => {
         logger.debug('[claude] Failed to auto-start daemon (non-fatal)', error);
@@ -312,7 +308,7 @@ ${chalk.bold.cyan(`Claude Code Options (from \`${providerHelpCommand}\`):`)}
   let restoreDirectConnectedServiceEnvironment: (() => void) | null = null;
   let runCompleted = false;
   try {
-    const snapshot = await bootstrapAccountSettingsContext({
+    const snapshot = context.sessionStart?.accountSettingsContext ?? await bootstrapAccountSettingsContext({
       agentId: 'claude',
       credentials,
       mode: accountSettingsBootstrapMode,
@@ -325,7 +321,9 @@ ${chalk.bold.cyan(`Claude Code Options (from \`${providerHelpCommand}\`):`)}
     const effectiveSnapshot = await resolveSessionStartAccountSettingsContext({
       startedBy,
       snapshot,
+      refreshRequested: refreshSettings,
     });
+    assertBackendEnabledByAccountSettings({ agentId: 'claude', settings: effectiveSnapshot.settings });
     options.claudeRemoteMetaDefaults = resolveProviderOutgoingMessageMetaExtras({
       agentId: 'claude',
       settings: effectiveSnapshot.settings,

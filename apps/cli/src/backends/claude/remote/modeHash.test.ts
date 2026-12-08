@@ -27,8 +27,8 @@ describe('hashClaudeEnhancedModeForQueue', () => {
         const base = makeMode(runtime);
         const enabled = { ...base, claudeCodeIncludeInNativeHistory: true };
         const disabled = { ...base, claudeCodeIncludeInNativeHistory: false };
-        expect(hashClaudeEnhancedModeForQueue(enabled)).not.toBe(hashClaudeEnhancedModeForQueue(base));
-        expect(hashClaudeEnhancedModeForQueue(disabled)).toBe(hashClaudeEnhancedModeForQueue(base));
+        expect(hashClaudeEnhancedModeForQueue(enabled)).toBe(hashClaudeEnhancedModeForQueue(base));
+        expect(hashClaudeEnhancedModeForQueue(disabled)).not.toBe(hashClaudeEnhancedModeForQueue(base));
     });
 
     it('keeps runtime-selector changes out of the active runtime hash', () => {
@@ -296,7 +296,7 @@ describe('hashClaudeEnhancedModeForQueue', () => {
         expect(next).not.toBe(base);
     });
 
-    it('does not change when reasoning effort is set to high (provider default; Agent SDK enabled)', () => {
+    it('distinguishes explicit default effort from inheriting native saved effort', () => {
         const base = hashClaudeEnhancedModeForQueue(makeMode({
             claudeRemoteAgentSdkEnabled: true,
             claudeRemoteSettingSourcesV2: ['project'],
@@ -310,7 +310,7 @@ describe('hashClaudeEnhancedModeForQueue', () => {
             reasoningEffort: 'high',
         }));
 
-        expect(next).toBe(base);
+        expect(next).not.toBe(base);
     });
 
     it('changes when claudeRemoteDisableTodos changes (Agent SDK disabled)', () => {

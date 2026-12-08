@@ -1,6 +1,7 @@
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import type { SessionForkStrategyAvailability } from '@/sync/domains/sessionFork/forkUiSupport';
+import type { SessionForkOperationRoute } from '@/sync/domains/sessionFork/sessionForkStrategy';
 import type { SessionForkStrategyRequest } from '@/sync/domains/sessionFork/useSessionForkStrategyFlow';
 
 import {
@@ -20,6 +21,8 @@ export type OpenSessionForkStrategyModalParams = Readonly<{
      * Session's server and source-context continuation is not offered.
      */
     configureNewSession: (() => void) | null;
+    /** A route already chosen by the tap that opened the modal; see `SessionForkStrategyModal`. */
+    initialRoute?: SessionForkOperationRoute | null;
 }>;
 
 /**
@@ -41,6 +44,7 @@ export function openSessionForkStrategyModal(params: OpenSessionForkStrategyModa
             sourcePreview: params.sourcePreview ?? null,
             navigate: params.navigate,
             onConfigureNewSession: params.configureNewSession ?? null,
+            initialRoute: params.initialRoute ?? null,
         },
         chrome: {
             kind: 'card',

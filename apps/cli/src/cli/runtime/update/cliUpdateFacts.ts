@@ -1,8 +1,7 @@
-import { realpathSync } from 'node:fs';
-
 import type { CliInstallSource, CliUpdateFacts } from '@happier-dev/protocol';
 import {
   describeHappierCliOrigin,
+  doesCliLauncherUseInstallation,
   type HappierCliOrigin,
   readInstalledVersionMarkersSync,
   readLastCliUpdateResult,
@@ -16,21 +15,11 @@ import { configuration } from '@/configuration';
 
 import packageJson from '../../../../package.json';
 
-function comparablePath(path: string, platform: NodeJS.Platform): string {
-  let resolved = path;
-  try {
-    resolved = realpathSync(path);
-  } catch {
-    // A path that does not resolve is compared as given.
-  }
-  const normalized = resolved.replace(/\\/g, '/').replace(/\/+$/, '');
-  return platform === 'win32' ? normalized.toLowerCase() : normalized;
-}
-
 /**
  * Where the running CLI came from. `managed` only when this process runs a version the managed
- * install of its own ring recorded (`current.version` present and the executable inside that
- * install's `versions/`) — the install the one update transaction can replace and restore.
+ * install of its own ring recorded (`current.version` present and the canonical launcher owner
+ * matches the executable to that install, including its home bin shortcuts) — the install the
+ * one update transaction can replace and restore.
  */
 function resolveRunningCliInstallSource(params: Readonly<{
   homeDir: string;
@@ -39,16 +28,21 @@ function resolveRunningCliInstallSource(params: Readonly<{
   invokedPath: string;
   platform: NodeJS.Platform;
   npmPackageName: string;
-}>): Readonly<{ installSource: CliInstallSource; packageManagerCommand: string | null }> {
+}>): Readonly<
+  | { installSource: 'managed'; installedVersion: string }
+  | { installSource: Exclude<CliInstallSource, 'managed'>; packageManagerCommand: string | null }
+> {
   const layout = resolveFirstPartyInstallLayout({
     componentId: 'happier-cli',
     channel: params.publicReleaseRing,
     processEnv: { HAPPIER_HOME_DIR: params.homeDir },
   });
   const { currentVersionId } = readInstalledVersionMarkersSync(layout);
-  const versionsDir = `${comparablePath(layout.versionsDir, params.platform)}/`;
-  if (currentVersionId && comparablePath(params.execPath, params.platform).startsWith(versionsDir)) {
-    return { installSource: 'managed', packageManagerCommand: null };
+  if (currentVersionId && doesCliLauncherUseInstallation({
+    launcher: [params.execPath],
+    installationRoots: [layout.installRoot],
+  })) {
+    return { installSource: 'managed', installedVersion: currentVersionId };
   }
   const origin = resolveRunningCliPackageManagerOrigin(params);
   return origin
@@ -91,11 +85,9 @@ export function resolveRunningCliPackageManagerOrigin(params: Readonly<{
  * version, the ring-filtered cached daily check, the install source with the exact command that
  * updates it, whether its daemon can run the update itself, and the last update outcome.
  *
- * `canUpdateRemotely` is false on Windows: the daemon-started updater must outlive the service
- * restart, which systemd (`KillMode=process`) and launchd (`AbandonProcessGroup`) allow for a
- * detached child, but the Windows update path stops the payload's processes with `taskkill /T`
- * (which ends the updater, a descendant of the daemon) and Task Scheduler's handling of a detached
- * descendant across `/End` is unverified.
+ * Windows remains manual-only: its updater must survive stopping the daemon's process tree,
+ * and a remote launcher has not been validated across that service restart. systemd
+ * (`KillMode=process`) and launchd (`AbandonProcessGroup`) leave a detached child running.
  */
 export function readCliUpdateFacts(params: Readonly<{
   homeDir: string;
@@ -112,18 +104,24 @@ export function readCliUpdateFacts(params: Readonly<{
     publicReleaseRing: params.publicReleaseRing,
     currentVersion: params.currentVersion,
   });
-  const { installSource, packageManagerCommand } = resolveRunningCliInstallSource(params);
-  const managed = installSource === 'managed';
+  const installation = resolveRunningCliInstallSource(params);
+  const managed = installation.installSource === 'managed';
+  const lastUpdate = managed
+    ? readLastCliUpdateResult({ channel: params.publicReleaseRing, processEnv: { HAPPIER_HOME_DIR: params.homeDir } })
+    : null;
+  // The attempt record can outlive an install or rollback performed outside self update.
+  const restartRequired = managed && lastUpdate?.outcome === 'succeeded'
+    && lastUpdate.targetVersion === installation.installedVersion
+    && installation.installedVersion !== params.currentVersion;
   return {
     currentVersion: params.currentVersion,
     latestVersion: cached?.latestVersion ?? null,
     channel: getReleaseRingCatalogEntry(params.publicReleaseRing).publicLabel,
-    installSource,
-    updateCommand: managed ? `${resolveManagedCliToolNameForRing(params.publicReleaseRing)} self update` : packageManagerCommand,
+    installSource: installation.installSource,
+    updateCommand: managed ? `${resolveManagedCliToolNameForRing(params.publicReleaseRing)} self update` : installation.packageManagerCommand,
     canUpdateRemotely: managed && params.platform !== 'win32',
-    lastUpdate: managed
-      ? readLastCliUpdateResult({ channel: params.publicReleaseRing, processEnv: { HAPPIER_HOME_DIR: params.homeDir } })
-      : null,
+    lastUpdate,
+    ...(restartRequired ? { restartRequiredVersion: installation.installedVersion } : {}),
   };
 }
 

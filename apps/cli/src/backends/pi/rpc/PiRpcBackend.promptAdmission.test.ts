@@ -30,6 +30,7 @@ function makeFakePiRpcProcessScript(
 ): string {
   const scriptPath = join(dir, `fake-pi-rpc-${scenario}.js`);
   const observedPromptsPath = join(dir, 'observed-prompts.jsonl');
+  const observedPromptCommandsPath = join(dir, 'observed-prompt-commands.jsonl');
   const script = `
 const fs = require('node:fs');
 const readline = require('node:readline');
@@ -91,6 +92,7 @@ rl.on('line', (line) => {
       break;
     case 'prompt':
       fs.appendFileSync(${JSON.stringify(observedPromptsPath)}, JSON.stringify(command.message) + '\\n');
+      fs.appendFileSync(${JSON.stringify(observedPromptCommandsPath)}, JSON.stringify(command) + '\\n');
       if (scenario === 'slash-turn-with-hanging-command-discovery') {
         out({ id: command.id, type: 'response', command: command.type, success: true });
         setTimeout(() => out({ type: 'agent_start' }), 10);
@@ -201,6 +203,18 @@ describe('PiRpcBackend prompt admission', () => {
     await expect(submission.admission).resolves.toEqual({ status: 'accepted' });
     await expect(submission.completion).resolves.toBeUndefined();
     expect(readFileSync(join(tempDirs[0]!, 'observed-prompts.jsonl'), 'utf8')).toBe(`${JSON.stringify(prompt)}\n`);
+  });
+
+  it('never sends a host input localId to a spawned Pi RPC process', async () => {
+    const { backend, sessionId } = await startBackend('ack-before-turn');
+
+    await expect(backend.sendPromptWithEvidence(sessionId, 'hello', { hostInputLocalId: 'pending-local-1' }))
+      .resolves.toEqual({ kind: 'accepted_without_exact_final_response' });
+    await expect(backend.waitForResponseComplete()).resolves.toBeUndefined();
+
+    const commands = readFileSync(join(tempDirs[0]!, 'observed-prompt-commands.jsonl'), 'utf8')
+      .trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(commands).toEqual([{ id: expect.any(String), type: 'prompt', message: 'hello' }]);
   });
 
   it('completes an advertised command that returns without starting an agent turn', async () => {

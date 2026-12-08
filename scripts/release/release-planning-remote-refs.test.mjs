@@ -148,6 +148,10 @@ test('public deploy-plan command resolves current remote objects without changin
     git(root, ['clone', '--no-tags', remote, work]);
     mkdirSync(join(work, 'scripts'), { recursive: true });
     cpSync(join(sourceRepo, 'scripts', 'pipeline'), join(work, 'scripts', 'pipeline'), { recursive: true });
+    mkdirSync(join(work, 'scripts', 'workspaces'), { recursive: true });
+    cpSync(join(sourceRepo, 'scripts', 'workspaces', 'execYarnCommand.mjs'), join(work, 'scripts', 'workspaces', 'execYarnCommand.mjs'));
+    mkdirSync(join(work, 'packages', 'cli-common'), { recursive: true });
+    cpSync(join(sourceRepo, 'packages', 'cli-common', 'windowsCommandInvocation.mjs'), join(work, 'packages', 'cli-common', 'windowsCommandInvocation.mjs'));
     mkdirSync(join(work, 'packages', 'release-runtime'), { recursive: true });
     cpSync(
       join(sourceRepo, 'packages', 'release-runtime', 'releaseRings.cjs'),

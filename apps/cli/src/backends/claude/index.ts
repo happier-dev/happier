@@ -108,6 +108,7 @@ export const agent = {
       targetStrict: input.targetStrict === true,
     }),
   getDirectSessionProviderOps: async () => (await import('@/backends/claude/directSessions/providerOps')).claudeDirectSessionProviderOps,
+  readLocalHistoryKeptDueAtMs: async () => (await import('@/backends/claude/directSessions/runClaudeLocalHistory')).readClaudeLocalHistoryKeptDueAtMs(),
   resolveAgentNativeSessionLogPath: async (input) =>
     await (await import('@/backends/claude/utils/resolveClaudeNativeSessionLogPath')).resolveClaudeNativeSessionLogPath(input),
   onTerminalAttachmentRetired: async ({ happyHomeDir, sessionId, attachmentInfo }) => {
@@ -129,6 +130,8 @@ export const agent = {
   resolveExistingSessionHandoffState: async (params) =>
     await (await import('./sessionHandoff/resolveExistingSessionHandoffState')).resolveExistingClaudeSessionHandoffState(params),
   needsAccountSettingsForProbes: true,
+  applyAccountSettings: async (params) =>
+    await (await import('./settings/applyClaudeSessionRetention')).applyClaudeAccountSettings(params),
   resolveModelsProbeVariant: ({ connectedServices }) => {
     const binding = connectedServices?.bindingsByServiceId?.['claude-subscription'];
     if (!binding || binding.source !== 'connected') return 'claude:native';

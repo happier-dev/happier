@@ -334,6 +334,58 @@ describe('buildCliDist', () => {
     }
   });
 
+  it('stamps the version from the immutable compiler input without a release override', async () => {
+    const packageRoot = createTempDirSync('happier-cli-build-stamp-version-');
+    try {
+      const packageJsonPath = join(packageRoot, 'package.json');
+      writeFileSync(packageJsonPath, JSON.stringify({
+        type: 'module',
+        module: './dist/index.mjs',
+        version: '0.2.27',
+      }), 'utf8');
+      mkdirSync(join(packageRoot, 'src'), { recursive: true });
+      writeFileSync(join(packageRoot, 'tsconfig.json'), '{}\n', 'utf8');
+      writeFileSync(join(packageRoot, 'tsconfig.build.json'), '{}\n', 'utf8');
+      writeFileSync(join(packageRoot, 'src', 'index.ts'), 'export const runtime = true;\n', 'utf8');
+
+      const snapshotRoot = join(packageRoot, 'snapshot');
+      mkdirSync(snapshotRoot);
+      const snapshotPackageJsonPath = join(snapshotRoot, 'package.json');
+      const livePackageJson = JSON.parse(readFileSync(packageJsonPath, 'utf8'));
+      writeFileSync(snapshotPackageJsonPath, JSON.stringify({ ...livePackageJson, version: '0.2.28' }));
+
+      let bundledVersion = '';
+      let finalizedBuildVersion = '';
+      await buildCliDist({
+        packageRoot,
+        repoRoot: packageRoot,
+        skipLock: true,
+        env: { HAPPIER_CLI_BUILD_VERSION: undefined, HAPPIER_CLI_BUILD_OUTPUT_DIR: undefined },
+        createImmutableBuildSourceImpl: async () => ({
+          packageRoot: snapshotRoot,
+          packageJsonPath: snapshotPackageJsonPath,
+          async cleanup() {},
+        }),
+        rmDistImpl: async () => {},
+        resolveTypeScriptCliPathImpl: () => '/repo/node_modules/@typescript/native/bin/tsc',
+        runTypecheckImpl: () => {},
+        runPkgrollBuildImpl: ({ packageJsonPath: builtPackageJsonPath }: { packageJsonPath: string }) => {
+          bundledVersion = JSON.parse(readFileSync(builtPackageJsonPath, 'utf8')).version;
+        },
+        resolveDistRuntimeEntrypointsImpl: () => [],
+        finalizeDistImpl: ({ buildVersion }: { buildVersion?: string }) => {
+          finalizedBuildVersion = buildVersion ?? '';
+        },
+      });
+
+      expect(bundledVersion).toBe('0.2.28');
+      expect(finalizedBuildVersion).toBe(bundledVersion);
+      expect(JSON.parse(readFileSync(packageJsonPath, 'utf8')).version).toBe('0.2.27');
+    } finally {
+      rmSync(packageRoot, { recursive: true, force: true });
+    }
+  });
+
   it('rejects an unimportable staged runtime before the CLI owner atomically replaces dist', async () => {
     const packageRoot = createTempDirSync('happier-cli-build-runtime-probe-');
     try {

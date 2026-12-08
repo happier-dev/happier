@@ -55,7 +55,6 @@ export async function runCatalogDefinedAcpAgent(
       getPermissionMode,
       memoryRecallGuidanceEnabled,
       processEnv,
-      pendingQueueDrainMaxPopPerWake,
       providerInputConsumer,
     }) => {
       const backendOptions = backendOptionsResolver?.({ session });
@@ -77,7 +76,6 @@ export async function runCatalogDefinedAcpAgent(
           machineId,
         },
         processEnv,
-        pendingQueueDrainMaxPopPerWake,
         providerInputConsumer,
         ...(sessionModelAdapter ?? {}),
         ...(turnHooks ? { hooks: turnHooks } : {}),
