@@ -97,6 +97,7 @@ function readRecordedCliApprovalResult(request: ApprovalRequestPublicRead): Acti
 export async function consumeDeferredCliApprovalResult(result: ActionExecuteResult, options: Readonly<{
   onApprovalRequested?: CliApprovalRequestedHandler;
   execute: ReturnType<typeof createActionExecutor>['execute'];
+  readRecordedExecution?: (artifactId: string, signal: AbortSignal) => Promise<ActionExecuteResult>;
   context?: ActionExecutorContext;
   token: string;
   serverHttpBaseUrl: string;
@@ -106,6 +107,8 @@ export async function consumeDeferredCliApprovalResult(result: ActionExecuteResu
   if (!pending.success) return result;
   const lifetime = new AbortController();
   const signal = options.context?.signal ? AbortSignal.any([options.context.signal, lifetime.signal]) : lifetime.signal;
+  const deliverRecordedExecution = (execution: ActionExecuteResult) => execution.ok && options.readRecordedExecution
+    ? options.readRecordedExecution(pending.data.artifactId, signal) : execution;
   let receiptRead: ReturnType<typeof readCliApprovalReceipt> | undefined;
   const readReceipt = () => {
     receiptRead ??= readCliApprovalReceipt(options.execute, pending.data.artifactId, options.context, signal).finally(() => {
@@ -179,7 +182,7 @@ export async function consumeDeferredCliApprovalResult(result: ActionExecuteResu
           return { kind: 'observation_lost' as const };
         }),
       ]);
-      if (settled.kind === 'observation' && !localDecision) return settled.execution;
+      if (settled.kind === 'observation' && !localDecision) return await deliverRecordedExecution(settled.execution);
       const decision = settled.kind === 'notification' ? settled.decision : await localDecision!;
       if (!decision) return result;
       if (!decision.ok) return decision;
@@ -187,11 +190,11 @@ export async function consumeDeferredCliApprovalResult(result: ActionExecuteResu
         const live = ActionExecuteResultSchema.safeParse(decision.result.liveExecution);
         if (live.success) return live.data;
       }
-      if (settled.kind === 'observation') return settled.execution;
+      if (settled.kind === 'observation') return await deliverRecordedExecution(settled.execution);
       // Decision completion is also a change signal: its terminal write may
       // precede (or lose) the socket push after our initial open-state read.
       refreshObservation?.();
-      return await observation;
+      return await deliverRecordedExecution(await observation);
     } finally {
       stopped = true;
       if (abortObservation) signal.removeEventListener('abort', abortObservation);

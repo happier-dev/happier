@@ -699,6 +699,47 @@ describe('createCliActionExecutorHarness', () => {
     } finally { releaseDecision(); await result.catch(() => undefined); restoreHttp(); featureHttp.mockRestore(); await app.close(); }
   });
 
+  it.each(['original', 'different-request'] as const)('collects an approved Provider refresh only for its %s caller', async caller => {
+    const actionId = 'providers.models.refresh';
+    const artifactId = 'provider-refresh';
+    const home = 'https://approval-home.example.test';
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
+    const result = { status: 'success', connectionId: 'gateway', connectionRevision: 1,
+      manualModelPolicy: 'allowed', modelLoadAction: 'descriptor_absent', models: [
+        { id: 'refreshed-model', source: 'probe', stale: false, loadState: 'unknown', visibility: 'visible' },
+      ] };
+    const origin = { actionId, requestId: 'refresh-request', accountId: 'owner', serverIdentityId: 'srv_home', machineId: 'machine' };
+    const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 2,
+      createdBy: { surface: 'cli' }, requestedSurface: 'cli', actionId,
+      actionArgs: { machineId: 'machine', connectionId: 'gateway', forceRefresh: true }, summary: 'Refresh Provider models',
+      approval: { flow: 'deferred', result: 'required' }, decision: { kind: 'approve', decidedAtMs: 2 },
+      executionOriginV1: { ...origin, v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' }, serverId: 'home' },
+      execution: { ok: true, executedAtMs: 2, result },
+    });
+    const harness = createCliActionExecutorHarness({ token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null,
+      serverId: 'home', serverIdentityId: 'srv_home', serverHttpBaseUrl: home }, {
+      ...createUnavailableActionTransportDeps(), approvalsGet: async () => request,
+      providerActionExecute: async () => { throw new Error('Refresh must not be replayed to collect its result'); },
+    });
+    const context = { surface: 'cli' as const, authority: 'present_user' as const,
+      actionCaller: { kind: 'host' as const }, serverId: 'home', serverIdentityId: 'srv_home', runtimeAccountId: 'owner' };
+    const publicRead = await harness.executor.execute('approval.request.get', { artifactId }, context);
+    expect(publicRead).toMatchObject({ ok: true, result: { request: { status: 'executed' } } });
+    expect(JSON.stringify(publicRead)).not.toContain('refreshed-model');
+
+    const settled = await consumeDeferredCliApprovalResult({ ok: true, result: {
+      kind: 'approval_request_created', artifactId, actionId,
+    } }, { execute: harness.executor.execute, context, token: credentials.token, serverHttpBaseUrl: home,
+      readRecordedExecution: (artifactId, signal) => harness.observeRecordedApprovalExecution({ artifactId, signal, terminalReceipt: true,
+        expectedOrigin: { ...origin, requestId: caller === 'original' ? origin.requestId : 'other-request' } }),
+      onApprovalRequested: (_id, signal) => new Promise<void>(resolve => {
+        signal.addEventListener('abort', () => resolve(), { once: true });
+      }),
+    });
+    expect(settled).toEqual(caller === 'original' ? { ok: true, result }
+      : { ok: false, errorCode: 'approval_stale', error: 'approval_stale' });
+  });
+
   it('settles a waiting terminal when its Session secret target ends', async () => {
     const artifactId = 'exited-secret-target';
     const actionId = 'secrets.request';

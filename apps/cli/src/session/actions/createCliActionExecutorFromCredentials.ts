@@ -8,6 +8,7 @@ import { createSessionFollowActionDeps, createSessionTrackedTargetCompatibilityD
 import { measureActionStartPhaseV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+import { isProviderActionIdV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { createOriginDaemonApprovalOutcomePublisher } from './approvals/publishOutcome';
 import { timeApprovalPhase, withApprovalActionTrace } from '@/daemon/externalActions/webLatencyTrace';
 import { createSessionReadStateActionDeps } from '@/api/sessionReadStateActionDeps';
@@ -2558,6 +2559,23 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                 ...(signal ? { signal } : {}) });
             } catch { return actionFailure(signal?.aborted ? 'cancelled' : 'target_unavailable'); }
           }
+          const providerHomeId = context.serverIdentityId;
+          const providerMachineId = target?.kind === 'machine' ? target.machineId : undefined;
+          const providerAccountId = ordinary && providerHomeId && providerMachineId && isProviderActionIdV1(parsedActionId.data)
+            ? readAccountIdFromToken(credentials.token) : undefined;
+          const consumeMachineApproval = (result: ActionExecuteResult, requestId: string) => consumeDeferredCliApprovalResult(result, {
+            onApprovalRequested: params.onApprovalRequested,
+            token: credentials.token, serverHttpBaseUrl: resolveActionServerApiUrl(), execute: executeApprovalAction,
+            context: signal ? { ...context, signal } : context,
+            ...(providerAccountId && providerHomeId && providerMachineId ? {
+              // Return the Account's exact private outcome to its originating request. The public receipt stays projected.
+              readRecordedExecution: async (artifactId: string, receiptSignal: AbortSignal) =>
+                await (await resolveExecutor(credentials, undefined, { serverIdentityId: providerHomeId })).observeRecordedApprovalExecution({
+                  artifactId, signal: receiptSignal,
+                  terminalReceipt: true, expectedOrigin: { actionId: parsedActionId.data, requestId, accountId: providerAccountId,
+                    serverIdentityId: providerHomeId, machineId: providerMachineId } }),
+            } : {}),
+          });
           if (target?.kind === 'machine') {
             // Home's API URL need not be the daemon's control URL. Preserve
             // the fixed-Home publication's own Account/Machine offline dispatcher.
@@ -2660,10 +2678,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                     execute: executeApprovalAction,
                     context: signal ? { ...context, signal } : context, run })
                   : await run(signal);
-                if (requester) return await consumeDeferredCliApprovalResult(requester, { onApprovalRequested: params.onApprovalRequested,
-                  token: credentials.token, serverHttpBaseUrl: resolveActionServerApiUrl(),
-                  execute: executeApprovalAction,
-                  context: signal ? { ...context, signal } : context });
+                if (requester) return await consumeMachineApproval(requester, requestId);
               } catch {
                 return actionFailure(signal?.aborted ? 'cancelled' : 'target_unavailable');
               }
@@ -2693,10 +2708,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
               actionId: parsedActionId.data, execute: executeApprovalAction,
               context: { ...context, actionRequestId: requestId, ...(signal ? { signal } : {}) }, run })
             : await run(signal);
-          return await consumeDeferredCliApprovalResult(result, { onApprovalRequested: params.onApprovalRequested,
-            token: credentials.token, serverHttpBaseUrl: resolveActionServerApiUrl(),
-            execute: executeApprovalAction,
-            context: signal ? { ...context, signal } : context });
+          return await consumeMachineApproval(result, requestId);
         }) };
       }
       return { context: originalContext, invocation: null, preparedSessionInput };

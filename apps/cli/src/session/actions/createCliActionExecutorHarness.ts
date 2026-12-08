@@ -75,6 +75,8 @@ export type RecordedApprovalExecutionObservationArgs = Readonly<{
   artifactId: string;
   expectedOrigin: Readonly<{ actionId: string; requestId: string; accountId: string; serverIdentityId: string; machineId: string }>;
   signal: AbortSignal;
+  /** The caller already observed settlement and needs only the exact private result. */
+  terminalReceipt?: true;
   /** Exact contributed Action hold being reclaimed by its Workflow coordinator. */
   workflowTarget?: Readonly<{ runId: string; qualifiedActionId: string }>;
   /** The containing lifecycle decides whether abort withdraws work or only detaches this waiter. */
@@ -547,6 +549,21 @@ export function createCliActionExecutorHarness(
       };
       const current = async () => !args.signal.aborted
         && (!args.isCurrent || await args.isCurrent()) && !args.signal.aborted;
+      const readApproval = () => runWithServerHttpBaseUrl(serverUrl, () => getApproval({
+        artifactId: args.artifactId, serverId: params.serverId ?? null,
+      }));
+      if (args.terminalReceipt) {
+        try {
+          if (!await current()) return failure(args.signal.aborted ? 'cancelled' : 'approval_stale');
+          const request = await readApproval();
+          if (args.signal.aborted) return failure('cancelled');
+          if (!request) return failure('approval_not_found');
+          if (request.v !== 2 || !matchesExpectedOrigin(request)) return failure('approval_stale');
+          return buildActionExecuteResultFromRecordedApprovalExecution(request) ?? failure('approval_context_unavailable');
+        } catch {
+          return failure(args.signal.aborted ? 'cancelled' : 'approval_context_unavailable');
+        }
+      }
       const observe = async (): Promise<ActionExecuteResult> => {
         let generation = 0;
         let wake: (() => void) | undefined;
@@ -579,7 +596,7 @@ export function createCliActionExecutorHarness(
             if (prior) retirement.request = null;
             if (feedFailed && !localResult) return failure('approval_context_unavailable');
             // Cancellation before the first read still withdraws this exact child.
-            const request = localResult ?? await runWithServerHttpBaseUrl(serverUrl, () => getApproval({ artifactId: args.artifactId, serverId: params.serverId ?? null }));
+            const request = localResult ?? await readApproval();
             if (!request) return failure(args.signal.aborted ? 'cancelled' : 'approval_not_found');
             if ((request.v === 1 && !('actionArgs' in request) && request.kind === 'execution_run_host_action')
               || !matchesExpectedOrigin(request)) {
