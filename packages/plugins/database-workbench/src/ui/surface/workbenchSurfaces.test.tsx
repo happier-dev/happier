@@ -3519,7 +3519,8 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText(refusal.message)).toBeTruthy();
       reachable = true;
       await fixture.press(await fixture.findByRole('button', { name: 'Try again' }));
-      await fixture.press(await fixture.findByRole('button', { name: 'Where Happier looked' }));
+      // The fold says how many places it read (lab dbFind/notFound), its count named apart from its title.
+      await fixture.press(await fixture.findByRole('button', { name: 'Where Happier looked, 1' }));
       expect(await fixture.getByText('.env.local')).toBeTruthy();
       expect(await fixture.getByText('No database address')).toBeTruthy();
     } finally { await fixture.dispose(); }
@@ -3975,6 +3976,46 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText('INV-2026-04812')).toBeTruthy();
       await fixture.press(row);
       await vi.waitFor(async () => expect(await fixture.getByText(`${payload}…`)).toBeTruthy());
+    } finally { await fixture.dispose(); }
+  });
+  it('says above an unkeyed table\u2019s rows that they cannot be changed and names an open row by its first value (lab dbBrowse/noPk)', async () => {
+    const execute = daemonAnswers([descriptor]);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'unkeyed-rows', mountNonce: 'unkeyed-rows' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'data/public/invoices',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID,
+      }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...connectionResourceHandlers(),
+        async executeAction(request) {
+          if (request.action !== databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) return execute(request);
+          // A log table with no primary key: the rows carry no identity.
+          return projectNativeJsonValueForTransport({
+            ok: true,
+            operation: 'rows.read',
+            result: {
+              columns: [
+                { name: 'message', nativeType: 'text', semanticType: 'text', nullable: false },
+                { name: 'occurred_at', nativeType: 'text', semanticType: 'text', nullable: false },
+              ],
+              rows: [{ cells: [{ type: 'text', value: 'Invoice confirmed' }, { type: 'text', value: '2026-12-06' }] }],
+              completeness: { complete: true },
+            },
+          });
+        },
+      },
+    });
+    try {
+      const row = await fixture.findByRole('button', { name: 'Invoice confirmed' });
+      expect(document.body.textContent).toContain('This table has no primary key, so its rows can\u2019t be changed or removed here.');
+      await fixture.press(row);
+      await vi.waitFor(async () => expect(await fixture.getByRole('heading', { name: 'Invoice confirmed' })).toBeTruthy());
+      expect(document.body.textContent).not.toContain('position:');
     } finally { await fixture.dispose(); }
   });
   it('prepares a scoped migration draft from the mounted view definition', async () => {

@@ -219,7 +219,10 @@ export function RelationStructure(
                   'Rows come from this query. To change what it shows, change the view in a migration.',
                 )}
               />
-              <ViewMigrationAction relation={props.relation} targetKey={structure.targetKey} />
+              {/* The action keeps its own width beside the note, as Copy definition does, never a bar across the page. */}
+              <Row>
+                <ViewMigrationAction relation={props.relation} targetKey={structure.targetKey} />
+              </Row>
             </Stack>
           </ContentInset>
         </Stack>

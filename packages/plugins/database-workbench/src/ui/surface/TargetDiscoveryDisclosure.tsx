@@ -13,6 +13,7 @@ export function TargetDiscoveryDisclosure({ looked }: Readonly<{ looked: Databas
     <CountedDisclosureItem
       testID="database-find-looked"
       title={translate('plugins.database.find.looked', 'Where Happier looked')}
+      count={looked.length}
       showDivider
     >
       <ItemGroup surface="none">

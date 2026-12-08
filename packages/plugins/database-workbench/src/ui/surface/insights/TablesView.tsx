@@ -240,6 +240,8 @@ function UnusedIndexes(props: Readonly<{ rows: readonly IndexRow[] }>) {
         <Item
           key={`${row.relation.name}.${row.name}`}
           title={row.name}
+          // An index's name is an identifier: the code face, as the tables above draw theirs.
+          identifier
           titleEllipsizeMode="middle"
           subtitle={[row.relation.name, bytes(row.bytes)]
             .filter(Boolean)

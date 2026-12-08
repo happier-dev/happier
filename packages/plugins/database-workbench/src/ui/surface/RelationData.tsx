@@ -386,9 +386,11 @@ function rowIdentity(
   const key = row.identity?.key.map((cell) => `${cell.column} ${presentCell(cell.value, translate, { identifier: true }).text}`).join(' · ');
   const naming = namingColumnIndex(columns, uniqueColumns);
   const named = naming >= 0 && row.cells[naming]?.type === 'text' ? naming : -1;
-  const title = named >= 0 ? presentCell(row.cells[named], translate).text : key ?? row.rowKey;
+  // A table with no key has no name for its rows: its first value stands in, never the page's internal row position.
+  const unkeyed = key ?? presentCell(row.cells[0], translate, { identifier: columns[0] ? isIdentifierColumn(columns[0]) : false }).text;
+  const title = named >= 0 ? presentCell(row.cells[named], translate).text : unkeyed;
   return { title, subtitle: [relation.name, named >= 0 ? key : null].filter(Boolean).join(' · '),
-    reviewLabel: [key ?? row.rowKey, named >= 0 ? title : null].filter(Boolean).join(' · ') };
+    reviewLabel: [unkeyed, named >= 0 ? title : null].filter(Boolean).join(' · ') };
 }
 
 function isTextEditorCell(column: PageColumn | undefined, cell: DatabaseCellV1 | undefined): boolean {
@@ -406,9 +408,12 @@ function RowField(
     translate: PluginTranslate;
     tools: ValueTools;
     foreignKey: ForeignKey | undefined;
+    /** The sheet's hairline below this field: the sheet hands it to each of its rows (never after the last). */
+    showDivider?: boolean;
   }>,
 ) {
   const state = useWorkbenchCellState(props.rowKey, props.column.name);
+  const divider = props.showDivider === undefined ? {} : { showDivider: props.showDivider };
   const shown = presentCell(props.cell, props.translate, { identifier: isIdentifierColumn(props.column) });
   // Text-like values edit in place; other kinds, cut values and binary stay read-only here.
   const textual = props.editable && isTextEditorCell(props.column, props.cell);
@@ -433,6 +438,7 @@ function RowField(
       return (
         <Item
           title={props.column.name}
+          {...divider}
           subtitle={typeLine}
           identifier="subtitle"
           accessory={
@@ -460,6 +466,7 @@ function RowField(
       return (
         <Item
           title={props.column.name}
+          {...divider}
           subtitle={typeLine}
           identifier="subtitle"
           {...(props.column.kind === 'text' && text.length > LONG_TEXT_CHARACTERS ? {
@@ -475,6 +482,7 @@ function RowField(
     return (
       <Item
         title={props.column.name}
+        {...divider}
         subtitle={typeLine}
         identifier="subtitle"
         detail={text}
@@ -485,6 +493,7 @@ function RowField(
   return (
     <Item
       title={props.column.name}
+      {...divider}
       subtitle={typeLine}
       identifier="subtitle"
       {...(state.kind === 'edited' ? { detail: props.translate('plugins.database.cell.edited', 'Edited'), detailTone: 'attention' as const } : {})}
@@ -771,6 +780,8 @@ export function RelationData(
       header={
         <RelationHeader
           targetKey={location.targetKey}
+          {...(page.rows.length > 0 && page.rows.every((row) => !row.identity)
+            ? { unkeyed: { insert: Boolean(page.capabilities.insert && page.insertColumns) } } : {})}
           filters={
             <Stack gap="xsmall">
               {page.status === 'stale' ? recovery.render({ size: 'pane' }) : null}

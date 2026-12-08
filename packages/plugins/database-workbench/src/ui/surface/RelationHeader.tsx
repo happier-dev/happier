@@ -31,6 +31,11 @@ export function RelationHeader(
     filters?: React.ReactNode;
     /** The row actions, in Data. */
     trailing?: React.ReactNode;
+    /**
+     * The rows have no key, so they can be added but not changed or removed: said once beside the toolbar, before
+     * a row is opened (lab dbBrowse/noPk). `insert` says whether adding is still offered.
+     */
+    unkeyed?: Readonly<{ insert: boolean }>;
   }>,
 ) {
   const translate = usePluginTranslation();
@@ -82,6 +87,24 @@ export function RelationHeader(
   );
   return (
     <Stack gap="small">
+      {previous ? (
+        // D27 #3: a reference jump keeps the way back to the row it came from, as a line above the title (lab
+        // dbBrowse/fk). It is not the header's identity mark, which would hold the title and its actions in a block.
+        <ContentInset>
+          <Row>
+            <Button
+              variant="plain"
+              size="small"
+              icon={<Icon name="back" tone="secondary" />}
+              title={previous.relation.name}
+              accessibilityLabel={translate('plugins.database.reference.back', 'Back to {table}', {
+                table: previous.relation.name,
+              })}
+              onPress={() => void location.back()}
+            />
+          </Row>
+        </ContentInset>
+      ) : null}
       <PageHeader
         title={relation.name}
         meta={[
@@ -111,24 +134,6 @@ export function RelationHeader(
             ? [{ key: 'estimates', text: translate('plugins.database.relation.estimatesUnavailable', 'Estimates unavailable') }]
             : []),
         ]}
-        {...(previous
-          ? {
-              // D27 #3: a reference jump keeps the way back to the row it came from.
-              leading: (
-                <IconButton
-                  accessibilityLabel={translate(
-                    'plugins.database.reference.back',
-                    'Back to {table}',
-                    {
-                      table: previous.relation.name,
-                    },
-                  )}
-                  icon={<Icon name="back" />}
-                  onPress={() => void location.back()}
-                />
-              ),
-            }
-          : {})}
         actions={
           <IconButton
             accessibilityLabel={translate('plugins.database.refresh', 'Refresh')}
@@ -183,6 +188,24 @@ export function RelationHeader(
                 size="small"
                 title={translate('plugins.database.relation.showDefinition', 'Show definition')}
                 onPress={() => void location.navigate({ mode: 'structure' })}
+              />
+            </Row>
+          ) : null}
+          {props.unkeyed && !isView && location.mode === 'data' ? (
+            <Row gap="small" align="center" wrap>
+              <Icon name="locked" size="small" tone="secondary" />
+              <Text
+                variant="meta"
+                tone="secondary"
+                value={props.unkeyed.insert
+                  ? translate(
+                    'plugins.database.relation.noKeyNoteInsert',
+                    'This table has no primary key, so its rows can’t be changed or removed here. You can still add rows.',
+                  )
+                  : translate(
+                    'plugins.database.relation.noKeyNote',
+                    'This table has no primary key, so its rows can’t be changed or removed here.',
+                  )}
               />
             </Row>
           ) : null}

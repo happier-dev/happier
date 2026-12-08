@@ -111,10 +111,12 @@ function DatabaseRows(
   }
   return (
     <>
-      {targets.map((target) => (
+      {targets.map((target, index) => (
         <Item
           key={target.targetKey}
           title={target.name}
+          // These rows stand in the section's sheet through this component, so each states the sheet's hairline itself.
+          showDivider={index < targets.length - 1}
           // A database is an identity (its mark), and the row opens its workbench (the navigation chevron).
           icon={<Icon name="database" tone="secondary" />}
           showChevron
