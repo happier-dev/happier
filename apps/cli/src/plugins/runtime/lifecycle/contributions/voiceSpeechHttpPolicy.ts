@@ -1,3 +1,4 @@
+import { assessProviderEndpoint } from '@happier-dev/protocol/providers/safety/url';
 import type { VoiceSpeechEndpointPolicy } from '@happier-dev/protocol';
 
 function unavailable(): Error {
@@ -12,7 +13,8 @@ function isWithinBasePath(base: URL, request: URL): boolean {
 /**
  * Keeps contribution-owned speech HTTP on the exact configured origin and base
  * path, and plaintext HTTP behind the origin- and machine-bound consent. The
- * endpoint is the user's own choice, so no per-request DNS locality check runs.
+ * destination address itself is checked by the transport at connection time
+ * through `assertVoiceSpeechPlaintextDestinationLocal`.
  */
 export function assertVoiceSpeechHttpRecipient(input: Readonly<{
     policy: VoiceSpeechEndpointPolicy;
@@ -34,4 +36,13 @@ export function assertVoiceSpeechHttpRecipient(input: Readonly<{
         || !isWithinBasePath(base, request)
         || (request.protocol === 'http:' && !input.policy.insecureHttpConfirmed)
     ) throw unavailable();
+}
+
+/** Plaintext speech may only connect to a loopback or private-network address. */
+export function assertVoiceSpeechPlaintextDestinationLocal(address: string): void {
+    try {
+        assessProviderEndpoint(`http://${address.includes(':') ? `[${address}]` : address}/`, { privateNetworkConfirmed: true });
+    } catch {
+        throw unavailable();
+    }
 }

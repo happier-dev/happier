@@ -211,7 +211,7 @@ import { createTargetVoiceSpeechRegistry } from './lifecycle/contributions/targe
 import { createTargetComposerAttachmentRegistry } from './lifecycle/contributions/targetComposerAttachments';
 import { createTargetComposerReferenceRegistry } from './lifecycle/contributions/targetComposerReferences';
 import { createTargetSecretSources } from './lifecycle/contributions/targetSecretSources';
-import { assertVoiceSpeechHttpRecipient } from './lifecycle/contributions/voiceSpeechHttpPolicy';
+import { assertVoiceSpeechHttpRecipient, assertVoiceSpeechPlaintextDestinationLocal } from './lifecycle/contributions/voiceSpeechHttpPolicy';
 import { projectTargetProviderRuntimes } from './lifecycle/contributions/targetProviders';
 import { buildTargetActionInvocationRegistry } from './invocation/buildTargetActionRegistry';
 import { createDeploymentTargetRoleAdmissionHost } from '@/deployments/targets/createDeploymentTargetRoleAdmissionHost';
@@ -5340,7 +5340,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 seed.occurrenceId,
                 `${seed.contribution.qualifiedId}:${seed.correlationId}:binding`,
             );
-            const transport = createGlobalFetchRuntime();
+            const transport = createGlobalFetchRuntime(input.endpointPolicy
+                ? { plaintextDestinationGuard: assertVoiceSpeechPlaintextDestinationLocal }
+                : {});
             const validateRecipient = (requestUrl: string) => {
                 if (input.endpointPolicy) assertVoiceSpeechHttpRecipient({ policy: input.endpointPolicy, requestUrl });
             };

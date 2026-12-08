@@ -6,10 +6,13 @@ import {
   type PluginHttpRuntimeRequestOptions,
 } from './service';
 import { createPluginWebSocketConnection } from './webSocket';
+import dns from 'node:dns';
+import { isIP } from 'node:net';
 import { loadUndici } from '@/utils/loadUndici';
 import { snapshotPluginHttpStreamRequest, wrapPluginHttpStream } from './stream';
 
 let httpDispatcher: import('undici').Agent | undefined;
+let plaintextGuardDispatcher: { guard: (address: string) => void; agent: import('undici').Agent } | undefined;
 
 type FetchInit = NonNullable<Parameters<typeof globalThis.fetch>[1]>;
 type FetchBody = FetchInit['body'];
@@ -51,7 +54,14 @@ function readTlsPeer(url: string, fingerprint: unknown, validFrom: unknown, vali
     return Object.freeze({ url, fingerprint256: fingerprint, notBefore, notAfter });
 }
 
-export function createGlobalFetchRuntime(): PluginHttpRuntimeAdapter {
+/**
+ * `plaintextDestinationGuard` decides every address a plaintext (http:) request
+ * actually connects to: the literal host, or each address the connection's own
+ * name resolution produced. It throws to refuse; nothing is sent.
+ */
+export function createGlobalFetchRuntime(runtimePolicy: Readonly<{
+  plaintextDestinationGuard?: (address: string) => void;
+}> = {}): PluginHttpRuntimeAdapter {
   const open = async (request: Parameters<HttpService['request']>[0], options: PluginHttpRuntimeRequestOptions) => {
     const requestAbort = createRequestAbortController(options.signal);
         let observationDispatcher: import('undici').Agent | undefined;
@@ -108,7 +118,33 @@ export function createGlobalFetchRuntime(): PluginHttpRuntimeAdapter {
                     });
                 }
             }
-            const dispatcher = observationDispatcher ?? (httpDispatcher ??= new Agent({ headersTimeout: 0, bodyTimeout: 0 }));
+            const guard = runtimePolicy.plaintextDestinationGuard;
+            const guardsConnection = guard !== undefined && new URL(request.url).protocol === 'http:';
+            let guardDispatcher = guard && plaintextGuardDispatcher?.guard === guard ? plaintextGuardDispatcher.agent : undefined;
+            if (guard && guardsConnection && !guardDispatcher) {
+                const connect = buildConnector({
+                    lookup(hostname, lookupOptions, callback) {
+                        dns.lookup(hostname, lookupOptions, (error, addresses, family) => {
+                            if (error) { callback(error, addresses, family); return; }
+                            try {
+                                for (const entry of Array.isArray(addresses) ? addresses : [{ address: addresses }]) guard(entry.address);
+                            } catch (refusal) { callback(refusal as Error, addresses, family); return; }
+                            callback(null, addresses, family);
+                        });
+                    },
+                });
+                guardDispatcher = new Agent({
+                    headersTimeout: 0, bodyTimeout: 0,
+                    connect(connectOptions, callback) {
+                        try {
+                            if (isIP(connectOptions.hostname.replace(/^\[|\]$/gu, ''))) guard(connectOptions.hostname.replace(/^\[|\]$/gu, ''));
+                        } catch (refusal) { callback(refusal as Error, null); return; }
+                        connect(connectOptions, callback);
+                    },
+                });
+                plaintextGuardDispatcher = { guard, agent: guardDispatcher };
+            }
+            const dispatcher = observationDispatcher ?? (guardsConnection ? guardDispatcher : undefined) ?? (httpDispatcher ??= new Agent({ headersTimeout: 0, bodyTimeout: 0 }));
       // Both body modes retain the invocation's deadline; Node/Bun add no shorter cutoff.
       const init = {
         method: request.method, headers: request.headers, body: toFetchBody(request.body),
@@ -119,11 +155,17 @@ export function createGlobalFetchRuntime(): PluginHttpRuntimeAdapter {
             } satisfies RequestInit & { dispatcher: typeof dispatcher; timeout: false; tls?: typeof nativeTlsValidation };
       // Node's native fetch can use a different dispatcher ABI than this package.
       // Bun owns the native TLS callback above and ignores the Undici dispatcher.
-      const response = process.versions.bun
+      // A guarded plaintext request needs the Undici connector on every runtime.
+      const response = process.versions.bun && !guardsConnection
         ? await globalThis.fetch(request.url, init)
         : await fetchWithDispatcher(request.url, { ...init, body: request.body });
             return { response, requestAbort, tlsPeer, dispose };
-        } catch (error) { await dispose(); throw error; }
+        } catch (error) {
+            await dispose();
+            // Undici wraps a connector refusal as `fetch failed`; the typed refusal is its cause.
+            const cause = (error as { cause?: { code?: unknown } } | null)?.cause;
+            throw cause?.code === 'provider_unavailable' ? cause : error;
+        }
   };
   return Object.freeze({
     async request(
