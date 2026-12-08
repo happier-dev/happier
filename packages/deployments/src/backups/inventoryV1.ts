@@ -15,10 +15,16 @@ export type DeploymentBackupInventoryResultV1 = Readonly<{ kind: 'listed'; repos
 
 /** Demand-driven selected-repository inventory; history is the existing operation store, not another backup ledger. */
 export async function inventoryDeploymentBackupsV1(input: DeploymentBackupInventoryInputV1): Promise<DeploymentBackupInventoryResultV1> {
-    const config = await executeBackupOperationStepV1(input, { kind: 'config' }, 'repository');
+    const [configOutcome, snapshotsOutcome] = await Promise.allSettled([
+        executeBackupOperationStepV1(input, { kind: 'config' }, 'repository'),
+        executeBackupOperationStepV1(input, { kind: 'snapshots' }, 'inventory'),
+    ]);
+    if (configOutcome.status === 'rejected') throw configOutcome.reason;
+    const config = configOutcome.value;
     const { repositoryId } = await backupOperationStepV1('repository', () =>
         readResticRepositoryConfigV1(config.stdout, config.exitCode, config.stdoutTruncated));
-    const result = await executeBackupOperationStepV1(input, { kind: 'snapshots' }, 'inventory');
+    if (snapshotsOutcome.status === 'rejected') throw snapshotsOutcome.reason;
+    const result = snapshotsOutcome.value;
     const rows = await backupOperationStepV1('inventory', () => readResticSnapshotInventoryV1(result.stdout, result.exitCode, result.stdoutTruncated));
     const manifests = new Map<string, BackupManifestV1>(input.verificationEvidence?.filter(manifest => manifest.repositoryId === repositoryId
         && manifest.environmentId === input.environmentId).map(manifest => [manifest.snapshot.snapshotId, manifest]));

@@ -1633,8 +1633,8 @@ describe('own-server target at the Action host boundary', () => {
                         if (failed.ok) throw new Error('Expected the dump process failure');
                         expect(failed).toMatchObject({ details: { step: 'producer' },
                             failureCause: { phase: 'deployment.backup.native' } });
-                        expect(backupNotice('run')).toMatchObject({ type: 'update', healthPhase: 'open', resolved: false,
-                            source: { subject: { kind: 'backup', environmentId: environment.environment.id, check: 'run' } } });
+                        await vi.waitFor(() => expect(backupNotice('run')).toMatchObject({ type: 'update', healthPhase: 'open', resolved: false,
+                            source: { subject: { kind: 'backup', environmentId: environment.environment.id, check: 'run' } } }));
                         expect(await docker.readOperationContainerIds(), 'native cleanup removed the exact restic helper before retry').toEqual([]);
                         const history = await executor.execute('deployments.backups.history',
                             buildDeploymentBackupActionInputV1('deployments.backups.history', targetInput), actionContext);
@@ -1653,7 +1653,7 @@ describe('own-server target at the Action host boundary', () => {
                             buildDeploymentBackupActionInputV1('deployments.backups.run', targetInput),
                             { ...actionContext, actionRequestId: 'nightly-recovered-dump' });
                         expect(nextBackup, JSON.stringify(nextBackup)).toMatchObject({ ok: true });
-                        expect(backupNotice('run')).toMatchObject({ type: 'update', healthPhase: 'recovered', resolved: false });
+                        await vi.waitFor(() => expect(backupNotice('run')).toMatchObject({ type: 'update', healthPhase: 'recovered', resolved: false }));
                         return;
                     }
                     // #111 → #112: the repository survives a cold operation owner.
@@ -1697,7 +1697,7 @@ describe('own-server target at the Action host boundary', () => {
                             { ...actionContext, actionRequestId: 'public-backup-verify-failed' });
                         await boundary.setRepositoryCheckExitCode(0);
                         expect(failedVerification).toMatchObject({ ok: false, errorCode: 'backup_failed' });
-                        expect(backupNotice('verify')).toMatchObject({ type: 'update', healthPhase: 'open', resolved: false });
+                        await vi.waitFor(() => expect(backupNotice('verify')).toMatchObject({ type: 'update', healthPhase: 'open', resolved: false }));
                         const beforeFailedRejoin = await docker.readInvocations();
                         const beforeFailedRejoinEvents = await readFile(boundary.eventsFile, 'utf8');
                         expect(await executor.execute('deployments.backups.verify',
@@ -1736,7 +1736,7 @@ describe('own-server target at the Action host boundary', () => {
                             buildDeploymentBackupActionInputV1('deployments.backups.verify', { ...targetInput,
                                 backupOperationId: captured.operationId, snapshotId: manifest.snapshot.snapshotId, level: 'repositoryCheck' }),
                             { ...actionContext, actionRequestId: 'public-backup-verify-recovered' })).toMatchObject({ ok: true });
-                        expect(backupNotice('verify')).toMatchObject({ type: 'update', healthPhase: 'recovered', resolved: false });
+                        await vi.waitFor(() => expect(backupNotice('verify')).toMatchObject({ type: 'update', healthPhase: 'recovered', resolved: false }));
                         return;
                     }
                     if (scenario === 'public_backup_restore') {
@@ -1825,13 +1825,13 @@ describe('own-server target at the Action host boundary', () => {
                         await boundary.setRepositoryConfigExitCode(7);
                         expect(await executor.execute('deployments.backups.prune', pruneInput,
                             { ...actionContext, actionRequestId: 'retention-prune-failed' })).toMatchObject({ ok: false });
-                        expect(backupNotice('prune')).toMatchObject({ type: 'update', healthPhase: 'open', resolved: false });
+                        await vi.waitFor(() => expect(backupNotice('prune')).toMatchObject({ type: 'update', healthPhase: 'open', resolved: false }));
                         await boundary.setRepositoryConfigExitCode(0);
                         phase('retention-protected-prune');
                         expect(await executor.execute('deployments.backups.prune', pruneInput,
                             { ...actionContext, actionRequestId: 'retention-before-confirm' }))
                             .toMatchObject({ ok: true, result: { kind: 'noop', forgottenSnapshotIds: [] } });
-                        expect(backupNotice('prune')).toMatchObject({ type: 'update', healthPhase: 'recovered', resolved: false });
+                        await vi.waitFor(() => expect(backupNotice('prune')).toMatchObject({ type: 'update', healthPhase: 'recovered', resolved: false }));
                         phase('retention-confirm');
                         expect(await executor.execute('deployments.backups.restore', { ...prepareInput, mode: 'confirm',
                             prepareOperationId: prepared.operationId }, { ...actionContext, actionRequestId: 'retention-confirm' }))

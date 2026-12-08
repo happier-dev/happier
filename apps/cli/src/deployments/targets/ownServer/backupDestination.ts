@@ -1,7 +1,7 @@
 import type { DeploymentBackupRestoreCaptureV1 } from '@happier-dev/deployments/contracts/v1';
 import { PluginError, BackupDestinationOpenV1ProtocolSchema, type BackupDestinationOpenV1, type BackupDestinationOpenInputV1 } from '@happier-dev/plugin-sdk';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
 import { environmentSecretBindingIdentityV1, type DeploymentBackupConfigurationV1, type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentBackupRunInputV1, DeploymentRestoreDatabaseDestinationV1 } from '@happier-dev/deployments';
@@ -70,7 +70,7 @@ function vaultRequester(input: Readonly<{ context: ActionExecutorContext; vaultH
 
 const refuse = (code: 'backup_required' | 'stale_input' | 'unsupported_action', phase?: string): never => {
     throw new PluginError({ code, message: 'The configured backup destination is unavailable',
-        ...(phase ? { failureCause: projectActionFailureCauseV1({ name: 'Error', code }, phase) } : {}) });
+        ...(phase ? { failureCause: readActionFailureCauseV1({ phase: phase, errorClass: 'Error', errorCode: code, httpStatus: null }) } : {}) });
 };
 
 /** Open the captured destination through its ordinary installed Action. No
@@ -117,7 +117,7 @@ export async function openDeploymentBackupDestinationForHost(input: Readonly<{
         const authoredCause = result.status === 'failed' ? readPluginActionFailureAuthorPayload(result.data).failureCause : undefined;
         throw new PluginError({ code: 'backup_required',
             message: 'The configured backup destination Action did not open', details: { reason },
-            failureCause: authoredCause ?? projectActionFailureCauseV1({ name: 'Error', code: reason }, 'deployment.backup.destination.open') });
+            failureCause: authoredCause ?? readActionFailureCauseV1({ phase: 'deployment.backup.destination.open', errorClass: 'Error', errorCode: reason, httpStatus: null }) });
     }
     const opened = BackupDestinationOpenV1ProtocolSchema.safeParse(result.value);
     if (!opened.success) return refuse('unsupported_action');
@@ -164,13 +164,15 @@ type BackupDestinationPreparation = Readonly<{
     signal: AbortSignal;
     isCurrent(): boolean;
     vaultHost?: VaultHost;
+    createVaultPassword?: boolean;
 }>;
 
 async function captureBackupDestination(input: BackupDestinationPreparation) {
     const configuration = input.configuration;
     if (!configuration || 'notNeeded' in configuration) return refuse('backup_required');
     if (configuration.ownership.environmentId !== input.preparation.environmentId) return refuse('stale_input');
-    const opened = await openDeploymentBackupDestinationForHost({ ...input, configuration, createVaultPassword: true });
+    const opened = await openDeploymentBackupDestinationForHost({ ...input, configuration,
+        createVaultPassword: input.createVaultPassword ?? true });
     const backupVaultCredentials = opened.backupVaultCredentials;
     const uses = opened.credentialBindings.map(identity => {
         const row = input.preparation.bindings.find(binding =>

@@ -1,4 +1,4 @@
-import { ActionFailureCauseV1Schema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1Schema, createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectDeploymentFailure, projectDeploymentReceiptFailure } from '@/deployments/deploymentFailure';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 const isDeepStrictEqual = (left: unknown, right: unknown): boolean => sameStrictJsonValue(left, right, { omitUndefinedObjectMembers: true });
@@ -16,7 +16,7 @@ import { isJsonObject, projectNativeJsonValueForTransport } from '@happier-dev/p
 import { presentMachineAuthorityV1 } from '@happier-dev/protocol';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DeploymentExecutionFailureDetailsV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
-import { configuration } from '@/configuration';
+import { configuration as cliConfiguration } from '@/configuration';
 import { usesCapturedPromotionSource } from '../../storedPromotionCandidate';
 import { readProjectManifest } from '@/workspaces/projectSetup/projectManifestFile';
 import { createDeploymentExecEnvPortForHost, createDeploymentBackupEnvironmentForHost } from '@/deployments/secrets/deploymentExecEnvPort';
@@ -27,6 +27,7 @@ import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_
     DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { selectEnvironmentVariableBindingsForPhaseV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { createNativeComposeLifecycle, type NativeComposeActivatedProject, type NativeComposeEnvironmentProject, type NativeComposeProjectRender } from '@/daemon/local/services/launch/nativeComposeLifecycle';
+import { withNativeBackupRepositoryForHost } from '@/daemon/local/services/launch/nativeResticCommand';
 import { nativeComposeActivationPhases, type NativeComposeActivationPhase } from '@/daemon/local/services/launch/nativeComposeProgress';
 import { normalizeNativeComposePlatform } from '@/daemon/local/services/launch/nativeComposeImageIdentity';
 import { DeploymentNativeCleanupWarningV1Schema, type DeploymentNativeCleanupWarningV1 } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
@@ -53,7 +54,7 @@ import { executeOwnServerNativeRestore, observeOwnServerNativeRestoreDestination
     confirmOwnServerNativeRestore, recoverOwnServerNativeRestore, type OwnServerNativeRestoreInputFactory, type OwnServerNativeRestoreInput, type OwnServerNativeUploadRestoreInput,
     type OwnServerNativeRestoreRecoveryInput,
     type OwnServerReceiptContentTransition } from './nativeRestore';
-import { executeOwnServerBackupForHost } from './backup';
+import { executeOwnServerBackupForHost, executeOwnServerBackupOperationForHost } from './backup';
 import { ownServerMysqlRestoreIdentity } from './nativeMysqlRestore';
 import { OwnServerRestorePreparationForHostSchema } from './restorePreparation';
 import { isFirstPartyNativeMysqlImage } from '@/daemon/local/services/launch/nativeMysqlImage';
@@ -391,7 +392,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             };
             await assertCurrent();
             const expectedIdentity = await resolveOwnServerDeploymentIdentityForHost({
-                happierHomeDir: configuration.happyHomeDir, serverId: host.serverId, environmentId: environment.environment.id });
+                happierHomeDir: cliConfiguration.happyHomeDir, serverId: host.serverId, environmentId: environment.environment.id });
             if (runtime.source.environmentId !== environment.environment.id || runtime.source.environmentInstanceId
                 !== expectedIdentity.environmentInstanceId
                 || runtime.source.deploymentId !== materializationId || runtime.source.machineId !== host.machineId
@@ -529,7 +530,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         runtime: OwnServerDeploymentRuntimeAcquisition;
         readActivation(): DeploymentRestoreActivationReferenceV1;
         recordActivation(): Promise<void>;
-        createBackupInput(operands: Pick<OwnServerNativeRestoreInput, 'execEnv' | 'readAccess'>): Promise<OwnServerNativeRestoreInput>;
+        createBackupInput(operands: Pick<OwnServerNativeRestoreInput, 'execEnv' | 'readAccess'>,
+            preparedRuntimeImage?: ReturnType<NativeComposeEnvironmentProject['prepareResticRuntime']>): Promise<OwnServerNativeRestoreInput>;
+        prepareResticRuntime(): ReturnType<NativeComposeEnvironmentProject['prepareResticRuntime']>;
     }>) => Promise<T>): Promise<T> {
         const generationBasis = input.generation.content.ownServer?.approvedInputBasis;
         if (!generationBasis) refuse('deployment_generation_required');
@@ -625,8 +628,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     async createUploadInput(upload, destination) { return { ...native, upload,
                         ...(destination.adapter !== 'postgres-v1' ? { runtimeImage: await project.prepareResticRuntime({ render, context }) } : {}), operationProgress: input.request.context.operationProgress,
                         onStopPending: () => input.onStopPending?.() }; },
-                    async createBackupInput(operands) {
-                        return { ...native, ...operands, runtimeImage: await project.prepareResticRuntime({ render, context }),
+                    prepareResticRuntime: () => project.prepareResticRuntime({ render, context }),
+                    async createBackupInput(operands, preparedRuntimeImage) {
+                        return { ...native, ...operands, runtimeImage: await (preparedRuntimeImage ?? project.prepareResticRuntime({ render, context })),
                             operationProgress: input.request.context.operationProgress,
                             onStopPending: () => input.onStopPending?.() };
                     } });
@@ -686,7 +690,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             }
             const protectedSnapshotIds = new Set(request.protectedSnapshotIds);
             const unsettledIds = projectOwnServerUnsettledDeploymentIds([...receipts.values()]);
-            const missingIds = unsettledIds.filter(deploymentId => !receipts.has(deploymentId));
+            const missingIds = [...unsettledIds].filter(deploymentId => !receipts.has(deploymentId));
             const fetchedMissing = await Promise.all(missingIds.map(deploymentId =>
                 host.readReceipt({ environmentId: input.environmentId, deploymentId, context })));
             for (const receipt of fetchedMissing) receipts.set(receipt.deployment.id, receipt);
@@ -702,34 +706,129 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 requestKey: operationId, deploymentId: executionDeploymentId, contentArtifactId: generation.deployment.contentArtifactId,
                 contentHeaderVersion: generation.deployment.contentHeaderVersion, contentBodyVersion: generation.deployment.contentBodyVersion },
             materialization: { kind: 'restoration', deploymentId: executionDeploymentId, sourceDeploymentId: executionDeploymentId } };
-        const execute = () => withNativeRestoreRuntime({ request: runtimeRequest, snapshot: { ...snapshot, content: generation.content,
-            deployment: generation.deployment }, generation, installationId: input.installationId, operationKind: request.actionId, operationId },
-        async ({ runtime, createBackupInput, createInput }) => {
-            if (capture) return executeOwnServerBackupForHost(admitted, await createInput(capture),
-                { configuration: capture.configuration }, operationId);
-            const operands = request.actionId === 'deployments.backups.run' ? await runtime.prepareBackupRunOperands?.()
-                : await runtime.prepareBackupRepositoryOperands?.();
-            if (!operands) refuse('unsupported_action');
-            try { return await executeOwnServerBackupForHost(admitted, await createBackupInput(operands), operands, operationId); }
-            finally { if (hasOwnServerBackupDataOperands(operands)) await operands.dispose(); }
-        });
+        const isRepoOnlyBackup = request.actionId === 'deployments.backups.inventory'
+            || request.actionId === DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1
+            || request.actionId === DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1;
+        const executeRepoOnlyBackup = async () => {
+            const generationBasis = generation.content.ownServer?.approvedInputBasis;
+            if (!generationBasis) refuse('deployment_generation_required');
+            const environment = { ...snapshot.environment, content: { ...snapshot.environment.content,
+                bindings: [...generationBasis.bindings.filter(binding => binding.purpose !== 'backupDestination'),
+                    ...snapshot.environment.content.bindings.filter(binding => binding.purpose === 'backupDestination')],
+                ownServer: generationBasis.ownServer } };
+            const nativeOrigin = environment.targetLinks.find(row => row.targetLink.id === snapshot.link.id)?.content?.nativeOrigin;
+            if (nativeOrigin?.capture && !snapshot.link.members.some(member => member.installationId === nativeOrigin.capture!.installationId)) refuse('target_mismatch');
+            const runtime = await host.runtime.acquire(runtimeRequest, { environment, content: generation.content,
+                readReferenceEnvironment: host.readEnvironment,
+                readTelemetryCollectorDomain: host.readTelemetryCollectorDomain,
+                readPreviewDomain: host.readPreviewDomain,
+                deployment: generation.deployment });
+            try {
+                const assertCurrent = async () => {
+                    snapshot.signal.throwIfAborted();
+                    await runtime.assertCurrent();
+                    snapshot.signal.throwIfAborted();
+                };
+                await assertCurrent();
+                const expectedIdentity = await resolveOwnServerDeploymentIdentityForHost({
+                    happierHomeDir: cliConfiguration.happyHomeDir, serverId: host.serverId, environmentId: environment.environment.id });
+                if (runtime.source.environmentId !== environment.environment.id || runtime.source.environmentInstanceId
+                    !== expectedIdentity.environmentInstanceId
+                    || runtime.source.deploymentId !== executionDeploymentId || runtime.source.machineId !== host.machineId
+                    || !snapshot.link.members.some(member => member.machineId === host.machineId && member.installationId === runtime.source.installationId)) refuse('target_mismatch');
+                const repoDir = runtime.backupRepositoryDirectory;
+                if (!repoDir) return undefined;
+                const projectName = nativeOrigin && (!nativeOrigin.capture || nativeOrigin.capture.installationId === runtime.source.installationId)
+                    ? nativeOrigin.projectName : expectedIdentity.projectName;
+                const createVaultPassword = request.actionId === DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1;
+                return await withNativeBackupRepositoryForHost({
+                    cwd: repoDir,
+                    directory: repoDir,
+                    environmentInstanceId: runtime.source.environmentInstanceId,
+                    projectName,
+                    ...(request.actionId === 'deployments.backups.inventory' ? { keys: [] } : {}),
+                    operation: { operationId, kind: request.actionId, signal: snapshot.signal },
+                    runtime: { exec: runtime.exec, nativeIo: runtime.nativeIo, settleNative: runtime.settleNative },
+                    prepareDestination: async nativeSignal => {
+                        if (capture) {
+                            if (!runtime.openBackupDestination) refuse('unsupported_action');
+                            const opened = await runtime.openBackupDestination(capture.configuration);
+                            const identities = new Set(capture.configuration.credentialBindings.map(environmentSecretBindingIdentityV1));
+                            return createDeploymentBackupEnvironmentForHost({ ...opened, ...capture.repository,
+                                backupVaultCredentials: opened.backupVaultCredentials,
+                                signal: nativeSignal, isCurrent: () => !nativeSignal.aborted, preparation: {
+                                    ...runtime.secrets,
+                                    environmentId: snapshot.environment.environment.id,
+                                    machineId: host.machineId, installationId: input.installationId,
+                                    bindings: snapshot.environment.content.bindings,
+                                    backupDestinationUses: snapshot.environment.content.bindings.filter((binding): binding is Extract<typeof binding, { purpose: 'backupDestination' }> => binding.purpose === 'backupDestination'
+                                        && identities.has(environmentSecretBindingIdentityV1(binding))), assertCurrent } });
+                        }
+                        const operands = await runtime.prepareBackupRepositoryOperands?.({ createVaultPassword });
+                        if (!operands) refuse('unsupported_action');
+                        return operands;
+                    },
+                }, async native => executeOwnServerBackupOperationForHost(
+                    admitted,
+                    { access: native.access, signal: native.signal, executeBackup: native.execute },
+                    { configuration: capture?.configuration ?? configuration },
+                    operationId,
+                ));
+            } finally { await runtime.release(); }
+        };
+        const execute = async () => {
+            if (isRepoOnlyBackup) {
+                const fastResult = await executeRepoOnlyBackup();
+                if (fastResult !== undefined) return fastResult;
+            }
+            return withNativeRestoreRuntime({ request: runtimeRequest, snapshot: { ...snapshot, content: generation.content,
+                deployment: generation.deployment }, generation, installationId: input.installationId, operationKind: request.actionId, operationId },
+            async ({ runtime, createBackupInput, createInput, prepareResticRuntime }) => {
+                if (capture) return executeOwnServerBackupForHost(admitted, await createInput(capture),
+                    { configuration: capture.configuration }, operationId);
+                const resticRuntimePromise = prepareResticRuntime();
+                const operandsPromise = request.actionId === 'deployments.backups.run' ? runtime.prepareBackupRunOperands?.()
+                    : runtime.prepareBackupRepositoryOperands?.({ createVaultPassword: request.actionId === DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1 });
+                if (!operandsPromise) {
+                    void resticRuntimePromise.catch(() => {});
+                    refuse('unsupported_action');
+                }
+                const [operandsOutcome, resticOutcome] = await Promise.allSettled([operandsPromise, resticRuntimePromise]);
+                if (operandsOutcome.status === 'rejected') throw operandsOutcome.reason;
+                const operands = operandsOutcome.value;
+                try {
+                    if (resticOutcome.status === 'rejected') throw resticOutcome.reason;
+                    return await executeOwnServerBackupForHost(admitted,
+                        await createBackupInput(operands, Promise.resolve(resticOutcome.value)), operands, operationId);
+                } finally { if (hasOwnServerBackupDataOperands(operands)) await operands.dispose(); }
+            });
+        };
         const check: 'run' | 'verify' | 'prune' | null = request.actionId === DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 ? 'run'
             : request.actionId === DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1 ? 'verify'
             : request.actionId === DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1 ? 'prune' : null;
         if (!check) return execute();
-        const delivery = await readEnvironmentAlertDeliveryForHost(host, snapshot.environment.environment.id, snapshot.signal);
-        const settlement = { environment: snapshot.environment, targetLinkId: snapshot.link.id,
-            check, operationId, configRevision: configuration.configRevision, delivery,
+        const deliverySignal = host.signal ?? new AbortController().signal;
+        const deliveryPromise = readEnvironmentAlertDeliveryForHost(host, snapshot.environment.environment.id, deliverySignal);
+        const settlementBase = { environment: snapshot.environment, targetLinkId: snapshot.link.id,
+            check, operationId, configRevision: configuration.configRevision,
             ...(check === 'run' ? { retryTarget: { serverId: host.serverId, environmentId: input.environmentId,
                 targetLinkId: snapshot.link.id, deploymentId: executionDeploymentId, machineId: host.machineId,
                 installationId: input.installationId } } : {}) };
+        const dispatchSettlementNotice = (outcome: Parameters<typeof publishBackupSettlementNotice>[0]['outcome']) => {
+            void deliveryPromise
+                .then(delivery => publishBackupSettlementNotice({ ...settlementBase, delivery, outcome }))
+                .catch(noticeError => {
+                    if (!deliverySignal.aborted) logger.warnLocalFile('[deploymentHealth] Backup settlement notice unavailable', {
+                        failureCause: projectActionFailureCauseV1(noticeError, 'deployment.notice.backup_settlement', { allowUnknownErrorCode: false }),
+                    });
+                });
+        };
         try {
             const result = await execute();
-            await publishBackupSettlementNotice({ ...settlement, outcome: 'succeeded' });
+            dispatchSettlementNotice('succeeded');
             return result;
         } catch (error) {
-            await publishBackupSettlementNotice({ ...settlement,
-                outcome: backupFailureOutcome(error, failureCode(error, snapshot.signal.aborted)) });
+            dispatchSettlementNotice(backupFailureOutcome(error, failureCode(error, snapshot.signal.aborted)));
             throw error;
         }
     }
@@ -1162,7 +1261,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     const services = parentApproval.runtimeProjections?.find(value => value.machineId === host.machineId
                         && value.installationId === input.installationId)?.services ?? parentApproval.services;
                     const { homeServerIdentityId } = await resolveOwnServerDeploymentIdentityForHost({
-                        happierHomeDir: configuration.happyHomeDir, serverId: host.serverId,
+                        happierHomeDir: cliConfiguration.happyHomeDir, serverId: host.serverId,
                         environmentId: receipt.deployment.environmentId });
                     const resolveHandles = () => services.map(composeService => {
                         const environmentInstanceId = runtime.source.environmentInstanceId;

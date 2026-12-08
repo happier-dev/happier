@@ -2,6 +2,7 @@ import { createActionExecuteFailureError, type ActionFailureCauseV1 } from '@hap
 import { DEPLOYMENT_COLLECTOR_PRIVATE_BINDING_FAILURE_PHASE_V1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { refuseDeploymentAuthorization } from '@/deployments/deploymentAuthorizationFailure';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { nativeCaddyProfile, createNativeCaddySetupInput, createNativeCaddyBindings,
     createCaddyContainerSetupSteps, ensureNativeCaddyContainer, nativeCaddyTelemetryNetwork, type NativeCaddyFirewallExposure } from '@happier-dev/cli-common/machineSetup';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -159,6 +160,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                 ?? (requestedMaterialization?.kind === 'restoration' ? content?.sourceIntent : undefined);
             let lease: PluginRuntimeRegistryLease | undefined;
             let buildExecutionDirectory: string | undefined;
+            let backupRepositoryDirectory: string | undefined;
             let registryConfigDirectory: string | undefined;
             const removeRegistryConfigDirectory = async () => {
                 if (!registryConfigDirectory) return;
@@ -189,7 +191,8 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                         deploymentId: retained.deploymentId, restorationForDeploymentId: retained.restorationForDeploymentId });
                     const assertRetainedRoot = async () => {
                         await assertAuthority();
-                        if (await realpath(rootPath) !== rootPath || await computeWorkspaceSyncRootFingerprint(rootPath) !== retained.rootFingerprint)
+                        if (await realpath(rootPath).catch(() => null) !== rootPath
+                            || await computeWorkspaceSyncRootFingerprint(rootPath).catch(() => null) !== retained.rootFingerprint)
                             return refuse('deployment_source_unavailable');
                     };
                     await assertRetainedRoot();
@@ -200,12 +203,17 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                     catch (error) { await folderExport.dispose(); throw error; }
                     return { sourceIntent, folderExport, assertSourceCurrent: assertAuthority };
                 };
-                const capturedSource = captured = retainedFolder ? await openRetainedFolder(retainedFolder) : await readDeploymentSourceIntentForHost({ host: { ...host, signal, assertAuthority },
-                    request: { environment, retainFolderExport: true, context: request.context, actionId: request.actionId,
-                        ...(retainedSourceIntent ? { retainedSourceIntent } : {}),
-                        ...(content ? { sourceIntent: content.sourceIntent } : 'sourceIntent' in request && request.sourceIntent
-                            ? { sourceIntent: request.sourceIntent } : {}),
-                        ...('sha' in request && request.sha ? { sha: request.sha } : {}) } });
+                const repoOnlyBackup = content !== undefined && (request.actionId === 'deployments.backups.inventory'
+                    || request.actionId === 'deployments.backups.verify'
+                    || request.actionId === 'deployments.backups.prune');
+                const capturedSource = captured = repoOnlyBackup
+                    ? { sourceIntent: content.sourceIntent, folderExport: undefined, assertSourceCurrent: assertAuthority }
+                    : retainedFolder ? await openRetainedFolder(retainedFolder) : await readDeploymentSourceIntentForHost({ host: { ...host, signal, assertAuthority },
+                        request: { environment, retainFolderExport: true, context: request.context, actionId: request.actionId,
+                            ...(retainedSourceIntent ? { retainedSourceIntent } : {}),
+                            ...(content ? { sourceIntent: content.sourceIntent } : 'sourceIntent' in request && request.sourceIntent
+                                ? { sourceIntent: request.sourceIntent } : {}),
+                            ...('sha' in request && request.sha ? { sha: request.sha } : {}) } });
                 const nativeSource = DeploymentOwnServerContentV1Schema.shape.sourceIntent.safeParse(capturedSource.sourceIntent);
                 if (!nativeSource.success) return refuse('deployment_invalid');
                 const intent = nativeSource.data;
@@ -248,10 +256,14 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                     await mkdir(buildRoot, { recursive: true, mode: 0o700 });
                     buildExecutionDirectory = await mkdtemp(join(buildRoot, 'native-'));
                 }
-                const registryRoot = join(configuration.happyHomeDir, 'tmp', 'deployment-registry');
-                await mkdir(registryRoot, { recursive: true, mode: 0o700 });
-                registryConfigDirectory = await mkdtemp(join(registryRoot, 'native-'));
-                const { exec, nativeIo, settleNative } = createOwnServerNativeRuntime({ cwd: releasePath,
+                if (repoOnlyBackup) {
+                    backupRepositoryDirectory = await mkdtemp(join(tmpdir(), 'happier-backup-repo-'));
+                } else {
+                    const registryRoot = join(configuration.happyHomeDir, 'tmp', 'deployment-registry');
+                    await mkdir(registryRoot, { recursive: true, mode: 0o700 });
+                    registryConfigDirectory = await mkdtemp(join(registryRoot, 'native-'));
+                }
+                const { exec, nativeIo, settleNative } = createOwnServerNativeRuntime({ cwd: backupRepositoryDirectory ?? releasePath,
                     ...(buildExecutionDirectory ? { buildExecutionDirectory } : {}), signal, nativeIoSignal: hostSignal,
                     isCurrent: () => !released });
                 const retainedLease = lease;
@@ -363,7 +375,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                                         collectorMachineId, deployment: snapshot.deployment,
                                         context: request.context }));
                                     if (route.kind !== 'ready') return route.reason === 'private_scope_unenforceable'
-                                        ? refuse(route.reason, undefined, {
+                                        ? refuse(route.reason, route.failure?.details, route.failure?.failureCause ?? {
                                             phase: DEPLOYMENT_COLLECTOR_PRIVATE_BINDING_FAILURE_PHASE_V1,
                                             errorClass: 'Error', errorCode: route.reason, httpStatus: null })
                                         : refuse('collector_unreachable', { reason: route.reason });
@@ -441,12 +453,13 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                     currentDomainEdgeObservation: retainedLease.registry.currentDomainEdgeObservation,
                     readHealthAlertSource: retainedLease.registry.readHealthAlertSource, sourceIntent: intent,
                     ...(buildExecutionDirectory === undefined ? {} : { buildExecutionDirectory }),
+                    ...(backupRepositoryDirectory === undefined ? {} : { backupRepositoryDirectory }),
                     source: { environmentId: environment.environment.id, environmentInstanceId,
                         deploymentId: materializationId, machineId: host.machineId, installationId: identity.installationId,
                         ...(build ? { materializationRole: 'build' as const } : {}),
                         ...(maintenanceOperationId === undefined ? {} : { maintenanceOperationId }),
                         ...(restorationForDeploymentId === undefined ? {} : { restorationForDeploymentId }),
-                        ...selectDeploymentSourceMaterializationForHost(capturedSource), deploymentRoot,
+                        ...(repoOnlyBackup ? { repositoryOnly: true as const } : selectDeploymentSourceMaterializationForHost(capturedSource)), deploymentRoot,
                         artifactDirectory: join(configuration.happyHomeDir, 'tmp', 'deployment-source') },
                     secrets,
                     ...(deferredTelemetryCollectorMachineId ? { deferredTelemetryCollectorMachineId } : {}),
@@ -464,10 +477,11 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                             configuration, context: request.context, signal, ...options,
                             vaultHost: { credentials: host.credentials, serverHttpBaseUrl: host.serverHttpBaseUrl } });
                     },
-                    async prepareBackupRepositoryOperands() {
+                    async prepareBackupRepositoryOperands(options) {
                         return prepareOwnServerBackupRepositoryOperandsForHost({ registry: retainedLease.registry,
                             vaultHost: { credentials: host.credentials, serverHttpBaseUrl: host.serverHttpBaseUrl },
                             configuration: environment.content.backup,
+                            ...(options?.createVaultPassword === undefined ? {} : { createVaultPassword: options.createVaultPassword }),
                             preparation: { ...secrets, environmentId: environment.environment.id, machineId: host.machineId,
                                 installationId: identity.installationId, bindings: environment.content.bindings, assertCurrent },
                             context: request.context, signal, isCurrent: () => !released });
@@ -533,10 +547,13 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                             } finally {
                                 try { if (buildExecutionDirectory) await rm(buildExecutionDirectory, { recursive: true, force: true }); }
                                 finally {
-                                    try { await referenceForwards.release(); }
+                                    try { if (backupRepositoryDirectory) await rm(backupRepositoryDirectory, { recursive: true, force: true }); }
                                     finally {
-                                        try { await capturedSource.folderExport?.dispose(); }
-                                        finally { try { await admission.release?.(); } finally { await retainedLease.release(); } }
+                                        try { await referenceForwards.release(); }
+                                        finally {
+                                            try { await capturedSource.folderExport?.dispose(); }
+                                            finally { try { await admission.release?.(); } finally { await retainedLease.release(); } }
+                                        }
                                     }
                                 }
                             }
@@ -549,8 +566,11 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                 finally {
                     try { if (buildExecutionDirectory) await rm(buildExecutionDirectory, { recursive: true, force: true }); }
                     finally {
-                        try { await captured?.folderExport?.dispose(); }
-                        finally { try { await secretAdmission?.release?.(); } finally { await lease?.release(); } }
+                        try { if (backupRepositoryDirectory) await rm(backupRepositoryDirectory, { recursive: true, force: true }); }
+                        finally {
+                            try { await captured?.folderExport?.dispose(); }
+                            finally { try { await secretAdmission?.release?.(); } finally { await lease?.release(); } }
+                        }
                     }
                 }
                 throw error;

@@ -178,6 +178,8 @@ export type OwnServerDeploymentRuntimeAcquisition = Readonly<{
             'retirementSignal' | 'reportDependencyFailure'>[], keys: readonly MachineNativeEffectKey[]): void;
         /** Invocation-owned empty cwd; build tools must not discover source .env files. */
         buildExecutionDirectory?: string;
+        /** Invocation-owned empty cwd for repository-only backup ops (inventory/verify/prune). */
+        backupRepositoryDirectory?: string;
         exec: ExecService;
         nativeIo: ProjectNativeToolchainIo;
         projectManagedServices: Pick<ReturnType<typeof createManagedServicesOwner>, 'superviseProject' | 'listProjectServices' | 'resolveEnvironmentService' | 'machineServiceRows'>;
@@ -197,7 +199,7 @@ export type OwnServerDeploymentRuntimeAcquisition = Readonly<{
             ReturnType<typeof import('./backupDestination').openDeploymentBackupDestinationForHost>;
         /** Lazy use of this acquisition's captured destination and P42 bindings. */
         preparePreMigrationBackupOperands?(): Promise<import('./backupDestination').OwnServerPreMigrationBackupOperandsForHost>;
-        prepareBackupRepositoryOperands?(): Promise<import('./backupDestination').OwnServerBackupRepositoryOperandsForHost>;
+        prepareBackupRepositoryOperands?(options?: Readonly<{ createVaultPassword?: boolean }>): Promise<import('./backupDestination').OwnServerBackupRepositoryOperandsForHost>;
         prepareBackupRunOperands?(): Promise<import('./backupDestination').OwnServerBackupRepositoryOperandsForHost
             | import('./backupDestination').OwnServerBackupRunOperandsForHost>;
         /** Explicit Source/workspace physical custody witness with the local installed-runtime guard. */

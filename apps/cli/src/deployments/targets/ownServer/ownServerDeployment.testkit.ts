@@ -111,6 +111,27 @@ const save = (value = state) => {
     fs.writeFileSync(nextPath, JSON.stringify(value));
     fs.renameSync(nextPath, statePath);
 };
+const withStateLock = fn => {
+    const lockPath = statePath + '.lock';
+    let fd;
+    const deadline = Date.now() + 5000;
+    while (true) {
+        try { fd = fs.openSync(lockPath, 'wx'); break; }
+        catch (err) {
+            if (err?.code !== 'EEXIST' || Date.now() > deadline) throw err;
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+        }
+    }
+    try {
+        const current = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+        const result = fn(current);
+        save(current);
+        return result;
+    } finally {
+        try { fs.closeSync(fd); } catch {}
+        try { fs.unlinkSync(lockPath); } catch {}
+    }
+};
 const imageFor = reference => {
     // Docker resolves a tagged digest reference by digest, independently of its tag.
     const digestReference = reference.replace(/:[^/:@]+(?=@)/, '');
@@ -714,11 +735,11 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
         Config: { Labels: { 'happier.operation': name } }, Mounts: [],
         State: { Status: args[0] === 'create' ? 'created' : 'running', ExitCode: 0 } };
     const finish = () => {
-        const current = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-        if (!current.containers.some(value => value.Id === id)) current.containers.push(row);
-        current.operationOutputs = { ...current.operationOutputs, [id]: output };
-        if (args[0] === 'run') current.containers = current.containers.filter(value => value.Id !== id);
-        save(current);
+        withStateLock(current => {
+            if (!current.containers.some(value => value.Id === id)) current.containers.push(row);
+            current.operationOutputs = { ...current.operationOutputs, [id]: output };
+            if (args[0] === 'run') current.containers = current.containers.filter(value => value.Id !== id);
+        });
         if (args[0] === 'create') write(id + '\n'); else writeOperation(output);
     };
     if (state.holdOperationConstruction) {
@@ -738,10 +759,20 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     save();
 } else if (args[0] === 'start') {
     if (!args.includes('--attach') || !args.includes('--interactive')) throw new Error('fixture_unattached_operation_start');
-    const row = state.containers.find(row => row.Id === args.at(-1));
-    if (!row || !state.operationOutputs?.[row.Id]) throw new Error('fixture_missing_created_operation');
-    row.State.Status = 'exited'; save(); writeOperation(state.operationOutputs[row.Id]);
-    process.exitCode = row.State.ExitCode;
+    const started = withStateLock(current => {
+        const row = current.containers.find(row => row.Id === args.at(-1));
+        if (!row || !current.operationOutputs?.[row.Id]) throw new Error('fixture_missing_created_operation');
+        row.State.Status = 'exited';
+        return { id: row.Id, exitCode: row.State.ExitCode, output: current.operationOutputs[row.Id] };
+    });
+    const perContainerStdout = path.join(__dirname, 'op-stdout-' + started.id);
+    if (fs.existsSync(perContainerStdout)) {
+        process.stdout.write(fs.readFileSync(perContainerStdout));
+        try { fs.unlinkSync(perContainerStdout); } catch {}
+    } else {
+        writeOperation(started.output);
+    }
+    process.exitCode = started.exitCode;
 } else if (args[0] === 'compose' && (args.includes('exec') || args.includes('run'))) {
     const mode = args.includes('exec') ? 'exec' : 'run';
     const offset = args.indexOf(mode);
@@ -994,19 +1025,27 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     } else emit();
 } else if (args[0] === 'container' && args[1] === 'stop') {
     if (args.includes('--timeout')) throw new Error('fixture_competing_stop_timeout');
-    for (const row of state.containers) if (args.includes(row.Id)) row.State.Status = 'exited';
-    save();
+    withStateLock(current => {
+        for (const row of current.containers) if (args.includes(row.Id)) row.State.Status = 'exited';
+    });
 } else if (args[0] === 'container' && args[1] === 'rm') {
     if (fs.existsSync(path.join(__dirname, 'refuse-container-removal'))) {
         process.stderr.write('Docker could not remove the candidate\n');
         process.exitCode = 1; return;
     }
     if (args.includes('--volumes')) throw new Error('fixture_volume_removal_denied');
-    if (!args.includes('--force') && state.containers.some(row => args.includes(row.Id) && row.State.Status === 'running')) {
-        process.exitCode = 1; return;
-    }
-    if (state.stageOutputEnvironmentKey) {
-        const value = state.stageOutputValue;
+    const rmResult = withStateLock(current => {
+        if (!args.includes('--force') && current.containers.some(row => args.includes(row.Id) && row.State.Status === 'running')) {
+            return { blocked: true };
+        }
+        current.containers = current.containers.filter(row => !args.includes(row.Id));
+        for (const id of args.slice(2)) if (current.logs) delete current.logs[id];
+        for (const network of current.networks) for (const id of args.slice(2)) delete network.Containers[id];
+        return { blocked: false, stageOutputEnvironmentKey: current.stageOutputEnvironmentKey, stageOutputValue: current.stageOutputValue };
+    });
+    if (rmResult.blocked) { process.exitCode = 1; return; }
+    if (rmResult.stageOutputEnvironmentKey) {
+        const value = rmResult.stageOutputValue;
         if (!value) throw new Error('fixture_stage_environment_missing');
         const split = Math.floor(value.length / 2);
         process.stdout.write('native cleanup '+value.slice(0, split));
@@ -1016,10 +1055,6 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
             setImmediate(() => process.stderr.write(value.slice(split)+' PORT=3000\n'));
         });
     }
-    state.containers = state.containers.filter(row => !args.includes(row.Id));
-    for (const id of args.slice(2)) if (state.logs) delete state.logs[id];
-    for (const network of state.networks) for (const id of args.slice(2)) delete network.Containers[id];
-    save();
 }
 else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args));
 `);

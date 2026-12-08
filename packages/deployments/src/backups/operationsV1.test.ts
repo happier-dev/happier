@@ -134,9 +134,17 @@ describe('selected repository backup operations', () => {
             await expect(operation(name)({ ...input(native), configRevision: manifest.configRevision,
                 manifest, level: 'manifestReadBack', verification, protectedSnapshotIds: [] }))
                 .rejects.toMatchObject({ code: 'backup_failed', step: 'repository' });
-            expect(native.requests.map(request => request.argv)).toEqual([
-                ['--repo', access.repository, '--json', 'cat', 'config'],
-            ]);
+            expect(native.requests.some(request => request.argv.includes('init'))).toBe(false);
+            if (name === 'inventoryDeploymentBackupsV1') {
+                expect(native.requests.map(request => request.argv)).toEqual([
+                    ['--repo', access.repository, '--json', 'cat', 'config'],
+                    ['--repo', access.repository, '--json', 'snapshots', '--host', `happier-env-${environmentId}`, '--tag', `happier,env:${environmentId}`],
+                ]);
+            } else {
+                expect(native.requests.map(request => request.argv)).toEqual([
+                    ['--repo', access.repository, '--json', 'cat', 'config'],
+                ]);
+            }
         }
     });
 
@@ -364,5 +372,40 @@ describe('selected repository backup operations', () => {
         await expect(operation('verifyDeploymentBackupV1')({ ...input(cancelled), signal: controller.signal,
             configRevision: 1, manifest, level: 'manifestReadBack' })).rejects.toMatchObject({ code: 'cancelled' });
         expect(cancelled.requests).toEqual([]);
+    });
+
+    it('runs cat config and snapshots concurrently during inventoryDeploymentBackupsV1', async () => {
+        const native = boundary();
+        let inFlight = 0;
+        let maxConcurrent = 0;
+        const execute: DeploymentBackupRunInputV1['execute'] = async request => {
+            inFlight++;
+            maxConcurrent = Math.max(maxConcurrent, inFlight);
+            await new Promise(resolve => setTimeout(resolve, 10));
+            try { return await native.execute(request); }
+            finally { inFlight--; }
+        };
+        const result = await owners.inventoryDeploymentBackupsV1({ ...input(native), execute });
+        expect(result.kind).toBe('listed');
+        expect(result.entries).toHaveLength(1);
+        expect(maxConcurrent).toBe(2);
+    });
+
+    it('runs tree blob and dump read-back concurrently during verifyDeploymentBackupV1', async () => {
+        const native = boundary();
+        let inFlight = 0;
+        let maxConcurrent = 0;
+        const execute: DeploymentBackupRunInputV1['execute'] = async request => {
+            const isReadBack = request.argv.includes('blob') || request.argv.includes('dump');
+            if (isReadBack) {
+                inFlight++;
+                maxConcurrent = Math.max(maxConcurrent, inFlight);
+                await new Promise(resolve => setTimeout(resolve, 10));
+            }
+            try { return await native.execute(request); }
+            finally { if (isReadBack) inFlight--; }
+        };
+        await owners.verifyDeploymentBackupV1({ ...input(native), execute, configRevision: 1, manifest, level: 'manifestReadBack' });
+        expect(maxConcurrent).toBe(2);
     });
 });

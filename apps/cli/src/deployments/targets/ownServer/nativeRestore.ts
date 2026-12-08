@@ -431,16 +431,15 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                     consumer: await admitRestic(request),
                 }));
             });
-        // Prove tools in the admitted service image, not on the host, before
-        // mutations. pg_amcheck requires PostgreSQL 14+. No per-step probes.
+        // Prove restore tools in the admitted service image, not on the host, before
+        // restore mutations. pg_amcheck requires PostgreSQL 14+. Backup runs invoke
+        // pg_dump/mongodump directly without a redundant --version container exec.
         const targets = operation === 'backup' && backupTargets.length ? backupTargets : destination ? [destination] : [];
         const preflightChecks = targets.flatMap(target => {
-            if (operation === 'repository' || !('database' in target) || target.adapter === 'mysql-v1') return [];
+            if (operation === 'repository' || operation === 'backup' || !('database' in target) || target.adapter === 'mysql-v1') return [];
             const tools = target.adapter === 'mongo-v1'
-                ? operation === 'backup' ? ['mongodump']
-                    : ['mongorestore', ...(operation === 'restoreWithSafety' ? ['mongodump'] : [])]
-                : operation === 'backup' ? ['pg_dump']
-                    : ['pg_amcheck', 'psql', 'createdb', 'pg_restore', ...(operation === 'restoreWithSafety' ? ['pg_dump'] : [])];
+                ? ['mongorestore', ...(operation === 'restoreWithSafety' ? ['mongodump'] : [])]
+                : ['pg_amcheck', 'psql', 'createdb', 'pg_restore', ...(operation === 'restoreWithSafety' ? ['pg_dump'] : [])];
             return tools.map(tool => ({ service: target.service, tool }));
         });
         if (preflightChecks.length) {

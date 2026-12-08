@@ -15,7 +15,7 @@ import { authorizePluginExecLaunchForHost, type HostAuthorizedPluginExecLaunch }
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import type { ProjectNativeToolchainIo } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
 import { admitNativeServiceCommandForHost, executeAdmittedServiceCommand, type AdmittedServiceExecContextV1 } from './serviceCommand';
-import { machineNativeEffectAdmission, type MachineNativeEffectContext, type MachineNativeEffectOperation } from './machineNativeEffectAdmission';
+import { machineNativeEffectAdmission, type MachineNativeEffectContext, type MachineNativeEffectKey, type MachineNativeEffectOperation } from './machineNativeEffectAdmission';
 import { createNativeComposeImageIdentity, normalizeNativeComposePlatform } from './nativeComposeImageIdentity';
 import { readNativeComposeEngine } from './nativeComposeEngine';
 import { readNativeComposeRegistryRateLimit } from './nativeComposeFailure';
@@ -367,6 +367,8 @@ export type NativeBackupRepositoryForHostInput = Readonly<{
     directory: string;
     environmentInstanceId: string;
     projectName: string;
+    /** Optional override (e.g. `[]` for read-only inventory so backup/deploy can run concurrently while allNative still serializes). */
+    keys?: readonly MachineNativeEffectKey[];
     operation: MachineNativeEffectOperation & Readonly<{ signal: AbortSignal }>;
     runtime: Readonly<{ exec: ExecService; nativeIo: ProjectNativeToolchainIo; settleNative(): Promise<void> }>;
     prepareSuccessorDestination?: NativeBackupRepositoryForHostInput['prepareDestination'];
@@ -395,31 +397,43 @@ export async function withNativeBackupRepositoryForHost<T>(input: NativeBackupRe
                 env: launch.env, ...(launch.stdin ? { stdin: launch.stdin } : {}), signal });
         } finally { await launch.release(); }
     };
-    const engine = await readNativeComposeEngine({ io: { run: request => run(request.args, request.signal) },
-        command: 'docker', prefix: [], cwd: input.cwd, env: {}, signal: input.operation.signal });
-    const platform = normalizeNativeComposePlatform((await run(['version', '--format', '{{.Server.Os}}/{{.Server.Arch}}'])).stdout.trim());
+    const [engine, versionResult] = await Promise.all([
+        readNativeComposeEngine({ io: { run: request => run(request.args, request.signal) },
+            command: 'docker', prefix: [], cwd: input.cwd, env: {}, signal: input.operation.signal }),
+        run(['version', '--format', '{{.Server.Os}}/{{.Server.Arch}}']),
+    ]);
+    const platform = normalizeNativeComposePlatform(versionResult.stdout.trim());
     const identity = createNativeComposeImageIdentity({ run, directory: async () => input.directory });
     return machineNativeEffectAdmission.run({ operation: input.operation,
-        keys: [{ kind: 'composeProject', dockerEndpoint: engine.id, projectName: input.projectName }],
+        keys: input.keys ?? [{ kind: 'composeProject', dockerEndpoint: engine.id, projectName: input.projectName }],
         settleNative: input.runtime.settleNative }, async context => {
         const signal = context.operation.signal!;
-        const runtimeImage = await machineNativeEffectAdmission.runStage(context, async () => {
-            const [image] = await identity.resolveVariants({ service: 'restic', reference: RESTIC_RUNTIME_V1.image,
-                platforms: [platform] }, { signal });
-            if (!image?.registryReference) return refuse();
-            await identity.acquire(image, { references: [image.registryReference], purpose: 'operationRuntime',
-                authority: { context }, pull: async (_registry, reference) => {
-                    const result = await run(['pull', '--platform', image.platform, reference], signal);
-                    if (result.exitCode !== 0) {
-                        const failureCause = readNativeComposeRegistryRateLimit(reference, `${result.stdout}\n${result.stderr ?? ''}`);
-                        if (failureCause) throw new PluginError({ code: 'native_failed',
-                            message: 'The registry is limiting image pulls', failureCause });
-                        return refuse();
-                    }
-                } });
-            return image;
-        });
-        const destination = await input.prepareDestination(signal);
+        const [runtimeImageOutcome, destinationOutcome] = await Promise.allSettled([
+            machineNativeEffectAdmission.runStage(context, async () => {
+                const [image] = await identity.resolveVariants({ service: 'restic', reference: RESTIC_RUNTIME_V1.image,
+                    platforms: [platform] }, { signal });
+                if (!image?.registryReference) return refuse();
+                await identity.acquire(image, { references: [image.registryReference], purpose: 'operationRuntime',
+                    authority: { context }, pull: async (_registry, reference) => {
+                        const result = await run(['pull', '--platform', image.platform, reference], signal);
+                        if (result.exitCode !== 0) {
+                            const failureCause = readNativeComposeRegistryRateLimit(reference, `${result.stdout}\n${result.stderr ?? ''}`);
+                            if (failureCause) throw new PluginError({ code: 'native_failed',
+                                message: 'The registry is limiting image pulls', failureCause });
+                            return refuse();
+                        }
+                    } });
+                return image;
+            }),
+            input.prepareDestination(signal),
+        ]);
+        if (runtimeImageOutcome.status === 'rejected') {
+            if (destinationOutcome.status === 'fulfilled') await destinationOutcome.value.release?.();
+            throw runtimeImageOutcome.reason;
+        }
+        if (destinationOutcome.status === 'rejected') throw destinationOutcome.reason;
+        const runtimeImage = runtimeImageOutcome.value;
+        const destination = destinationOutcome.value;
         let successor: Awaited<ReturnType<NativeBackupRepositoryForHostInput['prepareDestination']>> | undefined;
         let successorAttachment: DeploymentExecEnvAttachmentV1 | undefined;
         let attachment: DeploymentExecEnvAttachmentV1 | undefined;

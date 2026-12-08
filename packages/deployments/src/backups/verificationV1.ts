@@ -55,7 +55,12 @@ export async function readBackDeploymentBackupManifestV1(input: DeploymentBackup
     const path = manifest.snapshot.paths[0];
     if (manifest.snapshot.paths.length !== 1 || !path || !path.startsWith('/') || path.slice(1).includes('/')
         || manifest.totalFilesProcessed !== 1) return backupOperationFailureV1('backup_integrity_failed', 'manifest');
-    const tree = await executeBackupOperationStepV1(input, { kind: 'tree', treeId: manifest.snapshot.treeId }, 'tree');
+    const [treeOutcome, payloadOutcome] = await Promise.allSettled([
+        executeBackupOperationStepV1(input, { kind: 'tree', treeId: manifest.snapshot.treeId }, 'tree'),
+        executeBackupOperationStepV1(input, { kind: 'dump', snapshotId: manifest.snapshot.snapshotId, path }, 'payload'),
+    ]);
+    if (treeOutcome.status === 'rejected') throw treeOutcome.reason;
+    const tree = treeOutcome.value;
     await backupOperationStepV1('tree', () => {
         if (tree.stdoutTruncated) return backupOperationFailureV1('outcome_unknown', 'tree');
         const nativeTree = readResticNativeRecordV1(readResticNativeJsonV1(tree.stdout));
@@ -64,7 +69,8 @@ export async function readBackDeploymentBackupManifestV1(input: DeploymentBackup
         if (file.name !== path.slice(1) || file.type !== 'file'
             || file.size !== manifest.totalBytesProcessed) return backupOperationFailureV1('backup_integrity_failed', 'tree');
     });
-    const payload = await executeBackupOperationStepV1(input, { kind: 'dump', snapshotId: manifest.snapshot.snapshotId, path }, 'payload');
+    if (payloadOutcome.status === 'rejected') throw payloadOutcome.reason;
+    const payload = payloadOutcome.value;
     await backupOperationStepV1('payload', () => {
         // Native stdout may be omitted/truncated; its stream checksum/count are the evidence, not captured text.
         const checksum = DeploymentBackupSnapshotV1Schema.shape.snapshotId.parse(payload.stdoutChecksumSha256);

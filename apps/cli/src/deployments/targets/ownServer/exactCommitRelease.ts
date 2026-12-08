@@ -155,12 +155,14 @@ export type DeploymentSourceAdmissionForHost = Readonly<{
     operationLog?: boolean;
 }> & DeploymentSourceMaterializationForHost;
 type DeploymentSourceMaterializationForHost =
-    Readonly<{ sourcePath: string; commitSha: string; definition?: never; folderExport?: never;
+    Readonly<{ sourcePath: string; commitSha: string; definition?: never; folderExport?: never; repositoryOnly?: never;
         pullRequestHead?: Readonly<{ number: number }>; repository?: ProjectSourceRepositorySelectorV1 }>
-    | Readonly<{ definition: StoredComposeDefinition; sourcePath?: never; commitSha?: never;
+    | Readonly<{ definition: StoredComposeDefinition; sourcePath?: never; commitSha?: never; repositoryOnly?: never;
         folderExport?: never; pullRequestHead?: never; repository?: never }>
-    | Readonly<{ folderExport: NonNullable<DeploymentSourceIntentForHost['folderExport']>;
-        sourcePath?: never; commitSha?: never; definition?: never; pullRequestHead?: never; repository?: never }>;
+    | Readonly<{ folderExport: NonNullable<DeploymentSourceIntentForHost['folderExport']>; repositoryOnly?: never;
+        sourcePath?: never; commitSha?: never; definition?: never; pullRequestHead?: never; repository?: never }>
+    | Readonly<{ repositoryOnly: true; sourcePath?: never; commitSha?: never; definition?: never;
+        folderExport?: never; pullRequestHead?: never; repository?: never }>;
 
 export function selectDeploymentSourceMaterializationForHost(captured: DeploymentSourceIntentForHost): DeploymentSourceMaterializationForHost {
     const { sourceIntent: intent, workspace, sourceRepository, folderExport } = captured;

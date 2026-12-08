@@ -147,8 +147,7 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
             if (request.at(-1) !== '/happier/staging/backup.sqlite') throw new Error('unexpected_sqlite_snapshot_read');
             output = fs.readFileSync(snapshotPath);
         }
-        native.operationStdoutBase64 = output.toString('base64');
-        writeState(path.join(__dirname, 'docker-state.json'), native);
+        fs.writeFileSync(path.join(__dirname, 'op-stdout-' + args.at(-1)), Buffer.from(output));
         require('./docker-original.cjs');
     } else if (request.includes('/bin/tar')) {
         const imageIndex = request.findIndex(value => native.images[value]?.image.service === 'restic');
@@ -166,7 +165,7 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
             if (extracted.error) throw extracted.error;
             const dockerPath = path.join(__dirname, 'docker-state.json');
             const docker = JSON.parse(fs.readFileSync(dockerPath, 'utf8'));
-            docker.operationStdoutBase64 = extracted.stdout.toString('base64');
+            fs.writeFileSync(path.join(__dirname, 'op-stdout-' + args.at(-1)), extracted.stdout);
             docker.containers.find(row => row.Id === args.at(-1)).State.ExitCode = extracted.status;
             writeState(dockerPath, docker);
             event({kind:'archive',operation:argv.includes('-tf') ? 'list' : 'extract',bytes:bytes.length});
@@ -275,22 +274,39 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
             if (fs.existsSync(indexPath)) fs.chmodSync(indexPath, 0o700);
         }
         const dockerPath = path.join(__dirname, 'docker-state.json');
-        const docker = JSON.parse(fs.readFileSync(dockerPath,'utf8'));
-        docker.operationStdoutBase64 = Buffer.from(output).toString('base64');
-        if (argv.includes('check') && state.repositoryCheckExitCode !== undefined) {
-            docker.containers.find(row => row.Id === args.at(-1)).State.ExitCode = state.repositoryCheckExitCode;
+        fs.writeFileSync(path.join(__dirname, 'op-stdout-' + args.at(-1)), Buffer.from(output));
+        const needsExitCodeUpdate = (argv.includes('check') && state.repositoryCheckExitCode !== undefined)
+            || repositoryPasswordIncorrect
+            || (argv.includes('config') && state.repositoryConfigExitCode !== undefined)
+            || (argv.includes('config') && state.missingRepositoryPrefix && repository.startsWith(state.missingRepositoryPrefix)
+                && !(state.initializedRepositories || []).includes(repository));
+        if (needsExitCodeUpdate) {
+            const lockPath = dockerPath + '.lock';
+            let fd;
+            const deadline = Date.now() + 5000;
+            while (true) {
+                try { fd = fs.openSync(lockPath, 'wx'); break; }
+                catch (err) {
+                    if (err?.code !== 'EEXIST' || Date.now() > deadline) throw err;
+                    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+                }
+            }
+            try {
+                const docker = JSON.parse(fs.readFileSync(dockerPath,'utf8'));
+                const target = docker.containers.find(row => row.Id === args.at(-1));
+                if (target) {
+                    if (argv.includes('check') && state.repositoryCheckExitCode !== undefined) target.State.ExitCode = state.repositoryCheckExitCode;
+                    if (repositoryPasswordIncorrect) target.State.ExitCode = 12;
+                    if (argv.includes('config') && state.repositoryConfigExitCode !== undefined) target.State.ExitCode = state.repositoryConfigExitCode;
+                    if (argv.includes('config') && state.missingRepositoryPrefix && repository.startsWith(state.missingRepositoryPrefix)
+                        && !(state.initializedRepositories || []).includes(repository)) target.State.ExitCode = 10;
+                }
+                writeState(dockerPath, docker);
+            } finally {
+                try { fs.closeSync(fd); } catch {}
+                try { fs.unlinkSync(lockPath); } catch {}
+            }
         }
-        if (repositoryPasswordIncorrect) {
-            docker.containers.find(row => row.Id === args.at(-1)).State.ExitCode = 12;
-        }
-        if (argv.includes('config') && state.repositoryConfigExitCode !== undefined) {
-            docker.containers.find(row => row.Id === args.at(-1)).State.ExitCode = state.repositoryConfigExitCode;
-        }
-        if (argv.includes('config') && state.missingRepositoryPrefix && repository.startsWith(state.missingRepositoryPrefix)
-            && !(state.initializedRepositories || []).includes(repository)) {
-            docker.containers.find(row => row.Id === args.at(-1)).State.ExitCode = 10;
-        }
-        writeState(dockerPath, docker);
         require('./docker-original.cjs');
     };
     if (argv.includes('backup') && !argv.includes('--stdin')) {
