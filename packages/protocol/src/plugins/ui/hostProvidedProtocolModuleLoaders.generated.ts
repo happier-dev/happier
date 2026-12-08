@@ -3,6 +3,7 @@
 // The plugin UI compiler leaves these external; every Plugin UI host provides them.
 export const HAS_BUNDLED_PROTOCOL_MODULE_REQUIRE = typeof require === 'function';
 export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<string, () => unknown>> = Object.freeze({
+    '@happier-dev/protocol': () => require('@happier-dev/protocol'),
     '@happier-dev/protocol/abortSignal': () => require('@happier-dev/protocol/abortSignal'),
     '@happier-dev/protocol/account/accountDisplayProfileV1': () => require('@happier-dev/protocol/account/accountDisplayProfileV1'),
     '@happier-dev/protocol/account/accountJsonKv': () => require('@happier-dev/protocol/account/accountJsonKv'),

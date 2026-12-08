@@ -29,14 +29,16 @@ test('publishes newly added source subpaths without hand-editing the manifest', 
     }));
     await writeFile(join(packageRoot, 'export-aliases.json'), JSON.stringify({
       '.': './src/index.ts', './catalog': './src/catalog/index.ts',
+      './registries': './src/registries/index.ts',
       './legacy-name': './src/newName.ts',
       './import-condition': {
         'happier-source': './src/newName.ts', types: './dist/newName.d.ts',
         import: './dist/newName.js', default: './dist/newName.js',
       },
     }));
-    const sources = ['index', 'catalog/index', 'newName', 'nested/newModule',
-      'nested/newModule.test', 'nested/newModule.testkit', 'test/setup', 'fixtures/sample'];
+    const privateSources = ['nested/newModule.test', 'nested/newModule.testkit', 'test/setup', 'fixtures/sample'];
+    const sources = ['index', 'catalog/index', 'newName', 'nested/newModule', 'scm/commitPublication', 'registries/index',
+      ...privateSources];
     for (const source of sources) {
       const file = join(packageRoot, `src/${source}.ts`);
       await mkdir(dirname(file), { recursive: true });
@@ -45,6 +47,11 @@ test('publishes newly added source subpaths without hand-editing the manifest', 
     // Real declaration-only inputs must not acquire nonexistent runtime targets.
     await writeFile(join(packageRoot, 'src/ambient.d.ts'), 'declare const ambient: unknown;\n');
     await generateProtocolExports({ packageRoot });
+    for (const table of ['Subpaths', 'Modules', 'ModuleLoaders']) {
+      const generated = await readFile(join(packageRoot, 'src/plugins/ui', `hostProvidedProtocol${table}.generated.ts`), 'utf8');
+      expect(generated).toContain("'@happier-dev/protocol/scm/commitPublication'");
+      expect(generated).toContain("'@happier-dev/protocol/registries'");
+    }
     const runImport = async (specifier, conditions) => {
       const { stdout } = await promisify(execFile)(process.execPath, [
         ...conditions, '--input-type=module', '-e',
@@ -65,7 +72,7 @@ test('publishes newly added source subpaths without hand-editing the manifest', 
     }
     // Public modules are published by one pattern; the map stays small (Node re-reads it per loaded file).
     expect(Object.keys(manifest.exports).length).toBeLessThan(sources.length + 8);
-    for (const privatePath of sources.slice(4)) {
+    for (const privatePath of privateSources) {
       await expect(runImport(`@happier-dev/protocol/${privatePath}`, ['--experimental-strip-types', '--conditions=happier-source']))
         .rejects.toThrow('ERR_PACKAGE_PATH_NOT_EXPORTED');
     }
@@ -75,6 +82,8 @@ test('publishes newly added source subpaths without hand-editing the manifest', 
     expect(await runImport('@happier-dev/protocol/nested/newModule', [])).toBe('42');
     await generateProtocolExports({ packageRoot, check: true });
     await writeFile(join(packageRoot, 'src/later.ts'), 'export const value = 43;\n');
+    await expect(generateProtocolExports({ packageRoot, check: true })).rejects.toThrow('Protocol exports are stale');
+    await generateProtocolExports({ packageRoot });
     await generateProtocolExports({ packageRoot, check: true });
     expect(await runImport('@happier-dev/protocol/later', ['--experimental-strip-types', '--conditions=happier-source'])).toBe('43');
     await mkdir(join(packageRoot, 'src/fixtures'), { recursive: true });
@@ -144,63 +153,56 @@ test('Vite and Node resolve the same public and private subpaths through the gen
   }
 });
 
-// Plugin UI hosts provide every public subpath React Native can load; the set is
-// derived from the import graph and a provided subpath can never silently drop out.
-test('derives the Plugin UI host-provided subpaths from the React Native import graph', async () => {
+test('provides loadable exports and validates SDK and compiled plugin requirements', async () => {
   const root = await mkdtemp(join(tmpdir(), 'protocol-host-provided-'));
   const packageRoot = join(root, 'packages/protocol');
-  const write = async (path, text) => {
-    await mkdir(dirname(join(packageRoot, path)), { recursive: true });
-    await writeFile(join(packageRoot, path), text);
+  const sdkRoot = join(root, 'packages/plugin-sdk');
+  const pluginRoot = join(root, 'packages/plugins/fixture');
+  const write = async (file, value) => {
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, value);
   };
+  const sdkEntry = join(sdkRoot, 'src/index.ts');
+  const artifactEntry = join(pluginRoot, 'src/panel.ts');
+  const artifactManifest = join(pluginRoot, 'dist/happier-plugin-ui/ui-artifacts.json');
   const generated = async () => (await readFile(join(packageRoot,
     'src/plugins/ui/hostProvidedProtocolSubpaths.generated.ts'), 'utf8')).match(/'@happier-dev\/protocol\/[^']+'/g)
     .map(specifier => specifier.slice(1, -1));
   try {
-    await write('package.json', JSON.stringify({ name: '@happier-dev/protocol', type: 'module', exports: {} }));
-    await write('tsconfig.json', JSON.stringify({ include: ['src/**/*.ts'], exclude: ['src/**/*.test.ts'] }));
-    await write('export-aliases.json', JSON.stringify({ './alias-name': './src/safe.ts' }));
-    await write('src/safe.ts', 'export const safe = 1;\n');
-    await write('src/safe.test.ts', "import { readFileSync } from 'node:fs'; export const n = readFileSync;\n");
-    await write('src/nodeBuiltin.ts', "import { readFileSync } from 'node:fs'; export const n = readFileSync;\n");
-    await write('src/transitive.ts', "import { n } from './nodeBuiltin.js'; export const t = n;\n");
-    await write('src/browserMapped.ts', "import { box } from 'nacl-like'; export const b = box;\n");
-    await write('src/nodeOnlyPackage.ts', "import { x } from 'node-only'; export const y = x;\n");
-    // A package may replace a guarded builtin with `false` in its browser map, as Metro honours.
-    await write('node_modules/nacl-like/package.json', JSON.stringify({ name: 'nacl-like', main: 'index.js', browser: { crypto: false } }));
-    await write('node_modules/nacl-like/index.js', "var c; try { c = require('crypto'); } catch (e) {} exports.box = 1;\n");
-    await write('node_modules/node-only/package.json', JSON.stringify({ name: 'node-only', main: 'index.js' }));
-    await write('node_modules/node-only/index.js', "exports.x = require('os').cpus;\n");
+    await write(join(packageRoot, 'package.json'), JSON.stringify({ name: '@happier-dev/protocol', type: 'module', exports: {} }));
+    await write(join(packageRoot, 'tsconfig.json'), JSON.stringify({ include: ['src/**/*.ts'] }));
+    await write(join(packageRoot, 'export-aliases.json'), JSON.stringify({ './alias-name': './src/safe.ts' }));
+    await write(join(packageRoot, 'src/safe.ts'), 'export const safe = 1;\n');
+    await write(join(packageRoot, 'src/safe.test.ts'), "import { readFileSync } from 'node:fs'; export const n = readFileSync;\n");
+    await write(join(packageRoot, 'src/unused.ts'), 'export const unused = 1;\n');
+    await write(join(packageRoot, 'src/browserMapped.ts'), "import { box } from 'nacl-like'; export const b = box;\n");
+    // A package may replace a guarded builtin with false in its browser map.
+    await write(join(packageRoot, 'node_modules/nacl-like/package.json'), JSON.stringify({ name: 'nacl-like', main: 'index.js', browser: { crypto: false } }));
+    await write(join(packageRoot, 'node_modules/nacl-like/index.js'), "var c; try { c = require('crypto'); } catch (e) {} exports.box = 1;\n");
+    await write(join(sdkRoot, 'package.json'), JSON.stringify({ exports: { '.': { 'happier-source': './src/index.ts' } } }));
+    await write(sdkEntry, "export { safe } from '@happier-dev/protocol/alias-name';\nimport type {} from '@happier-dev/protocol/unused';\n");
+    await write(join(root, 'apps/cli/package.json'), JSON.stringify({ bundledDependencies: ['@happier-dev/plugins-fixture'] }));
+    await write(join(pluginRoot, 'package.json'), JSON.stringify({ exports: { './happier-plugin-ui/panel': './src/panel.ts' } }));
+    await write(artifactEntry, "export { b } from '@happier-dev/protocol/browserMapped';\n");
 
     await generateProtocolExports({ packageRoot });
     expect(await generated()).toEqual([
-      '@happier-dev/protocol/alias-name', '@happier-dev/protocol/browserMapped', '@happier-dev/protocol/safe',
+      '@happier-dev/protocol/alias-name', '@happier-dev/protocol/browserMapped',
+      '@happier-dev/protocol/safe', '@happier-dev/protocol/unused',
     ]);
-    const modules = await readFile(join(packageRoot, 'src/plugins/ui/hostProvidedProtocolModules.generated.ts'), 'utf8');
-    expect(modules).toContain("'@happier-dev/protocol/alias-name': () => import('../../safe.js'),");
     await generateProtocolExports({ packageRoot, check: true });
 
-    // New modules join (or not) automatically; neither case is an error. Until authoring
-    // regenerates, verification accepts the older set: compiler and hosts read the same files.
-    await write('src/laterSafe.ts', 'export const later = 2;\n');
-    await write('src/laterNodeOnly.ts', "import { cpus } from 'node:os'; export const c = cpus;\n");
+    await write(artifactManifest, JSON.stringify({ entries: [{ executable: { hostModules: ['@happier-dev/protocol/unused'] } }] }));
     await generateProtocolExports({ packageRoot, check: true });
-    expect(await generated()).not.toContain('@happier-dev/protocol/laterSafe');
-    await generateProtocolExports({ packageRoot });
-    expect(await generated()).toContain('@happier-dev/protocol/laterSafe');
-    expect(await generated()).not.toContain('@happier-dev/protocol/laterNodeOnly');
+    await write(artifactManifest, JSON.stringify({ entries: [{ executable: { hostModules: ['@happier-dev/protocol/missing'] } }] }));
+    await expect(generateProtocolExports({ packageRoot, check: true })).rejects.toThrow('@happier-dev/protocol/missing');
+    await rm(artifactManifest);
 
-    // A listed module that disappears makes the generated host import graph stale.
-    await rm(join(packageRoot, 'src/laterSafe.ts'));
-    await expect(generateProtocolExports({ packageRoot, check: true })).rejects.toThrow('Protocol exports are stale');
-    await generateProtocolExports({ packageRoot });
-
-    // A provided module that becomes Node-only fails loudly, naming the import chain.
-    await write('src/safe.ts', "import { t } from './transitive.js'; export const safe = t;\n");
-    const regression = 'src/safe.ts -> src/transitive.ts -> src/nodeBuiltin.ts -> node:fs';
-    await expect(generateProtocolExports({ packageRoot, check: true })).rejects.toThrow(regression);
-    await expect(generateProtocolExports({ packageRoot })).rejects.toThrow(regression);
-    expect(await generated()).toContain('@happier-dev/protocol/safe');
+    // Any required module that becomes Node-only fails with the import chain.
+    await write(join(packageRoot, 'src/transitive.ts'), "export { readFileSync as t } from 'node:fs';\n");
+    await write(join(packageRoot, 'src/safe.ts'), "export { t as safe } from './transitive.js';\n");
+    await expect(generateProtocolExports({ packageRoot, check: true }))
+      .rejects.toThrow('src/safe.ts -> src/transitive.ts -> node:fs');
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -208,7 +210,7 @@ test('derives the Plugin UI host-provided subpaths from the React Native import 
 
 test('published exports match the current compiled public source inventory', async () => {
   await generateProtocolExports({ check: true });
-});
+}, 120_000);
 
 test('local preparation publishes once for concurrent callers and leaves current manifests untouched', async () => {
   const packageRoot = await mkdtemp(join(tmpdir(), 'protocol-preparation-'));

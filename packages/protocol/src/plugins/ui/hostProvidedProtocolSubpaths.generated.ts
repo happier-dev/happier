@@ -2,6 +2,7 @@
 // Every public Protocol subpath whose import graph the React Native host can load.
 // The plugin UI compiler leaves these external; every Plugin UI host provides them.
 export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Object.freeze([
+    '@happier-dev/protocol',
     '@happier-dev/protocol/abortSignal',
     '@happier-dev/protocol/account/accountDisplayProfileV1',
     '@happier-dev/protocol/account/accountJsonKv',

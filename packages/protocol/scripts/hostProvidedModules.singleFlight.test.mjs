@@ -17,14 +17,17 @@ test('concurrent derivations over equal inputs analyze the import graph once', a
     await writeFile(join(packageRoot, 'src/a.ts'), 'export const a = 1;\n');
     const script = `const { deriveHostProvidedProtocolModules } = await import(${JSON.stringify(owner)});
 await deriveHostProvidedProtocolModules({ packageRoot: ${JSON.stringify(packageRoot)}, publicSources: new Set(['a']), exports: {} });`;
+    // These subprocesses model authoring before any build has been admitted.
+    const env = { ...process.env };
+    delete env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED;
     const runs = Array.from({ length: 3 }, () => {
-      const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'ignore', 'pipe'] });
+      const child = spawn(process.execPath, ['--input-type=module', '-e', script], { env, stdio: ['ignore', 'ignore', 'pipe'] });
       let stderr = '';
       child.stderr.on('data', chunk => { stderr += chunk; });
       return once(child, 'close').then(([code]) => ({ code, stderr }));
     });
     const results = await Promise.all(runs);
-    expect(results.map(result => result.code)).toEqual([0, 0, 0]);
+    expect(results.map(result => result.code), results.map(result => result.stderr).join('\n')).toEqual([0, 0, 0]);
     const analyses = results.flatMap(result => result.stderr.split('\n')).filter(line => line.includes('[protocol-host-modules] analyzed'));
     expect(analyses).toHaveLength(1);
   } finally {

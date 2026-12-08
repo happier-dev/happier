@@ -89,9 +89,9 @@ export async function generateProtocolExports({ packageRoot = defaultPackageRoot
     const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
     const publicSources = await readProtocolPublicSources(packageRoot);
     const exports = await deriveProtocolExports(packageRoot, publicSources);
-    // The Plugin UI host module set is the same public inventory, narrowed to what React Native can load.
-    const host = await deriveHostProvidedProtocolModules({ packageRoot, publicSources, exports, signal });
-    const hostCurrent = host.files.every(file => file.current === file.next) || (check && host.coherent);
+    // Resolve SDK and bundled plugin dependencies against the public source inventory.
+    const host = await deriveHostProvidedProtocolModules({ packageRoot, publicSources, exports, check, signal });
+    const hostCurrent = host.files.every(file => file.current === file.next);
     return { manifestPath, manifest, exports, hostFiles: host.files,
       current: JSON.stringify(manifest.exports) === JSON.stringify(exports) && hostCurrent };
   };

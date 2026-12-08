@@ -4,6 +4,7 @@
 import * as zodRuntimePolicy from '../../zodRuntimePolicy.js';
 
 export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<string, () => Promise<unknown>>> = Object.freeze({
+    '@happier-dev/protocol': () => import('../../index.js'),
     '@happier-dev/protocol/abortSignal': () => import('../../abortSignal.js'),
     '@happier-dev/protocol/account/accountDisplayProfileV1': () => import('../../account/accountDisplayProfileV1.js'),
     '@happier-dev/protocol/account/accountJsonKv': () => import('../../account/accountJsonKv.js'),
