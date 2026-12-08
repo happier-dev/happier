@@ -3,6 +3,7 @@ import { markAccountChanged, markAccountsChanged } from '@/app/changes/markAccou
 import { readAccessibleMachineOpeningsInTx } from '@/app/machines/machineAccess';
 import { getDbProviderFromEnv, resolveDbSqlDialect } from '@/config/databaseProvider';
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { invalidateManagedWakeControllerInTx } from '@/app/machines/managed/managedWakeAvailability';
 import { automationSubjectKeyV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -12,23 +13,26 @@ import { AutomationEventAdmitDefinitionSelectorV1Schema } from '@happier-dev/pro
 async function readPresenceCandidatesInTx(tx: Tx, input: Readonly<{
     serverId: string; machineId: string; transition: 'online' | 'offline'; recipientAccountIds: readonly string[];
 }>) {
-    const candidates = await tx.automationTrigger.findMany({ where: {
-        kind: 'pluginEvent', enabled: true, deletedAt: null,
-        eventPluginId: 'happier.machine.services', eventLocalId: `machine-${input.transition}`,
-        automation: { enabled: true, deletedAt: null, accountId: { in: [...input.recipientAccountIds] } },
-        OR: [{ subjectKind: null, subjectKey: null }, { subjectKind: 'machine',
-            subjectKey: automationSubjectKeyV1({ kind: 'machine', serverId: input.serverId, machineId: input.machineId }) }],
-    }, select: { id: true, automationId: true, revision: true, sourceSelectorId: true,
-        automation: { select: { accountId: true } } }, orderBy: { id: 'asc' } });
     const byAccount = new Map<string, MachinePresenceAutomationOccurrenceV1['definitions']>();
-    for (const candidate of candidates) {
-        const accountId = candidate.automation.accountId;
-        if (!candidate.sourceSelectorId) continue;
-        const selector = AutomationEventAdmitDefinitionSelectorV1Schema.parse({ automationId: candidate.automationId,
-            triggerId: candidate.id, triggerRevision: candidate.revision, sourceSelectorId: candidate.sourceSelectorId });
-        const definitions = byAccount.get(accountId);
-        if (definitions) definitions.push(selector);
-        else byAccount.set(accountId, [selector]);
+    // Seven scalar filter operands and reserve for Prisma pagination and the Automation relation.
+    for (const accountIds of portableQueryChunks({ values: [...new Set(input.recipientAccountIds)], bindingsPerValue: 1, fixedBindings: 10 })) {
+        const candidates = await tx.automationTrigger.findMany({ where: {
+            kind: 'pluginEvent', enabled: true, deletedAt: null,
+            eventPluginId: 'happier.machine.services', eventLocalId: `machine-${input.transition}`,
+            automation: { enabled: true, deletedAt: null, accountId: { in: [...accountIds] } },
+            OR: [{ subjectKind: null, subjectKey: null }, { subjectKind: 'machine',
+                subjectKey: automationSubjectKeyV1({ kind: 'machine', serverId: input.serverId, machineId: input.machineId }) }],
+        }, select: { id: true, automationId: true, revision: true, sourceSelectorId: true,
+            automation: { select: { accountId: true } } }, orderBy: { id: 'asc' } });
+        for (const candidate of candidates) {
+            const accountId = candidate.automation.accountId;
+            if (!candidate.sourceSelectorId) continue;
+            const selector = AutomationEventAdmitDefinitionSelectorV1Schema.parse({ automationId: candidate.automationId,
+                triggerId: candidate.id, triggerRevision: candidate.revision, sourceSelectorId: candidate.sourceSelectorId });
+            const definitions = byAccount.get(accountId);
+            if (definitions) definitions.push(selector);
+            else byAccount.set(accountId, [selector]);
+        }
     }
     return byAccount;
 }

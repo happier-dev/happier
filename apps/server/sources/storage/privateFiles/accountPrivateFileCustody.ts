@@ -1,6 +1,7 @@
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { assertPrivateStorageAvailable, deletePrivateFile, writePrivateFile } from '@/storage/blob/files';
 import type { PrivateFileWrite } from './privateFiles';
 
@@ -70,16 +71,19 @@ export async function settleAccountPrivateFileUploadsInTx(tx: Tx, input: Readonl
 }>): Promise<'settled' | 'account_unavailable' | 'custody_unavailable'> {
     if (input.files.length === 0) return 'settled';
     if (!await isAccountPrivateFileUploadActiveInTx(tx, input.accountId)) return 'account_unavailable';
-    const paths = [...new Set(input.files.map(file => file.path))];
-    if (paths.length !== input.files.length) return 'custody_unavailable';
-    const settled = await tx.uploadedFile.deleteMany({
-        where: {
-            accountId: input.accountId,
-            path: { in: paths },
-            OR: input.files.map(file => ({ path: file.path, reuseKey: file.writingReuseKey })),
-        },
-    });
-    return settled.count === input.files.length ? 'settled' : 'custody_unavailable';
+    if (new Set(input.files.map(file => file.path)).size !== input.files.length) return 'custody_unavailable';
+    let settled = 0;
+    for (const files of portableQueryChunks({ values: input.files, bindingsPerValue: 3, fixedBindings: 1 })) {
+        const deleted = await tx.uploadedFile.deleteMany({
+            where: {
+                accountId: input.accountId,
+                path: { in: files.map(file => file.path) },
+                OR: files.map(file => ({ path: file.path, reuseKey: file.writingReuseKey })),
+            },
+        });
+        settled += deleted.count;
+    }
+    return settled === input.files.length ? 'settled' : 'custody_unavailable';
 }
 
 /** Failed physical deletion leaves its exact Account-owned locator available for retry. */

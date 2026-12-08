@@ -6,6 +6,7 @@ import type { PluginCollectionSharingSetGrantRequestV1, PluginCollectionSharingR
     PluginCollectionSharingCommitKeysRequestV1, PluginCollectionSharingAddressV1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import type { ResourceRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { inTx, inReadSnapshot, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { readPluginsFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
@@ -78,11 +79,22 @@ export async function readCollectionRecipientCensusInTx(tx: Tx, input: Collectio
             if (error) throw new CollectionSharingError(`collection_${error}`);
             additional = await readResourceGrantPrincipalAudienceInTx(tx, { ownerAccountId: input.ownerAccountId, principal: input.principal });
         }
-        const audience = [...new Set([...await resolveCollectionAudienceInTx(tx, row.id), ...additional])];
-        const [accounts, envelopes] = await Promise.all([
-            tx.account.findMany({ where: { id: { in: audience } }, select: RECIPIENT_READINESS_SELECT, orderBy: { id: 'asc' } }),
-            tx.pluginCollectionKeyEnvelope.findMany({ where: { rowDbId: row.id } }),
-        ]);
+        const audience = [...new Set([...await resolveCollectionAudienceInTx(tx, row.id), ...additional])]
+            .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+        const readAccounts = (ids: readonly string[]) => tx.account.findMany({
+            where: { id: { in: [...ids] } },
+            select: RECIPIENT_READINESS_SELECT,
+            orderBy: { id: 'asc' },
+        });
+        const audienceChunks = portableQueryChunks({ values: audience, bindingsPerValue: 1, fixedBindings: 2 });
+        const accounts: Awaited<ReturnType<typeof readAccounts>> = [];
+        for (const ids of audienceChunks) {
+            accounts.push(...await readAccounts(ids));
+        }
+        if (audienceChunks.length > 1) {
+            accounts.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
+        }
+        const envelopes = await tx.pluginCollectionKeyEnvelope.findMany({ where: { rowDbId: row.id } });
         const projectedAccounts = accounts.map(account => ({ account, readiness: deriveAccountRecipientEnvelopeReadinessFromRow(account) }));
         const owner = envelopes.find(envelope => envelope.recipientAccountId === input.ownerAccountId);
         const ownerKey = owner?.encryptedDataKey ?? new Uint8Array();

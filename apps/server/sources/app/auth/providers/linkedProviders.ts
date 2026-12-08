@@ -2,6 +2,7 @@ import { describeLinkedIdsInTx } from "@/app/auth/providers/identityProviderCata
 import { isAccountIdentityEligibleForGenericPresentation } from "@/app/auth/methods/registry";
 import type { HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import type { LinkedProvider } from '@happier-dev/protocol/account/profile';
 
 export type { LinkedProvider } from '@happier-dev/protocol/account/profile';
@@ -45,11 +46,19 @@ export async function fetchLinkedProvidersForAccounts(params: {
     );
     if (accountIds.length === 0) return linkedProvidersByAccountId;
 
-    const identities = (await params.tx.accountIdentity.findMany({
-        where: { accountId: { in: accountIds } },
-        select: { accountId: true, provider: true, providerLogin: true, profile: true, showOnProfile: true },
-        orderBy: [{ accountId: "asc" }, { provider: "asc" }],
-    })).filter((identity) => isAccountIdentityEligibleForGenericPresentation(process.env, identity.provider));
+    const identities: LinkedIdentityPresentationRow[] = [];
+    for (const accountIdChunk of portableQueryChunks({ values: accountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const chunkIdentities = await params.tx.accountIdentity.findMany({
+            where: { accountId: { in: [...accountIdChunk] } },
+            select: { accountId: true, provider: true, providerLogin: true, profile: true, showOnProfile: true },
+            orderBy: [{ accountId: "asc" }, { provider: "asc" }],
+        });
+        for (const identity of chunkIdentities) {
+            if (isAccountIdentityEligibleForGenericPresentation(process.env, identity.provider)) {
+                identities.push(identity);
+            }
+        }
+    }
     const presentation = await describeLinkedIdsInTx(params.tx, {
         env: process.env,
         providerIds: identities.map((identity) => identity.provider),

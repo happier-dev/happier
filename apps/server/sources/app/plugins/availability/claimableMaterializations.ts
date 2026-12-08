@@ -242,7 +242,7 @@ export async function resolveCurrentClaimablePluginMachineMaterializationsTx(par
     // Account, Home, enabled, trust and Prisma pagination accompany each
     // exact Machine/plugin pair; transport chunks never limit domain results.
     for (const chunk of portableQueryChunks({ values: currentTargets, bindingsPerValue: 2,
-        fixedBindings: 5 + (params.version === undefined ? 0 : 1) })) {
+        fixedBindings: 6 + (params.version === undefined ? 0 : 1) })) {
         rows.push(...await params.tx.pluginMachineMaterialization.findMany({
         where: {
             accountId: params.accountId,
