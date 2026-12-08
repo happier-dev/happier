@@ -46,6 +46,8 @@ import { ManagedGitHubAppCloneSourcesErrorV1Schema, ManagedGitHubAppErrorV1Schem
 import { AccountDirectoryRouteErrorResponseV1Schema } from '../auth/accountDirectory.js';
 import { ProviderErrorV1Schema } from '../providers/errors.js';
 import { DeploymentActionFailureV1Schema } from '../deployments/deploymentActionsV1.js';
+import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
+import { HostedAnalyticsQueryFailureV1Schema } from '../deployments/hostedAnalyticsQueryV1.js';
 import { ProjectDeploymentDefaultsFailureV1Schema } from '../projects/projectDeploymentDefaultsV1.js';
 import {
   SavedSecretResourceActionErrorV1Schema,
@@ -77,6 +79,7 @@ export const HOME_DOMAIN_ACTION_IDS_V1 = [
   MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
   HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1,
   USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1,
+  DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1,
   PLANS_RESET_REDEEM_ACTION_ID,
   ...ACTION_ID_FAMILIES_V1.account_profile.filter((id): id is AccountProfileHomeDomainActionIdV1 => id !== 'account.public_profile.preview'),
   ...ACTION_ID_FAMILIES_V1.friends,
@@ -106,6 +109,7 @@ export type HomeDomainActionIdV1 =
   | typeof MACHINE_MAINTENANCE_SET_ACTION_ID_V1
   | typeof HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1
   | typeof USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1
+  | typeof DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1
   | typeof PLANS_RESET_REDEEM_ACTION_ID
   | AccountProfileHomeDomainActionIdV1
   | typeof ACTION_ID_FAMILIES_V1.friends[number]
@@ -169,6 +173,7 @@ export type HomeDomainActionErrorCodeV1 =
   | HomeDomainActionObjectErrorV1['error']
   | z.infer<typeof ProviderErrorV1Schema>['code']
   | 'session_absent' | 'session_active' | 'session_delete_conflict'
+  | z.infer<typeof HostedAnalyticsQueryFailureV1Schema>['code']
   | z.infer<typeof HostedDataViewActionFailureV1Schema>['code'];
 
 // The session DELETE route predates typed error codes. Keep its exact released
@@ -189,6 +194,8 @@ export function readHomeDomainActionErrorV1(value: unknown): Readonly<{
 }> | null {
   const hostedDataView = HostedDataViewActionFailureV1Schema.safeParse(value);
   if (hostedDataView.success) return { code: hostedDataView.data.code, details: hostedDataView.data };
+  const hostedAnalytics = HostedAnalyticsQueryFailureV1Schema.safeParse(value);
+  if (hostedAnalytics.success) return { code: hostedAnalytics.data.code, details: hostedAnalytics.data };
   for (const schema of HOME_DOMAIN_ERROR_SCHEMAS_V1) {
     const parsed = schema.safeParse(value);
     if (parsed.success) return {

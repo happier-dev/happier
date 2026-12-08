@@ -1,5 +1,7 @@
 import { isPreparedHostedDeploymentActionV1 } from '../../deployments/deploymentDeployIntentV1.js';
 import * as deploymentActionIds from '../../deployments/deploymentActionIdsV1.js';
+import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema, HostedAnalyticsQueryResultV1Schema } from '../../deployments/hostedAnalyticsQueryV1.js';
+import { homeDomainActionRow } from './homeDomainRow.js';
 import { summarizeDeploymentRestoreReviewV1 } from '../../deployments/deploymentBackupRestoreV1.js';
 import { projectAutomationDatabaseFindingSubjectV1 } from '../../automations/automationSubjectV1.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
@@ -491,11 +493,20 @@ type DeploymentTargetCheckActionSpec = ActionSpecProjectionMetadata & Readonly<{
   approval: { result: 'none' };
 }>;
 
+type DeploymentHostedAnalyticsQueryActionSpec = ActionSpecProjectionMetadata & Readonly<{
+  id: typeof deploymentActionIds.DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1;
+  inputSchema: typeof HostedAnalyticsQueryInputV1Schema;
+  outputSchema: typeof HostedAnalyticsQueryResultV1Schema;
+  approval: PreNormalizedActionSpec['approval'];
+  requiredAuthority: 'account_automation';
+}>;
+
 // Name the per-id schema union so declaration emission does not serialize the
 // factory's entire inferred array of spread Action metadata and schemas.
 export type DeploymentActionSpecsV1 = ReadonlyArray<
   { [TId in DeploymentActionIdV1]: DeploymentActionSpec<TId> }[DeploymentActionIdV1]
   | DeploymentTargetCheckActionSpec
+  | DeploymentHostedAnalyticsQueryActionSpec
   | (Omit<DeploymentActionSpec<typeof deploymentActionIds.DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1>, 'approval'>
     & { approval: { result: 'none' } })
 >;
@@ -553,6 +564,22 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
     requesterAccountContentDemandForInput: input => readRecord(input).controllerMachineId !== null },
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, 'Update deployment environment', '/v1/deployments/environments/:environmentId', 'Update the saved Environment at its expected revision. Preview mode reviews selected configuration changes or defaults without saving them.'), deploymentPreparationScope: declareDeploymentPreparationScopeV1('update'), requesterAccountContentDemandForInput: () => true },
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, 'Configure Environment telemetry', undefined, undefined), requesterAccountContentDemandForInput: () => true },
+  { ...homeDomainActionRow({
+    id: deploymentActionIds.DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1,
+    title: 'Query Hosted Analytics',
+    description: 'Read product analytics for a saved Environment. Use the Environment’s Home identity and id with names, properties, trend, breakdown, retention, live, or funnel.',
+    safety: 'safe', sideEffectClass: 'read',
+    approval: { result: 'required' },
+    mcp: true,
+    path: HOSTED_ANALYTICS_QUERY_PATH_V1,
+    cliPath: ['deployments', 'environments', 'analytics', 'query'],
+    inputSchema: HostedAnalyticsQueryInputV1Schema,
+    outputSchema: HostedAnalyticsQueryResultV1Schema,
+    inputHints: { fields: [
+      { path: 'input.serverId', title: 'Home identity', widget: 'text', required: true },
+      { path: 'input.environmentId', title: 'Environment id', widget: 'text', required: true },
+    ] },
+  }), bindings: { mcpToolName: deploymentActionIds.DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1.replaceAll('.', '_') } },
   deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENTS_CONTROLLER_SET_ACTION_ID_V1, 'Change environment controller', '/v1/deployments/environments/:environmentId/controller', 'Move coordination of Environment jobs and checks to the selected controller Machine. The running workload stays on its existing target.'),
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, 'Link deployment target', '/v1/deployments/environments/:environmentId/targets', 'Link a reviewed runtime or data target to an Environment at its expected revision. Use the target catalog to obtain the target’s supported placement and operands.'),
     deploymentPreparationScope: declareDeploymentPreparationScopeV1('link'),

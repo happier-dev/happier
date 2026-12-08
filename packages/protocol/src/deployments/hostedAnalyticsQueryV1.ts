@@ -1,0 +1,52 @@
+import { z } from '../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { asProtocolZod, type ProtocolZodSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 as analytics } from './telemetryAnalyticsV1.js';
+
+export const HOSTED_ANALYTICS_QUERY_PATH_V1 = '/v1/hosted/analytics/query';
+
+// These are the reads offered by the Environment's Product Analytics tab.
+// The legacy HTTP endpoint also accepts export and deletion requests.
+function asQuerySchemas<TInput, TOutput, TResultInput, TResultOutput>(schema: Readonly<{
+  input: Parameters<typeof asProtocolZod<TInput, TOutput>>[0];
+  result: Parameters<typeof asProtocolZod<TResultInput, TResultOutput>>[0];
+}>): Readonly<{
+  input: ProtocolZodSchema<TOutput, TInput>;
+  result: ProtocolZodSchema<TResultOutput, TResultInput>;
+}> {
+  return { input: asProtocolZod(schema.input), result: asProtocolZod(schema.result) };
+}
+const querySchemas = {
+  names: asQuerySchemas(analytics.names),
+  properties: asQuerySchemas(analytics.properties),
+  trend: asQuerySchemas(analytics.trend),
+  breakdown: asQuerySchemas(analytics.breakdown),
+  retention: asQuerySchemas(analytics.retention),
+  live: asQuerySchemas(analytics.live),
+  funnel: asQuerySchemas(analytics.funnelRead),
+} as const;
+export type HostedAnalyticsQueryOperationV1 = keyof typeof querySchemas;
+
+const queryClause = <const K extends HostedAnalyticsQueryOperationV1>(operation: K) =>
+  z.strictObject({ operation: z.literal(operation), input: querySchemas[operation].input });
+
+export const HostedAnalyticsQueryInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('operation', [
+  queryClause('names'), queryClause('properties'), queryClause('trend'), queryClause('breakdown'),
+  queryClause('retention'), queryClause('live'), queryClause('funnel'),
+]));
+export type HostedAnalyticsQueryInputV1 = z.infer<typeof HostedAnalyticsQueryInputV1Schema>;
+
+export const HostedAnalyticsQueryResultV1Schema = lazyZodSchema(() => z.strictObject({
+  ok: z.literal(true),
+  result: z.union(Object.values(querySchemas).map(query => query.result)),
+}));
+
+export const HostedAnalyticsQueryFailureV1Schema = lazyZodSchema(() => z.strictObject({
+  ok: z.literal(false),
+  code: z.enum([
+    'invalid_analytics_query', 'hosted_analytics_not_configured', 'hosted_analytics_not_included',
+    'plan_config_unavailable', 'account_not_found', 'team_not_found', 'hosted_analytics_events_limit',
+    'analytics_store_unavailable', 'deployment_access_denied', 'deployment_unavailable',
+    'deployment_content_unavailable', 'deployment_conflict', 'funnel_not_found',
+  ]),
+}));

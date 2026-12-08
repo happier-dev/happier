@@ -11,6 +11,8 @@ import {
   type HomeDomainActionErrorCodeV1,
 } from './homeDomainActionFamily.js';
 import { TEAM_POLICY_SET_ACTION_ID_V1 } from '../teams/actionIdsV1.js';
+import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
+import { HOSTED_ANALYTICS_QUERY_PATH_V1 } from '../deployments/hostedAnalyticsQueryV1.js';
 import { describeApprovalActionFields } from './actionApprovalPresentation.js';
 import { serializeActionSpec } from './actionCatalog.js';
 import { isActionDiscoverableOnToolSurface } from './actionToolExposure.js';
@@ -44,6 +46,14 @@ describe('Home runtime Action parity', () => {
     for (const id of ['home.plans.editor.apply', 'home.billing.plan.cancel', 'home.billing.reset.grant', 'home.economics.rates.apply'] as const) {
       expect(isActionDiscoverableOnToolSurface(getActionSpec(id), 'mcp'), id).toBe(false);
     }
+  });
+
+  it('projects Hosted Analytics through the selected Home and preserves typed refusals', () => {
+    const id = DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1;
+    expect(HOME_DOMAIN_ACTION_IDS_V1).toContain(id);
+    expect(homeDomainActionTransportV1(id)).toMatchObject({ method: 'POST', path: HOSTED_ANALYTICS_QUERY_PATH_V1 });
+    expect(getActionSpec(id).surfaces).toMatchObject({ ui: true, cli: true, plugin: true });
+    expect(readHomeDomainActionErrorV1({ ok: false, code: 'plan_config_unavailable' })).toMatchObject({ code: 'plan_config_unavailable' });
   });
 
   it('exposes the owner Economics period read to agents through the existing Home route', () => {
