@@ -123,10 +123,22 @@ export type ChartPlotHit = Readonly<{
   testID?: string;
 }>;
 
+/**
+ * The drawn width ÷ height of a mark. A scaled drawing need not scale its axes alike (a flexible grid counts x in
+ * pixels and y in rows), so its plot-unit bounds say nothing about the drawn shape until the drawn plot size is known.
+ */
+function drawnMarkAspect(bounds: ChartMarkBounds, space?: ChartCoordinateSpace, drawn?: ChartCoordinateSpace | null) {
+  return space && drawn && drawn.width > 0 && drawn.height > 0
+    ? (bounds.width / space.width * drawn.width) / (bounds.height / space.height * drawn.height)
+    : bounds.width / bounds.height;
+}
+
 function ChartPlotTooltipAnchor(props: Readonly<{
   interaction: HappierChartDatumInteraction;
   intent: Readonly<{ press: boolean }> | 'focus';
   bounds: ChartMarkBounds;
+  /** Width ÷ height of the mark as drawn: the host's popover anchors to this box and refuses one under 1 px. */
+  aspect: number;
   describeControl?: (id: string | undefined) => void;
 }>) {
   const { intent, describeControl } = props;
@@ -141,7 +153,7 @@ function ChartPlotTooltipAnchor(props: Readonly<{
     describeControl?.(props.interaction.describedBy);
     return () => describeControl?.(undefined);
   }, [describeControl, props.interaction.describedBy]);
-  return <View pointerEvents="none" style={{ width: '100%', aspectRatio: props.bounds.width / props.bounds.height }} />;
+  return <View pointerEvents="none" style={{ width: '100%', aspectRatio: props.aspect }} />;
 }
 
 /** A dense drawing uses one pointer target. Only the inspected mark mounts the host tooltip. */
@@ -183,8 +195,14 @@ export function ChartPlotHitTarget(props: Readonly<{
     space && actual && actual.width > 0 && actual.height > 0
       ? { x: x / actual.width * space.width, y: y / actual.height * space.height }
       : { x, y };
-  const webPoint = (event: unknown) => {
+  // The drawn plot size on web, read where a reading opens (a pointer or focus), so its anchor takes the drawn shape.
+  const readDrawnPlot = () => {
     const placement = (plot.current as (View & { getBoundingClientRect?: () => DOMRect }) | null)?.getBoundingClientRect?.();
+    if (space && placement && placement.width > 0 && placement.height > 0) size.current = { width: placement.width, height: placement.height };
+    return placement;
+  };
+  const webPoint = (event: unknown) => {
+    const placement = readDrawnPlot();
     const point = resolvePointerClientPoint(event);
     return placement && point.x !== null && point.y !== null ? toPlotPoint(point.x - placement.left, point.y - placement.top, placement) : undefined;
   };
@@ -221,6 +239,7 @@ export function ChartPlotHitTarget(props: Readonly<{
       } : undefined}
       preserveFocusOnPress style={[targetStyle, HAPPIER_FOCUS_RING_DELEGATED_STYLE]} onPress={press}
       onFocusChange={next => {
+        if (next) readDrawnPlot();
         setFocused(next);
         setSelection(null);
         if (next) onSelect?.(keyboard.hit.key);
@@ -237,6 +256,7 @@ export function ChartPlotHitTarget(props: Readonly<{
       style={{ position: 'absolute', ...chartMarkPosition(shown.bounds, space) }}>
       <ChartDatum datum={shown.datum} testID={keyboard?.hit.testID === shown.testID ? undefined : shown.testID}
         renderTrigger={interaction => <ChartPlotTooltipAnchor interaction={interaction} intent={intent} bounds={shown.bounds}
+          aspect={drawnMarkAspect(shown.bounds, space, size.current)}
           describeControl={keyboard ? setDescribedBy : undefined} />}>
         {null}
       </ChartDatum>

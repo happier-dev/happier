@@ -102,3 +102,22 @@ it.each(['rows', 'lanes'] as const)('keeps repeated %s intervals pointer-inspect
     expect(view.container.querySelector('[data-testid="intervals-values-toggle"]')).not.toBeNull();
   } finally { view.unmount(); }
 });
+
+it('anchors a scaled plot reading to the mark as drawn, not to its plot units (D309-6: a one-row strip cell drew a 1 px anchor the popover refused)', () => {
+  // A flexible grid measures x in pixels and y in rows, so one cell is 12 × 1 in plot units but 12 × 16 px on screen.
+  const hit = { key: 'nov-18', datum: { label: 'Nov 18', value: '10 events' }, bounds: { x: 0, y: 0, width: 12, height: 1 } };
+  const view = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={renderDatum}>
+    <ChartPlotHitTarget width={200} height={2} scaled hitAt={() => hit} testID="plot" keyboard={{ hit, move: () => false }} />
+  </ChartInteractionProvider>);
+  try {
+    const plot = view.container.querySelector<HTMLElement>('[data-testid="plot"]')!;
+    // jsdom has no layout: the plot's drawn box is the browser boundary this reads.
+    plot.getBoundingClientRect = () => ({ x: 0, y: 0, left: 0, top: 0, right: 200, bottom: 32, width: 200, height: 32, toJSON: () => ({}) });
+    const control = view.container.querySelector<HTMLElement>('[role="button"]')!;
+    act(() => control.focus());
+    const anchor = [...view.container.querySelectorAll<HTMLElement>('div')].find(node => node.style.aspectRatio !== '' && node.childElementCount === 0);
+    expect(anchor).toBeDefined();
+    // 12 px wide and 16 px tall as drawn (one of two rows in 32 px).
+    expect(Number(anchor!.style.aspectRatio)).toBeCloseTo(12 / 16, 3);
+  } finally { view.unmount(); }
+});
