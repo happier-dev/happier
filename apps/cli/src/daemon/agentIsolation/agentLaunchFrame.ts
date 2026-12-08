@@ -86,6 +86,11 @@ export class AgentLaunchFrameError extends Error {
   }
 }
 
+// Array.isArray does not narrow readonly array members, so the object arm needs its own guard.
+function isStrictJsonObject(value: AgentLaunchStrictJsonValue): value is { readonly [key: string]: AgentLaunchStrictJsonValue } {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const proto = Object.getPrototypeOf(value);
@@ -275,7 +280,7 @@ function parseAccountSettingsApplication(value: unknown): AgentLaunchAccountSett
     return null;
   }
   const clonedAccount = cloneStrictJsonValue(value.account);
-  if (clonedAccount === INVALID_JSON || clonedAccount === null || typeof clonedAccount !== 'object' || Array.isArray(clonedAccount)) {
+  if (clonedAccount === INVALID_JSON || !isStrictJsonObject(clonedAccount)) {
     return null;
   }
   return {
