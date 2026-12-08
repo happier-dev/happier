@@ -23,7 +23,8 @@ import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 
 import { PolarRequestError, type PolarTeamClient } from "./polarClient";
-import { readAccountReferral } from "./accountReferralAttribution";
+import { claimAndReadAccountReferral, readAffonsoReferralCookie } from "./accountReferralAttribution";
+import { isWebPlanReturnUrl, parsePlanReturnUrl } from "@/app/plans/planReturnUrl";
 import { confirmPendingTeamSeatRequest } from "./reconcileTeamBilling";
 import { countActiveTeamSeats, isTeamOfferConfiguredForCheckout, resolveTeamSubscriptionUnits, scheduleTeamSeatSyncInTx } from "./teamSeats";
 
@@ -200,7 +201,10 @@ export function registerTeamBillingRoutes(
             return reply.code(status).send({ error: admission.error });
         }
         try {
-            const affonsoReferral = await readAccountReferral(request.userId);
+            const origin = parsePlanReturnUrl(request.headers.origin ?? "");
+            const affonsoReferral = origin && isWebPlanReturnUrl(origin)
+                ? await claimAndReadAccountReferral(request.userId, readAffonsoReferralCookie(request.headers))
+                : null;
             const checkout = await input.polar.createTeamCheckout({ ...admission, teamId,
                 customerIp: request.ip, affonsoReferral: affonsoReferral ?? undefined });
             return reply.send(checkout);

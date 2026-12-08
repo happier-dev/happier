@@ -10,7 +10,7 @@ import {
 
 import type { Fastify } from "@/app/api/types";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
-import { DEFAULT_PLAN_RETURN_URL, parsePlanReturnUrl } from "@/app/plans/planReturnUrl";
+import { DEFAULT_PLAN_RETURN_URL, isWebPlanReturnUrl, parsePlanReturnUrl } from "@/app/plans/planReturnUrl";
 import { readBackupVaultConfig, resolveBackupVaultTierByProductId } from "@/app/plans/backupVaultConfig";
 import { readAccountVerifiedMailboxInTx } from "@/app/auth/verifiedMailboxEvidence";
 import { readPlansConfig } from "@/app/plans/plansConfig";
@@ -119,7 +119,7 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
         const { product, amountCents, returnUrl } = request.body;
         const destination = parsePlanReturnUrl(returnUrl ?? DEFAULT_PLAN_RETURN_URL);
         if (!destination) return reply.code(400).send({ error: "invalid_return_url" });
-        const isWebDestination = destination.protocol === "https:" || destination.protocol === "http:";
+        const isWebDestination = isWebPlanReturnUrl(destination);
         let productId: string | undefined;
         let minimumMinor: number | undefined;
         let isPlan = false;

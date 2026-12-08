@@ -250,14 +250,14 @@ describe("Team seats and checkout (SQLite integration)", () => {
         };
         const periodEnd = new Date(Date.now() + 30 * 86_400_000);
         let units = 0;
+        const checkoutMetadata: unknown[] = [];
         const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
             const url = new URL(String(input));
             expect(new Headers(init?.headers).get("Polar-Version")).toBe("2026-10");
             if (url.pathname === "/v1/checkouts/" && init?.method === "POST") {
-                expect(JSON.parse(String(init.body))).toMatchObject({
-                    products: [productId], units: 2,
-                    metadata: { team_id: team.id, affonso_referral: 'first-team-cookie' },
-                });
+                const checkout = JSON.parse(String(init.body));
+                expect(checkout).toMatchObject({ products: [productId], units: 2 });
+                checkoutMetadata.push(checkout.metadata);
                 return Response.json({ url: "https://buy.polar.sh/team-fixture" });
             }
             if (url.pathname === "/v1/subscriptions/" && url.searchParams.get("metadata[team_id]") === team.id) {
@@ -305,15 +305,26 @@ describe("Team seats and checkout (SQLite integration)", () => {
             });
 
             const url = `/v1/teams/${team.id}/billing/checkout`;
-            const checkout = (accountId: string) => app.inject({ method: "POST", url, headers: { "x-test-user-id": accountId } });
-            expect((await app.inject({ method: 'POST', url: '/v1/account/referral-attribution',
-                headers: { 'x-test-user-id': owner.id }, payload: { referralCode: 'first-team-cookie' },
-            })).statusCode).toBe(200);
-            expect((await checkout(teammate.id)).statusCode).toBe(403);
+            const checkout = (accountId: string, fromWeb: boolean) => app.inject({
+                method: "POST", url, headers: {
+                    "x-test-user-id": accountId,
+                    cookie: "affonso_referral=first-team-cookie",
+                    ...(fromWeb ? { origin: "https://cloud.happier.dev" } : {}),
+                },
+            });
+            expect((await checkout(teammate.id, true)).statusCode).toBe(403);
             expect(fetchImpl).not.toHaveBeenCalled();
-            const created = await checkout(owner.id);
+            await expect(db.accountReferralAttribution.findUnique({ where: { accountId: teammate.id } })).resolves.toBeNull();
+            const created = await checkout(owner.id, true);
             expect(created.statusCode).toBe(200);
             expect(created.json()).toEqual({ url: "https://buy.polar.sh/team-fixture" });
+            await expect(db.accountReferralAttribution.findUnique({ where: { accountId: owner.id } }))
+                .resolves.toMatchObject({ referralCode: "first-team-cookie" });
+            expect((await checkout(owner.id, false)).statusCode).toBe(200);
+            expect(checkoutMetadata).toEqual([
+                { team_id: team.id, affonso_referral: "first-team-cookie" },
+                { team_id: team.id },
+            ]);
 
             units = 2;
             const body = JSON.stringify({ type: "subscription.updated", data: { metadata: { team_id: team.id } } });

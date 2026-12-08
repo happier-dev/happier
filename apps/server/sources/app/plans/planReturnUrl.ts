@@ -20,3 +20,7 @@ export function parsePlanReturnUrl(value: string): URL | null {
     const target = classifyPlanReturnUrl(value);
     return target && target.kind !== "other_web" ? target.url : null;
 }
+
+export function isWebPlanReturnUrl(url: URL): boolean {
+    return url.protocol === "https:" || url.protocol === "http:";
+}
