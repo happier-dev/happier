@@ -57,6 +57,16 @@ describe('managed database read role setup', () => {
         })).toThrow(/read role name/u);
     });
 
+    it('retires only a login this owner named, by refusing it new connections on either engine', () => {
+        const role = 'happier_ro_0123456789abcdef';
+        expect(databases.planDatabaseReadRoleRetirement('postgresql', role)).toBe(`ALTER ROLE "${role}" NOLOGIN`);
+        expect(databases.planDatabaseReadRoleRetirement('mysql', role)).toBe(`ALTER USER '${role}'@'%' ACCOUNT LOCK`);
+        for (const foreign of ['postgres', "root'@'%", 'happier_ro_', 'fixture']) {
+            expect(() => databases.planDatabaseReadRoleRetirement('postgresql', foreign))
+                .toThrow(expect.objectContaining({ failure: expect.objectContaining({ code: 'database_read_role_invalid' }) }));
+        }
+    });
+
     it('round-trips charset punctuation in a server-generated password through the private URL', () => {
         const password = 'fixture-%r@:/?#[]';
         const url = databases.withDatabaseConnectionLogin('mysql://writer:previous@host/native_fixture', role, password);

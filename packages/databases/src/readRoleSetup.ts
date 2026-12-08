@@ -26,6 +26,8 @@ export type DatabaseReadRoleConnection = Readonly<{
     prepareReadRole(role: string, signal?: AbortSignal): Promise<DatabaseReadRolePlan>;
     setupReadRole(plan: DatabaseReadRolePlan, signal?: AbortSignal): Promise<DatabaseReadRoleSetupResult>;
     verifyReadRole(signal?: AbortSignal): Promise<DatabaseReadRoleVerificationResult>;
+    /** Disables a login this owner created; the database refuses it from the next connection. */
+    retireReadRole(role: string, signal?: AbortSignal): Promise<DatabaseReadRoleVerificationResult>;
 }>;
 
 type PlanInput = Readonly<{ database: string; role: string }> & (
@@ -93,6 +95,12 @@ export function planDatabaseReadRoleSetup(input: PlanInput): DatabaseReadRolePla
         }),
         `ALTER ROLE ${account} SET default_transaction_read_only = on`,
     ] };
+}
+
+/** Only a role this owner named can be retired; its grants stay so an audit can still see what it could read. */
+export function planDatabaseReadRoleRetirement(engine: DatabaseReadRolePlan['engine'], role: string): string {
+    if (!readRoleName.test(role)) throw new DatabaseReadRoleError(readRoleFailure('database_read_role_invalid'));
+    return engine === 'mysql' ? `ALTER USER ${mysqlReadRoleAccount(role)} ACCOUNT LOCK` : `ALTER ROLE ${quotePostgresqlIdentifier(role)} NOLOGIN`;
 }
 
 export function matchesDatabaseReadRolePlan(reviewed: DatabaseReadRolePlan, current: DatabaseReadRolePlan): boolean {

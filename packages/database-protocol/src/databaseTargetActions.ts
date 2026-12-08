@@ -16,10 +16,23 @@ export const DatabaseTargetsConnectInputV1Schema = defineProtocolObject({
 }, { policy: 'closed' });
 export type DatabaseTargetsConnectInputV1 = ProtocolSchemaOutput<typeof DatabaseTargetsConnectInputV1Schema>;
 
-/** Remove only the connection row. */
+/** Whether the database now refuses a connection's Team read-only login; the shared Saved Secret is retired separately. */
+export const DatabaseTeamLoginRetirementV1Schema = defineProtocolUnion([
+    defineProtocolObject({ status: defineProtocolLiteral('disabled') }, { policy: 'closed' }),
+    defineProtocolObject({
+        status: defineProtocolLiteral('not_disabled'), code: defineProtocolLiteral('database_team_login_not_disabled'),
+    }, { policy: 'closed' }),
+]);
+export type DatabaseTeamLoginRetirementV1 = ProtocolSchemaOutput<typeof DatabaseTeamLoginRetirementV1Schema>;
+
+/** Remove the connection row; a Team read-only login is retired first and its Saved Secret named for deletion. */
 export const DatabaseTargetsForgetInputV1Schema = defineProtocolObject({ target: DatabaseConnectionTargetV1Schema }, { policy: 'closed' });
 export type DatabaseTargetsForgetInputV1 = ProtocolSchemaOutput<typeof DatabaseTargetsForgetInputV1Schema>;
-export const DatabaseTargetsForgetResultV1Schema = defineProtocolObject({ ok: defineProtocolLiteral(true) }, { policy: 'closed' });
+export const DatabaseTargetsForgetResultV1Schema = defineProtocolObject({
+    ok: defineProtocolLiteral(true),
+    sharedSecretRef: defineProtocolString({ minLength: 1 }).optional(),
+    teamLogin: DatabaseTeamLoginRetirementV1Schema.optional(),
+}, { policy: 'closed' });
 export type DatabaseTargetsForgetResultV1 = ProtocolSchemaOutput<typeof DatabaseTargetsForgetResultV1Schema>;
 
 /** Who sets this database's access (P3 §12). Machine-local targets carry their stored agent level; deployment

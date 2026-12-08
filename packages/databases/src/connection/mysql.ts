@@ -14,8 +14,8 @@ import {
 } from '../mysql/index.js';
 import { mysqlGeneratedReadPassword, mysqlManagedReadGrants, mysqlReadRoleSettings, mysqlReadRoleSettingsQuery, mysqlVerifyReadGrants } from '../mysql/readRoleSetup.js';
 import {
-    DatabaseReadRoleError, matchesDatabaseReadRolePlan, mysqlReadRoleAccount, planDatabaseReadRoleSetup, readRoleFailure,
-    type DatabaseReadRoleConnection,
+    DatabaseReadRoleError, matchesDatabaseReadRolePlan, mysqlReadRoleAccount, planDatabaseReadRoleRetirement, planDatabaseReadRoleSetup,
+    readRoleFailure, type DatabaseReadRoleConnection,
 } from '../readRoleSetup.js';
 export { mysqlFailureCause } from '../mysql/index.js';
 
@@ -365,6 +365,17 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
                     const proof = await nativeQuery('SHOW GRANTS');
                     return mysqlVerifyReadGrants(proof, database, partialRevokes, lexical)
                         ? { ok: true } : readRoleFailure('database_read_role_not_read_only');
+                });
+            } catch (error) {
+                return error instanceof DatabaseReadRoleError ? error.failure : readRoleFailure('database_read_role_setup_failed');
+            }
+        },
+        async retireReadRole(role, operationSignal) {
+            try {
+                const statement = planDatabaseReadRoleRetirement('mysql', role);
+                return await readRoleOperation(operationSignal, async nativeQuery => {
+                    await nativeQuery(statement);
+                    return { ok: true } as const;
                 });
             } catch (error) {
                 return error instanceof DatabaseReadRoleError ? error.failure : readRoleFailure('database_read_role_setup_failed');

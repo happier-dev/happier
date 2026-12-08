@@ -294,7 +294,7 @@ describe('producer-backed database Action declarations', () => {
     it('retains present-person confirmation for Connect and Forget from agent and MCP callers', () => {
         const producers = {
             connectTarget: async () => { throw new Error('Declaration test does not acquire a connection'); },
-            forgetTarget: async () => {},
+            forgetTarget: async () => ({ ok: true as const }),
         };
         const actions = definePlugin({ id: 'happier.database', version: '0.0.0', displayName: 'Database',
             actions: createDatabaseActions(producers),

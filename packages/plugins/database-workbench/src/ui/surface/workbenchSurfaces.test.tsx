@@ -28,7 +28,10 @@ import { readAutomationDatabaseSubjectV1 } from '@happier-dev/plugin-sdk/automat
 import { DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1, DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import { createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
-import { DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1 } from '../../actionIdsDatabaseConnections.js';
+import {
+  DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1,
+  DATABASE_CONNECTION_SHARED_SECRET_ID, DATABASE_CONNECTION_SHARED_SECRET_PURPOSE, DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1,
+} from '../../actionIdsDatabaseConnections.js';
 import { createMemoryDaemonStorageFixture } from '../../daemonStorage.testkit.js';
 import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '../../resources.js';
 import { buildActionExecuteResultFromRecordedApprovalExecution } from '@happier-dev/protocol/actions/actionExecutor';
@@ -2187,6 +2190,56 @@ describe('Database workbench surfaces', () => {
       await settle();
       expect(write.mock.calls.map(([request]) => request.action)).toEqual([databaseActionLocalIdV1(DATABASE_TARGETS_FORGET_ACTION_ID_V1)]);
       expect(await fixture.getByText('billing_dev is no longer connected')).toBeTruthy();
+    } finally { await fixture.dispose(); }
+  });
+
+  it('shares read-only by default, keeps the full-login path, and leads Unshare and Remove to retiring the Team login', async () => {
+    const target = { kind: 'connection' as const, ownerAccountId: scope.accountId, connectionId: 'team-url' };
+    const ref = { ownerAccountId: target.ownerAccountId, connectionId: target.connectionId };
+    const shown = { ...descriptor, target };
+    const teamLogin = 'happier:shared-secret:v1:team-read-login';
+    const openResource = vi.fn<NonNullable<NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>['openResource']>>();
+    const write = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async request => (
+      request.action === DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1
+        ? { ok: true, result: { ok: true, sharedSecretRef: teamLogin, teamLogin: { status: 'disabled' } } } : { ok: true, result: { ok: true } }));
+    const control = createPluginUiActionControlTestHost(write);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'page-team-read-only', mountNonce: 'page-team-read-only' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: shown }), subPath: 'overview',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(shown), executeAction: async request => {
+        if (request.action === DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1) return { secretId: 'owner-url', teamReadSecretRef: teamLogin };
+        if (request.action === 'secrets.list') return { secrets: [{ secretId: 'owner-url', name: 'Reporting', kind: 'other', updatedAt: 4 }] };
+        return daemonAnswers([shown])(request);
+      }, actionControl: control.handler, openResource, replacePageLocation: async ({ subPath }) => subPath },
+    });
+    try {
+      await settle(20);
+      await fixture.press(await fixture.getByRole('button', { name: 'Save for Team' }));
+      const field = document.querySelector<HTMLInputElement>('input[aria-label="Team ID"]')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'analytics');
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(control.presentation('Share my login instead')).toMatchObject({ disabled: false });
+      await act(async () => control.press('Save for Team as read-only'));
+      await settle();
+      expect(write.mock.calls.map(([request]) => [request.action, request.input])).toEqual([[DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1, {
+        target: ref, id: DATABASE_CONNECTION_SHARED_SECRET_ID, purpose: DATABASE_CONNECTION_SHARED_SECRET_PURPOSE, audience: { teamGrants: ['analytics'] },
+      }]]);
+      // Remove names the Team login it leaves behind so the owner can retire it.
+      await fixture.press(await fixture.getByRole('button', { name: 'Remove connection' }));
+      expect(await fixture.getByText('Delete the Team’s read-only login in Saved Secrets to retire it.')).toBeTruthy();
+      await fixture.press(await fixture.getByRole('button', { name: 'Cancel' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Save for Team' }));
+      await act(async () => control.press('Stop sharing with Team'));
+      await settle();
+      expect(write.mock.calls.at(-1)?.[0]).toMatchObject({ action: DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1, input: { target: ref } });
+      expect(await fixture.getByText('Delete the Team’s read-only login in Saved Secrets to retire it.')).toBeTruthy();
+      await fixture.press(await fixture.getByRole('button', { name: 'Open Saved Secret' }));
+      expect(openResource).toHaveBeenCalledExactlyOnceWith({ resource: { kind: 'saved_secret', ref: teamLogin }, signal: expect.any(AbortSignal) });
     } finally { await fixture.dispose(); }
   });
 

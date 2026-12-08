@@ -14,8 +14,8 @@ import { postgresqlReadRoleProof, postgresqlReadRoleSchemas } from '../postgresq
 import { quotePostgresqlIdentifier } from '../postgresql/identifiers.js';
 import { POSTGRESQL_WORKBENCH_APPLICATION_NAME, postgresqlWorkbenchReadSql } from '../postgresql/workbenchIdentity.js';
 import {
-    DatabaseReadRoleError, matchesDatabaseReadRolePlan, planDatabaseReadRoleSetup, postgresqlReadRolePassword, readRoleFailure,
-    type DatabaseReadRoleConnection, type DatabaseReadRoleVerificationResult,
+    DatabaseReadRoleError, matchesDatabaseReadRolePlan, planDatabaseReadRoleRetirement, planDatabaseReadRoleSetup, postgresqlReadRolePassword,
+    readRoleFailure, type DatabaseReadRoleConnection, type DatabaseReadRoleVerificationResult,
 } from '../readRoleSetup.js';
 
 export { postgresqlCapabilities } from '../capabilities.js';
@@ -359,6 +359,17 @@ export async function openPostgresqlConnection(connectionString: string, signal?
         async verifyReadRole(operationSignal) {
             try { return await readRoleOperation(operationSignal, nativeQuery => verify(null, null, nativeQuery)); }
             catch (error) {
+                return error instanceof DatabaseReadRoleError ? error.failure : readRoleFailure('database_read_role_setup_failed');
+            }
+        },
+        async retireReadRole(role, operationSignal) {
+            try {
+                const statement = planDatabaseReadRoleRetirement('postgresql', role);
+                return await readRoleOperation(operationSignal, async nativeQuery => {
+                    await nativeQuery({ text: statement, values: [] });
+                    return { ok: true } as const;
+                });
+            } catch (error) {
                 return error instanceof DatabaseReadRoleError ? error.failure : readRoleFailure('database_read_role_setup_failed');
             }
         },

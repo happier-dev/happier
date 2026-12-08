@@ -15,7 +15,7 @@ export type DatabaseActionProducers = Readonly<{
         => databaseAbi.DatabaseTargetsListResultV1 | Promise<databaseAbi.DatabaseTargetsListResultV1>;
     connectTarget?: (input: database.DatabaseTargetsConnectInputV1, context: PluginInvocationContext)
         => databaseAbi.DatabaseDescriptorV1 | Promise<databaseAbi.DatabaseDescriptorV1>;
-    forgetTarget?: (input: database.DatabaseTargetsForgetInputV1, context: PluginInvocationContext) => void | Promise<void>;
+    forgetTarget?: (input: database.DatabaseTargetsForgetInputV1, context: PluginInvocationContext) => Promise<database.DatabaseTargetsForgetResultV1>;
     executeOperation?: (input: DatabaseActionOperationInputV1, context: PluginInvocationContext)
         => databaseAbi.DatabaseOperationResultV1 | Promise<databaseAbi.DatabaseOperationResultV1>;
     listFindings?: (input: databaseAbi.DatabaseFindingsListInputV1, context: PluginInvocationContext)
@@ -98,11 +98,9 @@ export function createDatabaseActions(producers: DatabaseActionProducers): Recor
             ...common, ...metadata, ...accountStorage,
             inputSchema: database.DatabaseTargetsForgetInputV1ProtocolSchema,
             resultSchema: database.DatabaseTargetsForgetResultV1ProtocolSchema,
-            // The existing producer removes the association and retains the Saved Secret.
-            run: async (input: JsonValue, context: PluginInvocationContext) => {
-                await forgetTarget(input as ReturnType<typeof database.DatabaseTargetsForgetInputV1ProtocolSchema.parse>, context);
-                return { ok: true };
-            },
+            // The producer removes the association, retires a Team login first and names any Saved Secret left to delete.
+            run: async (input: JsonValue, context: PluginInvocationContext) => projectNativeJsonValueForTransport(
+                await forgetTarget(input as ReturnType<typeof database.DatabaseTargetsForgetInputV1ProtocolSchema.parse>, context)),
         };
     }
     const executeOperation = producers.executeOperation;

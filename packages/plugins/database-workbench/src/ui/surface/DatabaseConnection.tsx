@@ -1,11 +1,11 @@
 import * as React from 'react';
 import {
   DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_TARGETS_CONNECT_ACTION_ID_V1,
-  DATABASE_TARGETS_FORGET_ACTION_ID_V1, DatabaseTargetsForgetResultV1Schema,
+  DATABASE_TARGETS_FORGET_ACTION_ID_V1, DatabaseTargetsForgetResultV1Schema, DatabaseTeamLoginRetirementV1Schema,
 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated, PersonalSavedSecretListResultV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { DatabaseDescriptorV1Schema, type DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
-import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { Action, Button, ErrorState, Form, Row, SelectionTiles, Stack, Text, TextField, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { Checkbox, SavedSecretChoiceList } from '@happier-dev/plugin-ui/components';
 import {
@@ -13,7 +13,8 @@ import {
 } from '@happier-dev/plugin-ui/hostApi';
 import {
   DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1,
-  DATABASE_CONNECTION_SHARED_SECRET_ID, DATABASE_CONNECTION_SHARED_SECRET_PURPOSE,
+  DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SHARED_SECRET_ID, DATABASE_CONNECTION_SHARED_SECRET_PURPOSE,
+  DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1,
 } from '../../actionIdsDatabaseConnections.js';
 import { databaseActionSettlement } from '../actionSettlement.js';
 import { WorkbenchOperationError } from '../operationError.js';
@@ -23,6 +24,11 @@ import { openWorkbenchPage } from './openWorkbenchPage.js';
 const connectAction = databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1);
 const describeAction = databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1);
 const forgetAction = databaseActionLocalIdV1(DATABASE_TARGETS_FORGET_ACTION_ID_V1);
+const DatabaseConnectionUnshareResultSchema = defineProtocolObject({
+  ok: defineProtocolLiteral(true),
+  sharedSecretRef: defineProtocolString({ minLength: 1 }).optional(),
+  teamLogin: DatabaseTeamLoginRetirementV1Schema.optional(),
+}, { policy: 'closed' });
 type WorktreeScope = Extract<WorkbenchLaunchInput['scope'], { kind: 'worktree' }>;
 
 export function DatabaseConnection({ scope, onConnected, onFileOpened, onCancel }: Readonly<{
@@ -188,25 +194,72 @@ export function SaveDatabaseForTeam({ target }: Readonly<{
   const [presenting, setPresenting] = React.useState(false);
   const [teamId, setTeamId] = React.useState('');
   const [execution, setExecution] = React.useState<PluginActionExecution>({ status: 'idle' });
-  if (!presenting) return <Button title={t('plugins.database.connect.saveForTeam', 'Save for Team')} variant="secondary"
-    onPress={() => setPresenting(true)} />;
+  const [retired, setRetired] = React.useState<{ sharedSecretRef: string; stillAccepted: boolean } | null>(null);
+  const ref = { ownerAccountId: target.ownerAccountId, connectionId: target.connectionId };
   const input = {
-    target: { ownerAccountId: target.ownerAccountId, connectionId: target.connectionId },
+    target: ref,
     id: DATABASE_CONNECTION_SHARED_SECRET_ID,
     purpose: DATABASE_CONNECTION_SHARED_SECRET_PURPOSE,
     audience: { teamGrants: [teamId.trim()] },
   };
+  const unshare = { target: ref };
+  const settle = (result: Parameters<typeof projectPluginActionControlExecutionV1>[0]) => {
+    const settled = projectPluginActionControlExecutionV1(result, t);
+    setExecution(settled);
+    return settled.status === 'success' && !isPluginActionApprovalRequestCreated(settled.result) ? settled.result : undefined;
+  };
+  const retiredLogin = retired ? <TeamLoginRetirement {...retired} onFailure={setExecution} /> : null;
+  if (!presenting) return <Stack gap="small">
+    <Button title={t('plugins.database.connect.saveForTeam', 'Save for Team')} variant="secondary" onPress={() => setPresenting(true)} />
+    {retiredLogin}
+  </Stack>;
+  const controller = { prepare: () => ({ input }), onSettled: (result: Parameters<typeof settle>[0]) => {
+    if (settle(result) !== undefined) setPresenting(false);
+  } };
   return <Stack gap="small">
     <TextField label={t('plugins.database.connect.teamId', 'Team ID')} value={teamId} onChange={setTeamId} />
+    {/* The database itself limits the Team to reading; sharing the owner's own login stays the explicit alternative. */}
+    <Action.Control action={DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1}
+      title={t('plugins.database.connect.saveForTeamReadOnly', 'Save for Team as read-only')} disabled={teamId.trim().length === 0}
+      reviewedInput={input} controller={controller} />
     <Action.Control action={DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1} variant="secondary"
-      title={t('plugins.database.connect.saveForTeam', 'Save for Team')} disabled={teamId.trim().length === 0}
-      reviewedInput={input} controller={{ prepare: () => ({ input }), onSettled: result => {
-        const settled = projectPluginActionControlExecutionV1(result, t);
-        setExecution(settled);
-        if (settled.status === 'success' && !isPluginActionApprovalRequestCreated(settled.result)) setPresenting(false);
+      title={t('plugins.database.connect.saveForTeamFullLogin', 'Share my login instead')} disabled={teamId.trim().length === 0}
+      reviewedInput={input} controller={controller} />
+    <Action.Control action={DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1} variant="secondary"
+      title={t('plugins.database.connect.unshare', 'Stop sharing with Team')} reviewedInput={unshare}
+      controller={{ prepare: () => ({ input: unshare }), onSettled: result => {
+        const value = settle(result);
+        if (value === undefined) return;
+        const parsed = DatabaseConnectionUnshareResultSchema.safeParse(value);
+        setRetired(parsed.success && parsed.data.sharedSecretRef
+          ? { sharedSecretRef: parsed.data.sharedSecretRef, stillAccepted: parsed.data.teamLogin?.status === 'not_disabled' } : null);
+        setPresenting(false);
       } }} />
     <Action.Failure execution={execution} />
     <Button title={t('plugins.database.cancel', 'Cancel')} variant="secondary" onPress={() => setPresenting(false)} />
+  </Stack>;
+}
+
+/** The Team's read-only login is a shared Saved Secret; its owner retires it there. */
+function TeamLoginRetirement({ sharedSecretRef, stillAccepted = false, onFailure }: Readonly<{
+  sharedSecretRef: string;
+  /** The database could not be reached to disable the login, so it still works until it is retired. */
+  stillAccepted?: boolean;
+  onFailure(execution: PluginActionExecution): void;
+}>) {
+  const t = usePluginTranslation();
+  const host = usePluginHostApi();
+  return <Stack gap="small" align="flex-start">
+    {stillAccepted ? <Text variant="meta" tone="warning"
+      value={t('plugins.database.failure.database_team_login_not_disabled',
+        'The database couldn’t be reached, so the Team’s read-only login still works. Stop sharing again once the database is reachable.')} /> : null}
+    <Text variant="meta" tone="secondary"
+      value={t('plugins.database.connect.retireTeamLogin', 'Delete the Team’s read-only login in Saved Secrets to retire it.')} />
+    <Button variant="plain" size="small" title={t('plugins.database.connect.openSavedSecret', 'Open Saved Secret')}
+      onPress={async () => {
+        try { await host.openResource({ kind: 'saved_secret', ref: sharedSecretRef }); }
+        catch (error) { onFailure(projectPluginActionRejectionV1(error, t)); }
+      }} />
   </Stack>;
 }
 
@@ -220,6 +273,8 @@ export function DatabaseForget({ target, onForgot }: Readonly<{
   const [secret, setSecret] = React.useState<
     { secretId: string; name: string; updatedAt: number } | { sharedSecretRef: string } | null
   >();
+  const [teamLogin, setTeamLogin] = React.useState<string | null>(null);
+  const [stillAccepted, setStillAccepted] = React.useState<string | null>(null);
   const privateSecret = secret && 'secretId' in secret ? secret : undefined;
   const [deleteSecret, setDeleteSecret] = React.useState(false);
   const [removed, setRemoved] = React.useState(false);
@@ -236,6 +291,7 @@ export function DatabaseForget({ target, onForgot }: Readonly<{
       const result = await host.executeAction(DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1, ref, options);
       if (controller.signal.aborted) return;
       if (result && typeof result === 'object' && !Array.isArray(result)) {
+        setTeamLogin('teamReadSecretRef' in result && typeof result.teamReadSecretRef === 'string' ? result.teamReadSecretRef : null);
         if ('sharedSecretRef' in result && typeof result.sharedSecretRef === 'string') {
           setSecret({ sharedSecretRef: result.sharedSecretRef });
           return;
@@ -258,6 +314,11 @@ export function DatabaseForget({ target, onForgot }: Readonly<{
     });
     return () => controller.abort();
   }, [host, ref, review, t]);
+  if (stillAccepted) return <Stack gap="small">
+    <TeamLoginRetirement sharedSecretRef={stillAccepted} stillAccepted onFailure={setExecution} />
+    <Action.Failure execution={execution} />
+    <Button title={t('plugins.database.done', 'Done')} variant="secondary" onPress={onForgot} />
+  </Stack>;
   if (!review) return <Button title={t('plugins.database.connect.remove', 'Remove connection')}
     variant="secondary" onPress={() => setReview(true)} />;
   if (removed && privateSecret) return <Stack gap="small">
@@ -284,18 +345,26 @@ export function DatabaseForget({ target, onForgot }: Readonly<{
           catch (error) { setExecution(projectPluginActionRejectionV1(error, t)); }
         }} />
     </Stack> : null}
+    {teamLogin ? <TeamLoginRetirement sharedSecretRef={teamLogin} onFailure={setExecution} /> : null}
     <Action.Failure execution={execution} />
     <Action.Control action={forgetAction} title={t('plugins.database.connect.remove', 'Remove connection')}
       disabled={secret === undefined} variant="secondary" reviewedInput={input} controller={{ prepare: () => ({ input }), onSettled: value => {
         const result = projectPluginActionControlExecutionV1(value, t);
         setExecution(result);
-        if (result.status !== 'success' || !DatabaseTargetsForgetResultV1Schema.safeParse(result.result).success) return;
+        const forgotten = result.status === 'success' ? DatabaseTargetsForgetResultV1Schema.safeParse(result.result) : undefined;
+        if (!forgotten?.success) return;
+        // A Team login the database still accepts keeps this panel open, so its retirement stays in reach.
+        if (forgotten.data.teamLogin?.status === 'not_disabled' && forgotten.data.sharedSecretRef) {
+          setStillAccepted(forgotten.data.sharedSecretRef);
+          return;
+        }
         if (privateSecret && deleteSecret) setRemoved(true);
         else onForgot();
       } }} />
     <Button title={t('plugins.database.cancel', 'Cancel')} variant="secondary" onPress={() => {
       setReview(false);
       setSecret(undefined);
+      setTeamLogin(null);
       setDeleteSecret(false);
       setExecution({ status: 'idle' });
     }} />

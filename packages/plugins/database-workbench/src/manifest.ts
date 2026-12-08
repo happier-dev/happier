@@ -5,14 +5,16 @@ import { createDatabaseActions } from './actions.js';
 import { migrateManualDatabaseTargetsAction } from './manualTargets.js';
 import {
     DATABASE_CONNECTION_MIGRATE_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1,
-    DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1,
+    DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1,
+    DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1,
 } from './actionIdsDatabaseConnections.js';
 import { databaseAccountStorageAccess, DATABASE_ACCOUNT_STORAGE_ACCESS_ID } from './storageAccess.js';
 import {
     admitConnection, connectionActionContext, connectDatabasePrivately, databaseConnections,
     listDatabaseConnectionDescriptors, projectConnectionDescriptor,
     readConnectionSavedSecretAction, removeOwnedDatabaseConnection,
-    resolveConnection, saveDatabaseConnectionForTeamAction, updateConnectionAccess,
+    resolveConnection, saveDatabaseConnectionForTeamAction, shareDatabaseConnectionReadOnlyAction,
+    unshareDatabaseConnectionAction, updateConnectionAccess,
 } from './databaseConnections.js';
 import {
     SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1,
@@ -246,6 +248,8 @@ export const plugin = definePlugin({
         [DATABASE_CONNECTION_MIGRATE_ACTION_LOCAL_ID_V1]: migrateManualDatabaseTargetsAction,
         [DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1]: readConnectionSavedSecretAction,
         [DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1]: saveDatabaseConnectionForTeamAction,
+        [DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1]: shareDatabaseConnectionReadOnlyAction,
+        [DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1]: unshareDatabaseConnectionAction,
         [SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1]: readSavedDatabaseQueryAction,
         [SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1]: listSavedDatabaseQueriesAction,
         [SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1]: saveSavedDatabaseQueryAction,
