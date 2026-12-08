@@ -54,6 +54,7 @@ const presetControlFields: ActionInputFieldHint[] = [
   { ...controller, required: false },
   { path: 'controllerPoolId', title: 'Controller pool id', widget: 'text' },
   { ...retention, required: false }, { ...wake, required: false },
+  { path: 'stopWhenQuiet', title: 'Stop when quiet', widget: 'boolean' },
   { path: 'teamAcquireDelegated', title: 'Team acquisition delegated', widget: 'boolean' },
   { path: 'simultaneousLimit', title: 'Simultaneous machine limit', widget: 'json' },
 ];

@@ -184,6 +184,36 @@ describe("Machine preset relational owner", () => {
         expect(transactions).toEqual({ readSnapshots: 1, writeTransactions: 0 });
     });
 
+    it('persists quiet-stop choices across preset edits and clears the override on request', async () => {
+        const accountId = 'preset-quiet-stop-owner';
+        const homeId = await getOrCreateServerIdentityId();
+        await db.account.create({ data: { id: accountId, encryptionMode: 'plain' } });
+        const id = 'preset-quiet-stop';
+        const owner = { kind: 'account' as const, accountId };
+        const seal = (name: string) => sealManagedMachinePresetContentV1({
+            presetId: id, mode: 'plain', content: { v: 1, name, launch },
+        });
+        const create = { homeId, id, owner, contentEncryptionMode: 'plain', ...seal('Quiet guest'), stopWhenQuiet: true };
+        const created = await requestPreset(accountId, 'create', create);
+        expect(created.statusCode, created.body).toBe(200);
+        expect(created.json()).toMatchObject({ kind: 'saved', preset: { stopWhenQuiet: true, revision: 0 } });
+        const replay = await requestPreset(accountId, 'create', create);
+        expect(replay.json()).toEqual(created.json());
+        const update = (expectedRevision: number, patch: object) =>
+            requestPreset(accountId, 'update', { homeId, id, expectedRevision, patch });
+        const disabled = await update(0, { stopWhenQuiet: false });
+        expect(disabled.statusCode, disabled.body).toBe(200);
+        expect(disabled.json()).toMatchObject({ kind: 'saved', preset: { stopWhenQuiet: false, revision: 1 } });
+        const renamed = await update(1, seal('Renamed guest'));
+        expect(renamed.statusCode, renamed.body).toBe(200);
+        expect(renamed.json()).toMatchObject({ kind: 'saved', preset: { stopWhenQuiet: false, revision: 2 } });
+        const read = await requestPreset(accountId, 'get', { homeId, id });
+        expect(read.json()).toEqual({ kind: 'found', preset: renamed.json().preset });
+        const cleared = await update(2, { stopWhenQuiet: null });
+        expect(cleared.statusCode, cleared.body).toBe(200);
+        expect(cleared.json().preset).not.toHaveProperty('stopWhenQuiet');
+    });
+
     it.each(['plain', 'e2ee'] as const)('persists successive %s configuration counters independently of row revisions', async mode => {
         const accountId = `preset-configuration-counter-${mode}-owner`;
         const homeId = await getOrCreateServerIdentityId();

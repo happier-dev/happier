@@ -119,6 +119,7 @@ function projectPreset(row: StoredPreset, lastUsedAt?: number): ManagedMachinePr
         ...(row.controllerMachineId !== null || row.controllerInstallationId !== null
             ? { controller: { machineId: row.controllerMachineId, installationId: row.controllerInstallationId } } : {}),
         ...(row.retentionOverride !== null ? { retention: row.retentionOverride } : {}),
+        ...(stored.stopWhenQuiet === undefined ? {} : { stopWhenQuiet: stored.stopWhenQuiet }),
         ...(row.wakeOnAcceptedMessage !== null ? { wakeOnAcceptedMessage: row.wakeOnAcceptedMessage } : {}),
         ...(row.teamAcquireDelegated ? { teamAcquireDelegated: true } : {}),
         ...(row.simultaneousMaximum !== null ? { simultaneousLimit: { maximum: row.simultaneousMaximum } } : {}),
@@ -1246,7 +1247,7 @@ export async function updateMachinePreset(params: PresetPreparationContext & Rea
         const current = projectPreset(row);
         if (row.revision !== input.expectedRevision) return { kind: "conflict", currentRevision: row.revision } as const;
         if (params.presetPreparationAdmission) return await updatePreparedPresetContentInTx(tx, row, current, input);
-        const { content, recipients, retention, wakeOnAcceptedMessage, simultaneousLimit, controller, controllerPoolId, ...definitionPatch } = input.patch;
+        const { content, recipients, retention, stopWhenQuiet, wakeOnAcceptedMessage, simultaneousLimit, controller, controllerPoolId, ...definitionPatch } = input.patch;
         const nextDefinition = { ...current, ...definitionPatch };
         if (content === null) throw new ManagedMachineError('invalid_request');
         else if (content !== undefined) nextDefinition.content = content;
@@ -1258,6 +1259,8 @@ export async function updateMachinePreset(params: PresetPreparationContext & Rea
         if (nextDefinition.teamAcquireDelegated === false) delete nextDefinition.teamAcquireDelegated;
         if (retention === null) delete nextDefinition.retention;
         else if (retention !== undefined) nextDefinition.retention = retention;
+        if (stopWhenQuiet === null) delete nextDefinition.stopWhenQuiet;
+        else if (stopWhenQuiet !== undefined) nextDefinition.stopWhenQuiet = stopWhenQuiet;
         if (wakeOnAcceptedMessage === null) delete nextDefinition.wakeOnAcceptedMessage;
         else if (wakeOnAcceptedMessage !== undefined) nextDefinition.wakeOnAcceptedMessage = wakeOnAcceptedMessage;
         if (simultaneousLimit === null) delete nextDefinition.simultaneousLimit;
@@ -1274,6 +1277,7 @@ export async function updateMachinePreset(params: PresetPreparationContext & Rea
             && input.patch.setupRevision === undefined
             && input.patch.controller === undefined && input.patch.controllerPoolId === undefined
             && input.patch.retention === undefined && input.patch.wakeOnAcceptedMessage === undefined
+            && input.patch.stopWhenQuiet === undefined
             && input.patch.teamAcquireDelegated === undefined && input.patch.simultaneousLimit === undefined;
         const requiresDelegationManager = !recipientRepairOnly
             && (row.teamAcquireDelegated || input.patch.teamAcquireDelegated !== undefined);

@@ -88,7 +88,7 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
         }
     });
 
-    async function createRealLaunchablePreset(accountId: string, presetId: string) {
+    async function createRealLaunchablePreset(accountId: string, presetId: string, stopWhenQuiet?: boolean) {
         const app = createAuthenticatedTestApp();
         machinesRoutes(app);
         await app.ready();
@@ -103,6 +103,7 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
                     owner: { kind: 'account', accountId },
                     contentEncryptionMode: 'plain',
                     retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' },
+                    ...(stopWhenQuiet === undefined ? {} : { stopWhenQuiet }),
                     wakeOnAcceptedMessage: true,
                     content: {
                         t: 'plain',
@@ -125,6 +126,21 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
             await app.close();
         }
     }
+
+    it.each([
+        [true, { kind: 'unused', afterMs: 60_000, effect: 'stop' }],
+        [false, { kind: 'until-delete' }],
+    ] as const)('carries quiet-stop %s into the retention read by the hosted sweep', async (stopWhenQuiet, retention) => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetId = randomUUID();
+        await createRealLaunchablePreset(account.id, presetId, stopWhenQuiet);
+        const job = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+            homeId, presetId, requesterAccountId: account.id, requestId: randomUUID(),
+        }));
+        const admitted = await admitHostedPresetSandbox({ job });
+        const row = await db.managedMachine.findUniqueOrThrow({ where: { id: admitted.machine.id } });
+        expect(row.retention).toEqual(retention);
+    });
 
     it('pins the Home-hosted provider secret revision at admission', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });

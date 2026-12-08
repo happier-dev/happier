@@ -440,6 +440,13 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
     const sharedSections = resolvePresetSharedSections({ ownerKind: visiblePreset.owner.kind,
         descriptor: provisioner?.descriptor, kindLoading: catalog.loading });
     const sessionSandbox = sharedSections !== 'show';
+    const stopWhenQuiet = desiredEdit.stopWhenQuiet === undefined ? visiblePreset.stopWhenQuiet : desiredEdit.stopWhenQuiet;
+    const quietStopChoice = stopWhenQuiet == null ? 'default' : stopWhenQuiet ? 'stop' : 'never';
+    const quietStopLabels = {
+        default: t('managedRetention.resetToDefault'),
+        stop: t('managedRetention.scopeStop'),
+        never: t('managedRetention.scopeKeep'),
+    };
     const model: MachinePresetDetailModel = {
         name: visiblePreset.name, mark, setup,
         // The page says what this preset makes and who may make it; the edit rule sits under Edit choices.
@@ -448,6 +455,16 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
             : teamState ? t(memberCreateOn ? 'machinePresets.purposeTeam' : 'machinePresets.purposeTeamOff', { what, team: teamState.team.name }) : what,
         meta: [{ key: 'home', text: homeName }, { key: 'owner', text: visiblePreset.owner.kind === 'account' ? t('machinePresets.ownerPersonal') : ownerTitle }],
         ...(sessionSandbox ? {} : { audience }),
+        ...(!archived && !visiblePreset.controller && !pooled ? { quietStop: {
+            title: t('managedRetention.whenUnused'),
+            subtitle: quietStopLabels[quietStopChoice],
+            ...(canManage ? {
+                choices: Object.entries(quietStopLabels).map(([id, title]) => ({ id, title })),
+                value: quietStopChoice,
+                disabled: approval.approvalPending,
+                onChange: (id: string) => edit({ stopWhenQuiet: id === 'default' ? null : id === 'stop' }),
+            } : {}),
+        } } : {}),
         ...(teamState ? { memberCreate: { description: memberCreateHelp,
             title: t('machinePresets.memberCreateRow'), value: memberCreateOn, disabled: !canManage || approval.approvalPending, readOnly: !canManage,
             subtitle: !canManage ? t('machinePresets.memberCreateManagersOnly', { team: teamState.team.name })

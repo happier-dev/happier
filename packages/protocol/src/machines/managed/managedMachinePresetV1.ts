@@ -292,6 +292,7 @@ export const ManagedMachinePresetUpdateInputV1Schema = lazyZodSchema(() => z.str
     controller: mini.optional(mini.nullable(ManagedControllerV1Schema)),
     controllerPoolId: mini.optional(mini.nullable(MachinePoolIdV1Schema)),
     retention: mini.optional(mini.nullable(ReusableRetentionV1Schema)),
+    stopWhenQuiet: z.optional(z.nullable(z.boolean())),
     wakeOnAcceptedMessage: z.optional(z.nullable(z.boolean())),
     teamAcquireDelegated: z.optional(z.boolean()),
     simultaneousLimit: z.optional(z.nullable(ManagedMachinePresetLimitV1Schema)),

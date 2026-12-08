@@ -30,6 +30,24 @@ function preset(overrides: Readonly<Record<string, unknown>> = {}) {
 }
 
 describe('managed preset content and structural contracts', () => {
+  it('carries the optional quiet-stop choice through preset Actions and reads', () => {
+    const { revision: _revision, ...create } = preset();
+    expect(MachinePresetActionInputSchemasV1['machines.presets.create'].parse(create))
+      .not.toHaveProperty('stopWhenQuiet');
+    expect(MachinePresetActionInputSchemasV1['machines.presets.create'].parse({ ...create, stopWhenQuiet: true }))
+      .toMatchObject({ stopWhenQuiet: true });
+    expect(protocol.ManagedMachinePresetV1ReadSchema.parse({ ...preset(), stopWhenQuiet: false }))
+      .toMatchObject({ stopWhenQuiet: false });
+    const update = { id: 'preset', homeId: 'home', expectedRevision: 1 };
+    for (const stopWhenQuiet of [false, null]) {
+      const request = { ...update, patch: { stopWhenQuiet } };
+      expect(MachinePresetActionInputSchemasV1['machines.presets.update'].parse(request)).toEqual(request);
+    }
+    expect(MachinePresetActionInputSchemasV1['machines.presets.update'].safeParse(
+      { ...update, patch: { stopWhenQuiet: 'false' } },
+    ).success).toBe(false);
+  });
+
   it('accepts legacy presets and transports a configuration counter without exposing content equality', () => {
     expect(protocol.ManagedMachinePresetV1Schema.parse(preset())).not.toHaveProperty('configurationRevision');
     expect(protocol.ManagedMachinePresetV1Schema.parse(preset({ configurationRevision: 0 })))

@@ -17,7 +17,12 @@ import type { ManagedDeclaration, StoredManagedAdmission, StoredManagedMachine }
  */
 export type StoredOpaquePresetLaunch = ManagedMachinePresetEnvelopeV1 & Readonly<{
     contentEncryptionMode: 'plain' | 'e2ee';
+    stopWhenQuiet?: boolean;
 }>;
+
+const StoredPresetEnvelopeSchema = lazyDefinition(() => z.extend(ManagedMachinePresetEnvelopeV1Schema, {
+    stopWhenQuiet: z.optional(z.boolean()),
+}));
 
 function requireStoredPresetMode(contentEncryptionMode: 'plain' | 'e2ee', content: ManagedMachinePresetEnvelopeV1['content']): void {
     if ((contentEncryptionMode === 'plain') !== (content.t === 'plain')) {
@@ -43,7 +48,7 @@ export function readStoredOpaquePresetLaunch(value: unknown): StoredOpaquePreset
     if (contentEncryptionMode !== 'plain' && contentEncryptionMode !== 'e2ee') {
         throw new Error('Expected persisted opaque preset content mode');
     }
-    const parsed = ManagedMachinePresetEnvelopeV1Schema.parse(envelope);
+    const parsed = StoredPresetEnvelopeSchema.parse(envelope);
     requireStoredPresetMode(contentEncryptionMode, parsed.content);
     return { contentEncryptionMode, ...parsed };
 }
@@ -65,11 +70,13 @@ export function storeOpaquePresetLaunch(input: Readonly<{
     content: ManagedMachinePresetEnvelopeV1['content'];
     recipients: ManagedMachinePresetEnvelopeV1['recipients'];
     controllerPoolId?: ManagedMachinePresetEnvelopeV1['controllerPoolId'];
+    stopWhenQuiet?: boolean;
 }>): StoredOpaquePresetLaunch {
-    const envelope = ManagedMachinePresetEnvelopeV1Schema.parse({
+    const envelope = StoredPresetEnvelopeSchema.parse({
         content: input.content,
         recipients: input.recipients,
         ...(input.controllerPoolId === undefined ? {} : { controllerPoolId: input.controllerPoolId }),
+        ...(input.stopWhenQuiet === undefined ? {} : { stopWhenQuiet: input.stopWhenQuiet }),
     });
     requireStoredPresetMode(input.contentEncryptionMode, envelope.content);
     return { contentEncryptionMode: input.contentEncryptionMode, ...envelope };

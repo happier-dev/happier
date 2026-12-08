@@ -37,6 +37,8 @@ import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import type { ExternalActionRetainedWorkflowRootV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
 
+const DEFAULT_HOSTED_QUIET_STOP_MS = 5 * 60_000;
+
 /** Admission evidence comes from the write owner, never an absent-row read. */
 export class ExternalActionAdmissionUnexpectedError extends Error {
     constructor(readonly cause: unknown, readonly admissionCommitted: boolean | null) {
@@ -261,8 +263,15 @@ Promise<ManagedAcquireAdmissionResult> {
                 // The reviewed Machine policy owns the lifetime of its shared-kept Session guest.
                 const sharedKeptRetention = params.machinePolicySandbox && request.reuseIdle
                     && review.retention?.kind === 'until-delete' ? review.retention : undefined;
-                const retention = sharedKeptRetention ?? selected.preset.retention
+                const configuredRetention = sharedKeptRetention ?? selected.preset.retention
                     ?? (selected.delegated ? request.presetPolicy?.retention : review.retention ?? request.presetPolicy?.retention);
+                const quietStop = params.hostedPreset && configuredRetention?.kind !== 'deadline'
+                    ? selected.preset.stopWhenQuiet : undefined;
+                // The hosted sweep consumes the retention admitted on the Machine.
+                const retention = quietStop === undefined ? configuredRetention : quietStop
+                    ? { kind: 'unused' as const, afterMs: configuredRetention?.kind === 'unused'
+                        ? configuredRetention.afterMs : DEFAULT_HOSTED_QUIET_STOP_MS, effect: 'stop' as const }
+                    : { kind: 'until-delete' as const };
                 const wakeOnAcceptedMessage = selected.preset.wakeOnAcceptedMessage
                     ?? (selected.delegated ? request.presetPolicy?.wakeOnAcceptedMessage : review.wakeOnAcceptedMessage ?? request.presetPolicy?.wakeOnAcceptedMessage);
                 if (retention === undefined || wakeOnAcceptedMessage === undefined) {

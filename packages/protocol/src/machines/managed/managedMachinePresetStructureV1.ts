@@ -31,6 +31,7 @@ export function createManagedMachinePresetV1BaseShape<Choices extends z.core.$Zo
     controller: z.optional(ManagedControllerV1Schema),
     controllerPoolId: z.optional(MachinePoolIdV1Schema),
     retention: mini.optional(ReusableRetentionV1Schema),
+    stopWhenQuiet: z.optional(z.boolean()),
     wakeOnAcceptedMessage: z.optional(z.boolean()),
     /** Explicit opt-in; visibility alone never grants Team acquire authority. */
     teamAcquireDelegated: z.optional(z.boolean()),
