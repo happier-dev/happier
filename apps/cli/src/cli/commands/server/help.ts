@@ -19,7 +19,8 @@ ${chalk.bold('Notes:')}
   • Profiles are stored in ${configuration.settingsFile}
   • Credentials are stored per relay profile under ${configuration.serversDir}
   • Public relay URL is used for QR codes/deep links (defaults to relay URL)
-  • add checks the relay answers /v1/version before saving it; --yes saves it without checking
+  • add --yes skips the pre-save reachability check. Supply --name and --server-url to skip all prompts.
+  • With those flags, add can still discover the canonical URL. Pass --use to select the profile.
   • Env vars override for one run: HAPPIER_SERVER_URL / HAPPIER_PUBLIC_SERVER_URL / HAPPIER_WEBAPP_URL
 `);
 }

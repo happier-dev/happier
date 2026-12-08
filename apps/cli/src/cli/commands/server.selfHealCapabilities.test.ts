@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
 import fastify from 'fastify';
 import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -6,6 +7,17 @@ import { join } from 'node:path';
 
 import { reloadConfiguration } from '@/configuration';
 import { handleServerCommand } from './server';
+
+const { question } = vi.hoisted(() => ({
+  question: vi.fn((_prompt: string, answer: (value: string) => void) => answer('n')),
+}));
+
+vi.mock('node:readline', () => ({
+  createInterface: () => {
+    const input = new EventEmitter();
+    return Object.assign(input, { question, close: () => input.emit('close') });
+  },
+}));
 
 function setTtyMode(stdinIsTTY: boolean, stdoutIsTTY: boolean): () => void {
   const stdinDescriptor = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
@@ -47,12 +59,13 @@ describe('happier server add (self-heal from /v1/features capabilities)', () => 
     else process.env.HAPPIER_TAILSCALE_AUTO_PUBLIC_URL = previousEnv.tailscaleAuto;
   });
 
-  it('adopts canonicalServerUrl/webappUrl from the server when the provided server-url is local-only', async () => {
+  it('discovers and saves a local relay without prompts or activation with --yes on a TTY', async () => {
     const app = fastify({ logger: false });
-    const restoreTty = setTtyMode(false, false);
+    const restoreTty = setTtyMode(true, true);
     const home = await mkdtemp(join(tmpdir(), 'happier-server-selfheal-'));
-
-    app.get('/v1/version', async () => ({ version: '0.2.0' }));
+    question.mockClear();
+    const versionProbe = vi.fn(async () => ({ version: '0.2.0' }));
+    app.get('/v1/version', versionProbe);
 
     app.get('/v1/features', async () => {
       return {
@@ -86,10 +99,13 @@ describe('happier server add (self-heal from /v1/features capabilities)', () => 
         'Local',
         '--server-url',
         `http://127.0.0.1:${port}`,
-        '--use',
+        '--yes',
       ]);
 
       const raw = JSON.parse(await readFile(join(home, 'settings.json'), 'utf-8'));
+      expect(question).not.toHaveBeenCalled();
+      expect(versionProbe).not.toHaveBeenCalled();
+      expect(raw?.activeServerId).not.toBe('Local');
       expect(raw?.servers?.Local?.serverUrl).toBe('https://company.example.test');
       expect(raw?.servers?.Local?.localServerUrl).toBe(`http://127.0.0.1:${port}`);
       expect(raw?.servers?.Local?.webappUrl).toBe('https://app.company.example');
