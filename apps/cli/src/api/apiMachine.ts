@@ -154,7 +154,7 @@ import { resolveSessionRpcContent } from '@/session/transport/rpc/sessionRpc';
 import { isV2ChangesSyncEnabled } from '@/api/session/sessionChangesSyncOnConnect';
 import { createMachineSkillHostService, resolveMachineSkillInstallTarget } from '@/prompts/skills/machineInstall/machineSkillHost';
 import { createMachineSkillActionExecutor } from '@/prompts/skills/machineInstall/machineSkillActionExecutor';
-import { createExternalActionMachineRpcExecution, verifyExternalActionExecutionAuthorizationCurrent } from './externalActionExecutionAuthorization';
+import { createExternalActionMachineRpcExecution, verifyExternalActionExecutionAuthorizationCurrent, type ExternalActionMachineRequestSigningKey } from './externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, externalActionTargetsEqualV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readEffectiveSystemJournalAccess, readRefreshedUserServiceGroups } from '@/daemon/service/userManagerGroups';
 import { rejectUnavailableSessionInputV1, PendingActivationRequestedEphemeralV1Schema, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -6210,7 +6210,7 @@ export class ApiMachineClient {
     /** A successful native repair Apply publishes its installed host-key witness to the Home's sealed custody. */
     async publishMachineRepairSetupReceipt(
         body: import('@happier-dev/protocol/machines/managed/repairCredentialV1').MachineRepairSetupReceiptBodyV1,
-        installationPrivateKey: string,
+        installationPrivateKey: ExternalActionMachineRequestSigningKey,
     ): Promise<void> {
         const accountId = readAccountIdFromToken(this.token);
         if (!accountId || body.machineId !== this.machine.id) throw new Error('repair_setup_unavailable');

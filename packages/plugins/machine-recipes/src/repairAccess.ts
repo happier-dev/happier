@@ -52,7 +52,7 @@ const connection = { type: 'object' as const, properties: {
   address: { type: 'string' as const, minLength: 1, pattern: '^[^\\r\\n\\u0000,]+$(?![\\s\\S])' },
 }, required: ['host', 'address'], additionalProperties: false };
 const repairTarget = { type: 'object' as const, properties: {
-  address: { type: 'string' as const, minLength: 1, pattern: '^[^\\s\\r\\n\\u0000,]+$(?![\\s\\S])' },
+  address: { type: 'string' as const, minLength: 1, pattern: '^(?!-)[^\\s\\r\\n\\u0000,@]+$' },
   port: { type: 'integer' as const, minimum: 1, maximum: 65535 },
 }, required: ['address', 'port'], additionalProperties: false };
 const publicKey = { type: 'string' as const,

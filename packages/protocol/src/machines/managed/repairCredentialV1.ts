@@ -3,12 +3,15 @@ import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDig
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { MachineInstallationProofV1Schema } from '../identity/installationIdentity.js';
 
+/** A host/address only: the repair SSH identity is always happier-repair. */
+const MACHINE_REPAIR_SSH_ADDRESS_PATTERN_V1 = '^(?!-)[^\\s\\r\\n\\u0000,@]+$';
+
 /** An installed daemon's settled native SSH witness after the reviewed repair recipe Apply. */
 export const MachineRepairSetupReceiptBodyV1Schema = z.strictObject({
     machineId: z.string().check(z.minLength(1)),
     installationId: z.string().check(z.minLength(1)),
     publicKey: z.string().check(z.regex(/^ssh-ed25519 [A-Za-z0-9+/]+={0,2}$/u)),
-    address: z.string().check(z.minLength(1), z.regex(/^[^\s\r\n\0,]+$/u)),
+    address: z.string().check(z.minLength(1), z.regex(new RegExp(MACHINE_REPAIR_SSH_ADDRESS_PATTERN_V1, 'u'))),
     port: z.number().check(z.int(), z.minimum(1), z.maximum(65535)),
     hostKey: z.string().check(z.regex(/^(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) [A-Za-z0-9+/]+={0,2}$/u)),
 });

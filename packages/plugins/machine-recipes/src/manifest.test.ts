@@ -51,6 +51,25 @@ it('offers repair access only through a locked account and one fixed reboot comm
   ]));
 });
 
+it('accepts a plain repair destination and refuses SSH user or option syntax', () => {
+  const parsed = parsePluginManifest(PLUGIN_MANIFEST);
+  if (!parsed.ok) throw new Error('First-party recipe declaration was refused');
+  const recipe = parsed.manifest.contributes.machineRecipes?.find(entry => entry.id === 'repair-access');
+  if (!recipe) throw new Error('Repair recipe is absent');
+  const validator = compilePluginJsonSchema(recipe.inputSchema);
+  const input = {
+    publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJXmQhNPw7NtvqN7BA5pjk3OmlG6GgD2uXfMWLNa7z5h',
+    repairTarget: { address: 'host.example', port: 22 },
+    administrator: { username: 'operator', host: 'host.example', address: '192.0.2.2' },
+    sshServiceUnit: 'ssh.service',
+  };
+  expect(isValidPluginJsonSchemaValue(validator, input)).toBe(true);
+  expect(isValidPluginJsonSchemaValue(validator, { ...input,
+    repairTarget: { address: 'root@host.example', port: 22 } })).toBe(false);
+  expect(isValidPluginJsonSchemaValue(validator, { ...input,
+    repairTarget: { address: '-oProxyCommand=bad', port: 22 } })).toBe(false);
+});
+
 it('offers Railpack as cold software with one reviewed native archive install', () => {
   const parsed = parsePluginManifest(PLUGIN_MANIFEST);
   if (!parsed.ok) throw new Error('First-party recipe declaration was refused');
