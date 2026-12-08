@@ -6,6 +6,8 @@ import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1 } from '@happier-dev/protocol/c
 import { acquireAccountChangePublicationLocksInTx, markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
 import { eventRouter } from "@/app/events/connectionEventRouter";
 import { afterTx, type Tx } from "@/storage/inTx";
+import { log } from "@/utils/logging/log";
+import { dispatchMachineAccessLossCustody } from "./machineAccessCustody";
 import { contributions, expandMachineIdsWithManagedGuestsInTx, projectMachineRoles, readMachineRoleGraphForMachinesInTx } from './machineRole';
 import { readMachineAudienceAccountIdsForMachinesInTx } from './machineRecipientWork';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -184,11 +186,26 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
     for (const { machineId, revoked, manageLost } of publications) {
         const machine = graph.get(machineId);
         if (!machine) continue;
-        for (const accountId of revoked) {
+        for (const accountId of new Set([...revoked, ...manageLost])) {
             afterTx(tx, () => {
-                // Retire open Machine access (live terminals/streams), and let
-                // new requests/reconnects re-admit at the natural boundary.
-                eventRouter.disconnectMachineAndSessionSockets({ accountId, machineId, sessionBindings: [] });
+                // Retire open Machine access, but retain the admitted Session
+                // publisher until its work ends. New Send/reconnect admits anew.
+                if (revoked.has(accountId)) eventRouter.disconnectMachineAndSessionSockets({ accountId, machineId, sessionBindings: [] });
+                if (!machine.installationId) {
+                    log({ module: "machine-access", level: "warn", machineId, subjectAccountId: accountId,
+                        reason: "installation_unavailable" }, "Requester Session access-loss cleanup remains incomplete: installation unavailable");
+                    return;
+                }
+                void dispatchMachineAccessLossCustody({ machineId, subjectAccountId: accountId,
+                    expectedCustodianAccountId: machine.accountId, expectedInstallationId: machine.installationId,
+                }).then(outcome => {
+                    log({ module: "machine-access", level: outcome.kind === "settled" ? "info" : "warn", machineId,
+                        subjectAccountId: accountId, ...(outcome.kind === "incomplete" ? { reason: outcome.reason } : {}) },
+                        `Requester Session access-loss cleanup ${outcome.kind}`);
+                }).catch(() => {
+                    log({ module: "machine-access", level: "warn", machineId, subjectAccountId: accountId,
+                        reason: "custody_unavailable" }, "Requester Session access-loss cleanup remains incomplete");
+                });
             });
         }
     }

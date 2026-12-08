@@ -9,7 +9,7 @@ export async function admitPairingApproverInTx(tx: Tx, request: Readonly<{
     authLegacySignIn?: true;
 }>): Promise<boolean> {
     try {
-        await acquireAccountSessionOwnerMetadataFenceInTx(tx, request.userId, 'exclusive');
+        await acquireAccountSessionOwnerMetadataFenceInTx(tx, request.userId, 'content');
     } catch (error) {
         if (error instanceof AccountSessionOwnerMetadataFenceAccountNotFoundError) return false;
         throw error;

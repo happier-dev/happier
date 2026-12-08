@@ -1,3 +1,4 @@
+import { admitPairingApproverInTx } from "./pairingApproverCurrentness";
 import { createAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { z } from "zod/mini";
 import * as privacyKit from "privacy-kit";
@@ -469,7 +470,7 @@ export function registerTerminalAuthRequestRoutes(
             response: {
                 200: TerminalApprovalSuccessSchema,
                 400: z.object({ error: z.literal("invalid_provisioning_response") }),
-                401: z.object({ error: z.literal("Invalid public key") }),
+                401: z.object({ error: z.enum(["Invalid public key", "invalid_token"]) }),
                 403: PresentUserRequiredResponseSchema,
                 404: z.object({ error: z.literal("Request not found") }),
                 409: z.strictObject({
@@ -518,6 +519,7 @@ export function registerTerminalAuthRequestRoutes(
             return { status: "success", receipt } as const;
         };
         const outcome = await inTx(async (tx) => {
+            if (!await admitPairingApproverInTx(tx, request)) return { status: "invalid_token" } as const;
             const authRequest = await tx.terminalAuthRequest.findUnique({
                 where: { publicKey: publicKeyHex },
             });
@@ -619,6 +621,7 @@ export function registerTerminalAuthRequestRoutes(
                 : { status: "already_completed" } as const;
         });
 
+        if (outcome.status === "invalid_token") return reply.code(401).send({ error: "invalid_token" });
         if (outcome.status === "success") {
             return reply.send(outcome.receipt);
         }

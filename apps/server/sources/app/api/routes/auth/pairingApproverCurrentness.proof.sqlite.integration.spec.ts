@@ -8,16 +8,23 @@ import { authRoutes } from './authRoutes';
 import { enableAuthentication } from '../../utils/enableAuthentication';
 import { createAppCloseTracker } from '../../testkit/appLifecycle';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { initializeServerIdentityCache } from '@/app/serverIdentity/serverIdentity';
+import { initializeServerIdentityCache, readCachedServerIdentityIdForHotPath } from '@/app/serverIdentity/serverIdentity';
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
 
-function createTestApp() {
+function createTestApp(onAfterAuthenticate?: (request: any) => Promise<void> | void) {
     const app = Fastify({ logger: false });
     app.setValidatorCompiler(validatorCompiler);
     app.setSerializerCompiler(serializerCompiler);
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
     enableAuthentication(typed);
+    if (onAfterAuthenticate) {
+        const realAuthenticate = typed.authenticate;
+        typed.authenticate = async function (request: any, reply: any) {
+            await realAuthenticate.call(this, request, reply);
+            if (!reply.sent) await onAfterAuthenticate(request);
+        };
+    }
     authRoutes(typed);
     return trackApp(typed);
 }
@@ -44,7 +51,7 @@ describe('Finding #12 security-boundary proof: app.authenticate rejects revoked/
             data: { publicKey: `pk-pair-proof-${randomUUID()}`, encryptionMode: 'plain' },
         });
         const token = await auth.createToken(account.id, undefined, {
-            signIn: { none: 'readiness' },
+            signIn: 'new',
             kind: 'account',
             authority: 'present_user',
         });
@@ -102,5 +109,105 @@ describe('Finding #12 security-boundary proof: app.authenticate rejects revoked/
             },
         });
         expect(revokedTerminalApprove.statusCode).toBe(401);
+    });
+
+    it('refuses in-flight /v1/auth/account/response and /v1/auth/response with 401 and creates 0 sign-ins when approver is revoked/rotated after app.authenticate', async () => {
+        const homeServerIdentityId = readCachedServerIdentityIdForHotPath(process.env);
+        expect(homeServerIdentityId).toBeTruthy();
+
+        let revokeApproverOnAuth = false;
+        let targetAccountId = '';
+        const app = createTestApp(async (request) => {
+            if (!revokeApproverOnAuth || request.userId !== targetAccountId) return;
+            revokeApproverOnAuth = false;
+            await db.accountSignIn.deleteMany({ where: { accountId: targetAccountId } });
+            await db.account.update({
+                where: { id: targetAccountId },
+                data: { tokenEpoch: { increment: 1 } },
+            });
+        });
+        await app.ready();
+
+        // 1. /v1/auth/account/response in-flight race
+        {
+            const account = await db.account.create({
+                data: { publicKey: `pk-pair-race-acct-${randomUUID()}`, encryptionMode: 'plain' },
+            });
+            targetAccountId = account.id;
+            const approverToken = await auth.createToken(account.id, undefined, {
+                signIn: 'new',
+                kind: 'account',
+                authority: 'present_user',
+            });
+            const reqKey = randomBytes(32);
+            const reqKeyB64 = reqKey.toString('base64');
+            const reqKeyHex = reqKey.toString('hex');
+            const pairing = await db.authPairingSession.create({
+                data: {
+                    accountId: account.id,
+                    secretHash: randomBytes(32).toString('base64url'),
+                    requestedPublicKey: reqKeyB64,
+                    flow: 'direct_qr',
+                    expiresAt: new Date(Date.now() + 60_000),
+                },
+                select: { id: true },
+            });
+            await db.accountAuthRequest.create({ data: { publicKey: reqKeyHex } });
+
+            revokeApproverOnAuth = true;
+            const response = await app.inject({
+                method: 'POST',
+                url: '/v1/auth/account/response',
+                headers: { authorization: `Bearer ${approverToken}` },
+                payload: {
+                    publicKey: reqKeyB64,
+                    response: Buffer.from(randomBytes(32)).toString('base64'),
+                    pairId: pairing.id,
+                    homeServerIdentityId: homeServerIdentityId!,
+                    responseKind: 'tokenOnly',
+                },
+            });
+            expect(response.statusCode).toBe(401);
+            expect(response.json()).toEqual({ error: 'invalid_token' });
+            expect(await db.accountSignIn.count({ where: { accountId: account.id } })).toBe(0);
+            const persisted = await db.accountAuthRequest.findUnique({ where: { publicKey: reqKeyHex } });
+            expect(persisted?.response).toBeNull();
+            expect(persisted?.tokenEncrypted).toBeNull();
+        }
+
+        // 2. /v1/auth/response in-flight race
+        {
+            const account = await db.account.create({
+                data: { publicKey: `pk-pair-race-term-${randomUUID()}`, encryptionMode: 'plain' },
+            });
+            targetAccountId = account.id;
+            const approverToken = await auth.createToken(account.id, undefined, {
+                signIn: 'new',
+                kind: 'account',
+                authority: 'present_user',
+            });
+            const reqKey = randomBytes(32);
+            const reqKeyB64 = reqKey.toString('base64');
+            const reqKeyHex = reqKey.toString('hex');
+            await db.terminalAuthRequest.create({ data: { publicKey: reqKeyHex } });
+
+            revokeApproverOnAuth = true;
+            const response = await app.inject({
+                method: 'POST',
+                url: '/v1/auth/response',
+                headers: { authorization: `Bearer ${approverToken}` },
+                payload: {
+                    publicKey: reqKeyB64,
+                    response: Buffer.from(randomBytes(32)).toString('base64'),
+                    responseKind: 'tokenOnly',
+                },
+            });
+            expect(response.statusCode).toBe(401);
+            expect(response.json()).toEqual({ error: 'invalid_token' });
+            expect(await db.accountSignIn.count({ where: { accountId: account.id } })).toBe(0);
+            const persisted = await db.terminalAuthRequest.findUnique({ where: { publicKey: reqKeyHex } });
+            expect(persisted?.response).toBeNull();
+            expect(persisted?.responseAccountId).toBeNull();
+        }
     });
 });

@@ -1,3 +1,4 @@
+import { admitPairingApproverInTx } from "./pairingApproverCurrentness";
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod/mini";
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
@@ -297,7 +298,7 @@ export function registerAccountAuthRoutes(app: Fastify): void {
             response: {
                 200: responseSuccessSchema,
                 400: badRequestSchema,
-                401: invalidKeySchema,
+                401: z.union([invalidKeySchema, z.strictObject({ error: z.literal('invalid_token') })]),
                 403: z.union([PresentUserRequiredResponseSchema, provisioningErrorSchema]),
                 404: requestNotFoundSchema,
                 409: provisioningErrorSchema,
@@ -382,6 +383,7 @@ export function registerAccountAuthRoutes(app: Fastify): void {
             return { status: "inconsistent" } as const;
         });
         const outcome = await inTx(async (tx) => {
+            if (!await admitPairingApproverInTx(tx, request)) return { status: "invalid_token" } as const;
             const now = new Date();
             const pairing = await tx.authPairingSession.findFirst({
                 where: {
@@ -510,6 +512,7 @@ export function registerAccountAuthRoutes(app: Fastify): void {
             return classifyCurrentCompletion();
         });
 
+        if (outcome.status === "invalid_token") return reply.code(401).send({ error: "invalid_token" });
         if (outcome.status === "success") {
             return reply.send({ success: true });
         }
