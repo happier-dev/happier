@@ -4,7 +4,7 @@ import { hasMeasuredUsageTokenCategories, hasZeroUsageTokens, resolveUsageTokenC
 import { createUsageSourceCostFacts } from './usageCostFactTotals.js';
 import { reprojectUsageLeadersSteps, usageTimelinePartitionKey, type UsageAnalyticsPricingPartitions } from './usageLeaderProjection.js';
 import { usageCostAggregationBasis } from './usageAggregation.js';
-import { addUsageMoney, subtractUsageMoney, multiplyUsageMoney, divideUsageMoneyByMillion, usageMoneyFromNumber,
+import { addUsageMoney, createUsageMoneyAccumulator, subtractUsageMoney, multiplyUsageMoney, divideUsageMoneyByMillion, usageMoneyFromNumber,
   usageMoneyToNumber, readUsageMoney, withUsageMoney, type ExactUsageMoney } from './usageMoney.js';
 
 import { resolveUsageCostBasis, resolveUsageCostFacts, readUsagePageCostProjectionBasis, usagePageCostProjectionBasis, type UsageCostMode } from './usageCostFacts.js';
