@@ -1,7 +1,6 @@
 import type { NotificationAttachment } from '@happier-dev/plugin-sdk/notifications';
 import { ReportSnapshotV1Schema, type ReportSnapshotV1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { loadSharp } from '@/storage/blob/sharpRuntime';
-import { renderReportSnapshotBody } from '@/app/account/profile/render/publicProfileRenderer.generated.mjs';
 
 export type RenderedReportHtml = Readonly<{
     html: string;
@@ -12,6 +11,7 @@ export type RenderedReportHtml = Readonly<{
 export async function renderReportSnapshotHtml(input: ReportSnapshotV1): Promise<RenderedReportHtml> {
     const snapshot = ReportSnapshotV1Schema.parse(input);
     const chartCid = 'board-report-chart.png';
+    const { renderReportSnapshotBody } = await import('../account/profile/render/publicProfileRenderer.generated.mjs');
     const rendered = renderReportSnapshotBody({ snapshot, chartCid });
     const attachments: NotificationAttachment[] = [];
     if (rendered.chartSvg) {
