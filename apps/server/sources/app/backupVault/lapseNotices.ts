@@ -11,10 +11,10 @@ import { isIdentifiedBackupVaultOrder } from '@/app/billing/polarProductFacts';
 import { readBackupVaultConfig } from '@/app/plans/backupVaultConfig';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
-import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { log } from '@/utils/logging/log';
 import { lapsePurchaseKey, parseBackupVaultLapsePurchase } from './lapsePurchase';
-import { BACKUP_VAULT_GRACE_MS, BACKUP_VAULT_WARNING_MS, backupVaultLapseKey } from './lapseWindow';
+import { BACKUP_VAULT_GRACE_MS, BACKUP_VAULT_WARNING_LEAD_MS, BACKUP_VAULT_WARNING_MS, backupVaultLapseKey } from './lapseWindow';
 
 const logModule = 'backup-vault-notices';
 const source = { kind: 'host', topic: 'backup_vault' } as const;
@@ -32,7 +32,24 @@ const noticeKey = (accountId: string, lapsedAt: string, phase: Phase, channel: C
     `backup-vault.notice.v1:${accountId}:${lapsedAt}:${phase}:${channel}`;
 
 async function rememberSent(key: string, value: string): Promise<void> {
-    await inTx(tx => tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: {} }));
+    await inTx(tx => tx.simpleCache.upsert({ where: { key }, create: { key, value, createdAt: new Date() }, update: {} }));
+}
+
+/** Use the existing per-channel receipts, including notices already sent before the erase guard. */
+export async function readBackupVaultNoticesEraseFloorInTx(tx: Tx, accountId: string, lapsedAt: string): Promise<number | null> {
+    const startInbox = noticeKey(accountId, lapsedAt, 'read_only', 'in_app');
+    const startEmail = noticeKey(accountId, lapsedAt, 'read_only', 'email');
+    const warningInbox = noticeKey(accountId, lapsedAt, 'deletion_warning', 'in_app');
+    const warningEmail = noticeKey(accountId, lapsedAt, 'deletion_warning', 'email');
+    const receipts = await tx.simpleCache.findMany({
+        where: { key: { in: [startInbox, startEmail, warningInbox, warningEmail] } },
+        select: { key: true, createdAt: true },
+    });
+    const sentAt = new Map(receipts.map(row => [row.key, row.createdAt.getTime()]));
+    const inboxAt = sentAt.get(warningInbox);
+    const emailAt = sentAt.get(warningEmail);
+    if (!sentAt.has(startInbox) || !sentAt.has(startEmail) || inboxAt === undefined || emailAt === undefined) return null;
+    return Math.max(inboxAt, emailAt) + BACKUP_VAULT_WARNING_LEAD_MS;
 }
 
 async function readMailRecipient(accountId: string, env: NodeJS.ProcessEnv,
@@ -59,13 +76,13 @@ async function readMailRecipient(accountId: string, env: NodeJS.ProcessEnv,
     return receipt?.email ? normalizeVerifiedEmail(receipt.email) : null;
 }
 
-/** Select unfinished channels across the sweep in one read. Retry only during the grace window. */
+/** Select unfinished channels across the sweep in one read, including late notices. */
 export async function deliverDueBackupVaultLapseNotices(input: NoticeDelivery & Readonly<{ lapses: readonly Lapse[] }>): Promise<void> {
     const now = input.now.getTime();
     const candidates = input.lapses.flatMap(lapse => {
         const lapsedMs = Date.parse(lapse.lapsedAt);
-        const deletionAt = new Date(lapsedMs + BACKUP_VAULT_GRACE_MS);
-        if (!Number.isFinite(lapsedMs) || now < lapsedMs || now >= deletionAt.getTime()) return [];
+        if (!Number.isFinite(lapsedMs) || now < lapsedMs) return [];
+        const deletionAt = new Date(Math.max(lapsedMs + BACKUP_VAULT_GRACE_MS, now + BACKUP_VAULT_WARNING_LEAD_MS));
         const phases: Phase[] = now >= lapsedMs + BACKUP_VAULT_WARNING_MS
             ? ['read_only', 'deletion_warning'] : ['read_only'];
         return [{ ...lapse, deletionAt, phases: phases.map(phase => ({
@@ -105,8 +122,8 @@ async function deliverPendingNotices(
     for (const { phase, artifactKey, pushKey, emailKey } of lapse.phases) {
         const title = phase === 'read_only' ? 'Your Backup Vault is now read-only' : 'Your Backup Vault backups are scheduled for deletion';
         const body = phase === 'read_only'
-            ? `Your Vault subscription has lapsed. Backups are read-only and scheduled for deletion on ${deletionAt.toISOString()}.`
-            : `Your Vault subscription is still inactive. Backups are scheduled for deletion on ${deletionAt.toISOString()}.`;
+            ? `Your Vault subscription has lapsed. New backups are paused and existing backups will be deleted no sooner than ${deletionAt.toISOString()}.`
+            : `Your Vault subscription is still inactive. Backups will be deleted no sooner than ${deletionAt.toISOString()}.`;
         let artifactId = sent.get(artifactKey) ?? null;
         if (!artifactId) {
             try {
@@ -140,7 +157,7 @@ async function deliverPendingNotices(
             try {
                 const recipient = await (recipientRead ??= readMailRecipient(accountId, input.env, input.polar));
                 if (!recipient) {
-                    log({ module: logModule, level: 'warn', reason: 'email_recipient_unavailable' }, 'Vault notice email pending');
+                    if (artifactId) await rememberSent(emailKey, 'no_address');
                     continue;
                 }
                 const result = await (input.mailDelivery ?? createHomeAuthEmailDelivery()).deliver({

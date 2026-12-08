@@ -34,6 +34,23 @@ const env = {
 
 describe('Backup Vault B2 admission', () => {
     let harness: LightSqliteHarness;
+    async function sendLapseNotices(lapsedAt: string, now: Date, mailDelivery: AuthEmailDelivery = {
+        isReady: async () => true,
+        deliver: async () => ({ status: 'sent' }),
+    }): Promise<void> {
+        vi.useFakeTimers({ toFake: ['Date'], now });
+        try {
+            await deliverDueBackupVaultLapseNotices({ lapses: [{ accountId, lapsedAt }], now, env: process.env, mailDelivery });
+        } finally { vi.useRealTimers(); }
+    }
+
+    async function deliverRecordedLapseNotices(): Promise<void> {
+        const { value: lapsedAt } = await db.simpleCache.findUniqueOrThrow({
+            where: { key: `backup-vault.lapsed-at.v1:${accountId}` },
+        });
+        await sendLapseNotices(lapsedAt, new Date(Date.parse(lapsedAt) + 23 * 86_400_000));
+    }
+
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-vault-b2-', initEncrypt: true }); }, 120_000);
     afterAll(async () => { await harness.close(); });
     beforeEach(async () => {
@@ -47,6 +64,7 @@ describe('Backup Vault B2 admission', () => {
             `backup-vault.lapse-purchase.v1:${accountId}`,
             `backup-vault.deleting.v1:${accountId}`,
         ] } } });
+        await db.simpleCache.deleteMany({ where: { key: { startsWith: `backup-vault.notice.v1:${accountId}:` } } });
         await db.accountPushToken.deleteMany({ where: { accountId } });
         await db.accountChange.deleteMany({ where: { accountId } });
         await db.artifact.deleteMany({ where: { accountId } });
@@ -369,13 +387,13 @@ describe('Backup Vault B2 admission', () => {
         } finally { await app.close(); }
         await reconcileBillingForRef(accountId, { env: process.env, polar });
         expect(keys.size).toBe(1);
+        const now = new Date();
         await db.simpleCache.update({ where: { key: `backup-vault.lapsed-at.v1:${accountId}` },
-            data: { value: new Date(Date.now() - 29 * 86_400_000).toISOString() } });
-        expect(await eraseExpiredBackupVaults(process.env, new Date(), polar)).toBe(0);
+            data: { value: new Date(now.getTime() - 30 * 86_400_000).toISOString() } });
+        await deliverRecordedLapseNotices();
+        expect(await eraseExpiredBackupVaults(process.env, new Date(now.getTime() - 86_400_000), polar)).toBe(0);
         expect(objects.size).toBe(1);
-        await db.simpleCache.update({ where: { key: `backup-vault.lapsed-at.v1:${accountId}` },
-            data: { value: new Date(Date.now() - 31 * 86_400_000).toISOString() } });
-        expect(await eraseExpiredBackupVaults(process.env, new Date(), polar)).toBe(1);
+        expect(await eraseExpiredBackupVaults(process.env, now, polar)).toBe(1);
         expect(keys.size).toBe(0);
         expect(objects.size).toBe(0);
     });
@@ -482,20 +500,65 @@ describe('Backup Vault B2 admission', () => {
         expect(listOrdersForRef).toHaveBeenCalledTimes(1);
     });
 
-    it('does not deliver an overdue warning when the Vault reaches expiry', async () => {
-        const lapsedAt = new Date(Date.now() - 30 * 86_400_000).toISOString();
+    it.each([{ warningDay: 23, eraseDay: 30 }, { warningDay: 30, eraseDay: 37 }])(
+        'erases on day $eraseDay after the mail provider accepts the day $warningDay warning', async ({ warningDay, eraseDay }) => {
+        const lapse = new Date('2026-03-01T00:00:00.000Z');
+        const day = (offset: number) => new Date(lapse.getTime() + offset * 86_400_000);
+        const lapsedAt = lapse.toISOString();
         await db.simpleCache.create({ data: { key: `backup-vault.lapsed-at.v1:${accountId}`, value: lapsedAt } });
         const delivered: AuthEmailMessage[] = [];
         const mailDelivery: AuthEmailDelivery = { isReady: async () => true,
             deliver: async message => { delivered.push(message); return { status: 'sent' }; } };
-        await deliverDueBackupVaultLapseNotices({ lapses: [{ accountId, lapsedAt }], now: new Date(), env: process.env, mailDelivery });
-        expect(delivered).toEqual([]);
+        const polar: PolarClient = { listSubscriptionsForRef: async () => [], listOrdersForRef: async () => [] };
+        if (warningDay === 23) await sendLapseNotices(lapsedAt, day(0), mailDelivery);
+        await sendLapseNotices(lapsedAt, day(warningDay), mailDelivery);
+        expect(delivered).toMatchObject([
+            { phase: 'read_only' }, { phase: 'deletion_warning', deletionAt: day(eraseDay) },
+        ]);
+        expect(await db.artifact.count({ where: { accountId } })).toBe(2);
+        if (warningDay === 30) expect(await eraseExpiredBackupVaults(process.env, day(30), polar)).toBe(0);
+        expect(await eraseExpiredBackupVaults(process.env, new Date(day(eraseDay).getTime() - 1), polar)).toBe(0);
+        // Mail delivery can bounce after acceptance. Cleanup requires no delivery confirmation.
+        expect(await eraseExpiredBackupVaults(process.env, day(eraseDay), polar)).toBe(1);
+        expect(delivered).toHaveLength(2);
+    });
+
+    it('delivers both missed notices in-app at day 30 for a Vault owner without an email address', async () => {
+        await db.accountEmail.deleteMany({ where: { accountId } });
+        const now = new Date('2026-05-01T00:00:00.000Z');
+        const lapsedAt = new Date(now.getTime() - 30 * 86_400_000).toISOString();
+        await db.simpleCache.create({ data: { key: `backup-vault.lapsed-at.v1:${accountId}`, value: lapsedAt } });
+        const polar: PolarClient = { listSubscriptionsForRef: async () => [], listOrdersForRef: async () => [] };
+        vi.useFakeTimers({ toFake: ['Date'], now });
+        try {
+            expect(await eraseExpiredBackupVaults(process.env, now, polar)).toBe(0);
+            expect(await db.artifact.count({ where: { accountId } })).toBe(2);
+            expect(await eraseExpiredBackupVaults(process.env, new Date(now.getTime() + 7 * 86_400_000), polar)).toBe(1);
+        } finally { vi.useRealTimers(); }
+    });
+
+    it('holds cleanup when the warning was accepted but the start email failed to send', async () => {
+        const now = new Date('2026-06-01T00:00:00.000Z');
+        const lapsedAt = new Date(now.getTime() - 30 * 86_400_000).toISOString();
+        await db.simpleCache.create({ data: { key: `backup-vault.lapsed-at.v1:${accountId}`, value: lapsedAt } });
+        const mailDelivery: AuthEmailDelivery = {
+            isReady: async () => true,
+            deliver: async message => message.kind === 'backup_vault_lapse_notice' && message.phase === 'read_only'
+                ? { status: 'failed', reason: 'transport_failed', detail: 'Start email rejected before acceptance' }
+                : { status: 'sent' },
+        };
+        await sendLapseNotices(lapsedAt, new Date(now.getTime() - 7 * 86_400_000), mailDelivery);
+        const polar: PolarClient = { listSubscriptionsForRef: async () => [], listOrdersForRef: async () => [] };
+        expect(await eraseExpiredBackupVaultForAccount(accountId, process.env, now, polar)).toBeNull();
+        await sendLapseNotices(lapsedAt, now);
+        expect(await eraseExpiredBackupVaultForAccount(accountId, process.env, now, polar)).toBe(true);
     });
 
     it('does not erase an expired Vault while Polar reports an explicit live Vault product', async () => {
         await markBackupVaultAttached(accountId);
         await db.simpleCache.create({ data: { key: `backup-vault.lapsed-at.v1:${accountId}`,
             value: new Date(Date.now() - 31 * 86_400_000).toISOString() } });
+        await deliverRecordedLapseNotices();
         process.env.POLAR_ACCESS_TOKEN = 'polar_oat_vault_cleanup_test';
         const b2Calls: string[] = [];
         vi.stubGlobal('fetch', vi.fn<typeof fetch>(async input => {
@@ -520,6 +583,7 @@ describe('Backup Vault B2 admission', () => {
         await markBackupVaultAttached(accountId);
         await db.simpleCache.create({ data: { key: `backup-vault.lapsed-at.v1:${accountId}`,
             value: new Date(Date.now() - 31 * 86_400_000).toISOString() } });
+        await deliverRecordedLapseNotices();
         process.env.POLAR_ACCESS_TOKEN = 'polar_oat_vault_cleanup_test';
         vi.stubGlobal('fetch', vi.fn<typeof fetch>(async input => {
             const path = new URL(String(input)).pathname;
@@ -540,6 +604,7 @@ describe('Backup Vault B2 admission', () => {
         await markBackupVaultAttached(accountId);
         await db.simpleCache.create({ data: { key: `backup-vault.lapsed-at.v1:${accountId}`,
             value: new Date(Date.now() - 31 * 86_400_000).toISOString() } });
+        await deliverRecordedLapseNotices();
         await db.simpleCache.create({ data: { key: `backup-vault.lapse-purchase.v1:${accountId}`,
             value: JSON.stringify({ productId, subscriptionId }) } });
         const polar: PolarClient = { listSubscriptionsForRef: async () => [{ id: 'known-vault',
@@ -580,6 +645,7 @@ describe('Backup Vault B2 admission', () => {
         await reconcileBillingForRef(accountId, { env: process.env, polar });
         await db.simpleCache.update({ where: { key: `backup-vault.lapsed-at.v1:${accountId}` },
             data: { value: new Date(Date.now() - 31 * 86_400_000).toISOString() } });
+        await deliverRecordedLapseNotices();
         expect(await eraseExpiredBackupVaults(process.env, new Date(), polar)).toBe(1);
         expect(renewalPublishedDuringCleanup).toBe(false);
         expect(await db.simpleCache.findUnique({ where: { key: `billing.polar-backup-vault.v1:${accountId}` } })).toBeNull();
@@ -608,6 +674,7 @@ describe('Backup Vault B2 admission', () => {
         available = false;
         await db.simpleCache.update({ where: { key: `backup-vault.lapsed-at.v1:${accountId}` },
             data: { value: new Date(Date.now() - 31 * 86_400_000).toISOString() } });
+        await deliverRecordedLapseNotices();
         await expect(reconcileBillingForRef(accountId, { env: process.env, polar }))
             .rejects.toThrow('backup_vault_b2_cancellation_cleanup_pending');
         expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.b2-attached.v1:${accountId}` } })).not.toBeNull();
@@ -621,6 +688,7 @@ describe('Backup Vault B2 admission', () => {
         await markBackupVaultAttached(accountId);
         await db.simpleCache.create({ data: { key: `backup-vault.lapsed-at.v1:${accountId}`,
             value: new Date(Date.now() - 31 * 86_400_000).toISOString() } });
+        await deliverRecordedLapseNotices();
         const unavailableEnv = { ...process.env, HAPPIER_BACKUP_VAULT__B2: '' };
         expect(await eraseExpiredBackupVaultForAccount(accountId, unavailableEnv)).toBe(false);
         expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.b2-attached.v1:${accountId}` } })).not.toBeNull();
@@ -636,6 +704,7 @@ describe('Backup Vault B2 admission', () => {
         await markBackupVaultAttached(accountId);
         await db.simpleCache.create({ data: { key: `backup-vault.lapsed-at.v1:${accountId}`,
             value: new Date(Date.now() - 31 * 86_400_000).toISOString() } });
+        await deliverRecordedLapseNotices();
         let releaseFirst!: () => void;
         const firstRelease = new Promise<void>(resolve => { releaseFirst = resolve; });
         let firstEntered!: () => void;

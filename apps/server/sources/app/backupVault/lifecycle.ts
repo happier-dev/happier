@@ -5,7 +5,7 @@ import { isPossibleActiveBackupVaultSubscription } from '@/app/billing/polarProd
 import { readBackupVaultConfig } from '@/app/plans/backupVaultConfig';
 import { warn } from '@/utils/logging/log';
 import { backupVaultPrefix, openBackupVaultB2, readBackupVaultB2Config } from './b2';
-import { deliverDueBackupVaultLapseNotices } from './lapseNotices';
+import { deliverDueBackupVaultLapseNotices, readBackupVaultNoticesEraseFloorInTx } from './lapseNotices';
 import { lapsePurchaseKey, parseBackupVaultLapsePurchase, type BackupVaultLapsePurchase } from './lapsePurchase';
 import { BACKUP_VAULT_GRACE_MS, backupVaultLapseKey as lapseKey, backupVaultLapseKeyPrefix } from './lapseWindow';
 
@@ -122,6 +122,8 @@ export async function eraseExpiredBackupVaultForAccount(accountId: string, env: 
         if (!lapse || active) return null;
         const lapsedAt = new Date(lapse.value).getTime();
         if (!Number.isFinite(lapsedAt) || now.getTime() < lapsedAt + BACKUP_VAULT_GRACE_MS) return null;
+        const noticeFloor = await readBackupVaultNoticesEraseFloorInTx(tx, accountId, lapse.value);
+        if (noticeFloor === null || now.getTime() < noticeFloor) return null;
         const key = deletingKey(accountId);
         const claim = await tx.simpleCache.upsert({ where: { key }, create: { key, value: claimId },
             update: {}, select: { value: true } });
@@ -176,7 +178,7 @@ export async function eraseExpiredBackupVaults(env: NodeJS.ProcessEnv, now = new
         const lapsedAt = new Date(lapse.value).getTime();
         if (!Number.isFinite(lapsedAt)) continue;
         if (now.getTime() >= lapsedAt + BACKUP_VAULT_GRACE_MS) expired.push(accountId);
-        else dueNotices.push({ accountId, lapsedAt: lapse.value });
+        dueNotices.push({ accountId, lapsedAt: lapse.value });
     }
     try {
         await deliverDueBackupVaultLapseNotices({ lapses: dueNotices, now, env, polar });

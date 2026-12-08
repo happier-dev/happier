@@ -120,7 +120,7 @@ export async function renderAuthEmailV1(message: AuthEmailMessage): Promise<Rend
                     message.phase === "read_only"
                         ? "Your Vault subscription has lapsed. Existing backups remain available to read, but new backups are paused."
                         : "Your Vault subscription is still inactive. Restore it before the deletion date to keep your backups.",
-                    `Your Vault backups are scheduled for deletion on ${formatAuthEmailUtcTimestampV1(message.deletionAt)}.`,
+                    `Your Vault backups will be deleted no sooner than ${formatAuthEmailUtcTimestampV1(message.deletionAt)}.`,
                 ],
                 closing: ["Open Happier to review your Vault subscription and backups."],
             });
