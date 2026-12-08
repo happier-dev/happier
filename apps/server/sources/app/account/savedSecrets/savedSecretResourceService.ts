@@ -1,4 +1,5 @@
 import { isAdmittedSecretUse, type AdmittedSecretUse, type AdmittedDeploymentTargetCheckSecretUse } from "./admittedSecretUse";
+import { recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
 import type { HostedDeploymentExecution } from '@/app/deployments/deploymentService';
 import { type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { formatSharedSavedSecretRefV1, SHARED_SAVED_SECRET_REF_V1_PREFIX } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -1488,6 +1489,13 @@ async function readConsentedHostedWorkerSavedSecretInTx(
         emitHostedWorkerSecretAudit(use, { outcome: admitted.error, ownerAccountId: row.ownerAccountId, revision: row.revision });
         return admitted;
     }
+    await recordHomeAdministrationEventInTx(tx, {
+        actor: { kind: 'account', accountId: use.requesterAccountId },
+        target: { kind: 'account', id: row.ownerAccountId },
+        detail: { action: 'hosted_worker.secret_used', summary: {
+            resourceId: use.resourceId, service: use.service, purpose: use.purpose, jobId: use.jobId,
+        } },
+    });
     emitHostedWorkerSecretAudit(use, { outcome: 'granted', ownerAccountId: row.ownerAccountId, revision: row.revision });
     if (admitted.value.v === 3) return {
         ok: true,

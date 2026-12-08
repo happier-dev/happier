@@ -428,3 +428,14 @@ export async function authorizeHomeGovernanceMutationInTx(
     }
     return { status: "authorized", actor, authority, target };
 }
+
+/** Administration sees the whole trail; an active member sees only use of their own Saved Secrets. */
+export async function authorizeHomeAuditReadInTx(
+    tx: Tx,
+    input: Readonly<{ actorAccountId: string; targetId?: string }>,
+): Promise<'all' | 'own_secret_use' | 'rejected'> {
+    const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
+    if (!actor || !isActiveHomeAccountStatus(actor.status)) return 'rejected';
+    if (resolveHomeGovernanceAuthority(actor).viewAdministration) return 'all';
+    return input.targetId === actor.accountId ? 'own_secret_use' : 'rejected';
+}

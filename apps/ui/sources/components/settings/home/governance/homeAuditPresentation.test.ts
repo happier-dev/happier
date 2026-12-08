@@ -46,6 +46,31 @@ describe('public-profile administration activity', () => {
     });
 });
 
+describe('hosted worker secret activity', () => {
+    it('shows the purpose and service without a credential value', () => {
+        const event = HomeAdministrationEventV1Schema.parse({ ...base, action: 'hosted_worker.secret_used',
+            summary: { resourceId: 'secret-1', service: 'telegram', purpose: 'send_message', jobId: 'job-1' } });
+        expect(presentHomeAuditEvent(event)).toMatchObject({
+            verb: 'homeGovernance.activity.hostedSecretUsed',
+            area: 'homeGovernance.activity.areaSecrets',
+            changes: [],
+        });
+    });
+});
+
+it('shows a confirmed Machine action as controller activity', () => {
+    const event = HomeAdministrationEventV1Schema.parse({ ...base,
+        actor: { kind: 'managed_controller', accountId: null, profile: null },
+        target: { kind: 'machine', id: 'managed-1', profile: null },
+        action: 'machine.infrastructure_action', summary: { operation: 'stop' },
+    });
+    expect(presentHomeAuditEvent(event)).toMatchObject({
+        actor: 'homeGovernance.activity.machineController',
+        verb: 'homeGovernance.activity.infrastructureAction',
+        area: 'homeGovernance.person.machines',
+    });
+});
+
 describe('billing administration activity', () => {
     const billing = (action: string, summary: Record<string, unknown>) =>
         HomeAdministrationEventV1Schema.parse({ ...base, action, summary });

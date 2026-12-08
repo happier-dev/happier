@@ -162,6 +162,8 @@ function actorName(event: HomeAdministrationEventV1, viewer: string | null): str
             return t('homeGovernance.activity.deploymentCommand');
         case 'personal_home_bootstrap':
             return t('homeGovernance.activity.personalHomeSetup');
+        case 'managed_controller':
+            return t('homeGovernance.activity.machineController');
         case 'account':
             return event.actor.profile && event.actor.accountId
                 ? accountInSentence(event.actor.profile, event.actor.accountId, viewer)
@@ -230,6 +232,18 @@ function describe(event: HomeAdministrationEventV1, viewer: string | null, names
                 changes: [change],
             };
         }
+        case 'hosted_worker.secret_used':
+            return {
+                verb: t('homeGovernance.activity.hostedSecretUsed', { service: event.summary.service, purpose: event.summary.purpose }),
+                area: t('homeGovernance.activity.areaSecrets'),
+                changes: [],
+            };
+        case 'machine.infrastructure_action':
+            return {
+                verb: t('homeGovernance.activity.infrastructureAction', { operation: event.summary.operation }),
+                area: t('homeGovernance.person.machines'),
+                changes: [],
+            };
         case 'account.role.set':
             return {
                 verb: t('homeGovernance.activity.changedRole', { target: targetName(event, viewer) }),
@@ -280,6 +294,19 @@ function describe(event: HomeAdministrationEventV1, viewer: string | null, names
                     { label: t('homeGovernance.activity.fieldReason'), from: genericValue(null), to: event.summary.reason },
                     { label: t('homeGovernance.activity.fieldNotice'), from: genericValue(null), to: event.summary.notice },
                 ],
+            };
+        case 'community_index.listing.restricted':
+        case 'community_index.listing.restored':
+        case 'community_index.report.dismissed':
+            return {
+                verb: event.action === 'community_index.listing.restricted'
+                    ? t('homeGovernance.activity.communityListingRestricted', { slug: event.summary.slug })
+                    : event.action === 'community_index.listing.restored'
+                        ? t('homeGovernance.activity.communityListingRestored', { slug: event.summary.slug })
+                        : t('homeGovernance.activity.communityReportDismissed', { slug: event.summary.slug }),
+                area: t('homeGovernance.activity.areaCommunityIndex'),
+                changes: [{ label: t('homeGovernance.activity.fieldReason'),
+                    from: genericValue(null), to: event.summary.reason }],
             };
         case 'account.sign_out_everywhere':
             return {

@@ -71,6 +71,8 @@ describe('retained managed rows across declaration changes', () => {
             value: { ...limaAcquisitionResource(choices, created.machine.id), mounts: [] } };
         await submitManagedAcquire(correlation);
         await reportManagedAcquire({ ...correlation, result: { kind: 'bound', resource } });
+        expect(await db.homeAdministrationEvent.findMany({ where: { action: 'machine.infrastructure_action', targetId: created.machine.id } }))
+            .toEqual([expect.objectContaining({ actorKind: 'managed_controller', targetKind: 'machine', summary: { operation: 'create' } })]);
         const controlId = randomUUID();
         const commonInput = { homeId, managedId: created.machine.id, expectedRevision: 0, when: 'now' as const };
         const control = intent === 'delete'

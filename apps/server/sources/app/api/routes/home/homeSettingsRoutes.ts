@@ -7,7 +7,7 @@ import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCata
 import type { AuthEmailDelivery } from "@/app/auth/email/authEmailDelivery";
 import { readAuthEmailReadinessFacts } from "@/app/auth/email/resolveAuthEmailDelivery";
 import { listHomeAdministrationEventsInTx } from "@/app/home/audit/homeAdministrationEvents";
-import { authorizeHomeGovernanceMutationInTx } from "@/app/home/governance/homeCapabilities";
+import { authorizeHomeAuditReadInTx, authorizeHomeGovernanceMutationInTx } from "@/app/home/governance/homeCapabilities";
 import {
     readHomeSettingsProjectionInTx,
     setHomeSettings,
@@ -144,15 +144,16 @@ export function registerHomeSettingsRoutes(app: Fastify, deps: Readonly<{ authEm
         async (request, reply) => {
             if (request.validationError) return await reply.code(400).send({ error: "invalid_home_input" as const });
             const listing = await inReadSnapshot(async (tx) => {
-                const authorization = await authorizeHomeGovernanceMutationInTx(tx, {
+                const scope = await authorizeHomeAuditReadInTx(tx, {
                     actorAccountId: request.userId,
-                    request: { operation: "view" },
+                    ...(request.body.targetId !== undefined ? { targetId: request.body.targetId } : {}),
                 });
-                if (authorization.status === "rejected") return null;
+                if (scope === 'rejected') return null;
                 return await listHomeAdministrationEventsInTx(tx, {
                     ...(request.body.cursor !== undefined ? { cursor: request.body.cursor } : {}),
                     ...(request.body.limit !== undefined ? { limit: request.body.limit } : {}),
                     ...(request.body.targetId !== undefined ? { targetId: request.body.targetId } : {}),
+                    ...(scope === 'own_secret_use' ? { action: 'hosted_worker.secret_used' as const } : {}),
                 });
             });
             if (!listing) return await reply.code(FORBIDDEN_STATUS).send({ error: "home_governance_forbidden" as const });

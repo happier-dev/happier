@@ -18,11 +18,13 @@ export const HomeAdministrationActorKindV1Schema = lazyZodSchema(() => z.enum([
   'deployment_command',
   /** The managed Personal Home runtime assigning its sole Account as owner. */
   'personal_home_bootstrap',
+  /** The installed Machine controller reporting a native infrastructure effect. */
+  'managed_controller',
 ]));
 export type HomeAdministrationActorKindV1 = z.infer<typeof HomeAdministrationActorKindV1Schema>;
 
 export const HomeAdministrationTargetKindV1Schema = lazyZodSchema(() => z.enum([
-  'account', 'setting', 'identity_provider', 'github_app', 'community_index_listing',
+  'account', 'setting', 'identity_provider', 'github_app', 'community_index_listing', 'machine',
 ]));
 export type HomeAdministrationTargetKindV1 = z.infer<typeof HomeAdministrationTargetKindV1Schema>;
 
@@ -98,6 +100,14 @@ const DETAIL_SHAPES = {
   'home.settings.set': SettingChangeSchema,
   /** A pending restart value went back to what the running server started with (Discard, §3.14 r3). */
   'home.settings.discard': SettingChangeSchema,
+  /** A Home worker opened a consented Saved Secret; the value never enters the event. */
+  'hosted_worker.secret_used': z.strictObject({
+    resourceId: z.string().check(z.minLength(1)),
+    service: z.string().check(z.minLength(1)),
+    purpose: z.string().check(z.minLength(1)),
+    jobId: z.optional(z.string().check(z.minLength(1))),
+  }),
+  'machine.infrastructure_action': z.strictObject({ operation: z.enum(['create', 'start', 'stop', 'suspend', 'resume', 'delete', 'rebuild', 'resize']) }),
   'account.role.set': z.strictObject({ from: HomeRoleV1Schema, to: HomeRoleV1Schema }),
   'account.status.set': z.strictObject({ from: AccountStatusV1Schema, to: AccountStatusV1Schema }),
   'account.delete': z.strictObject({ outcome: z.enum(['deleted', 'disabled_pending_completion']) }),
@@ -161,6 +171,8 @@ export const HomeAdministrationEventV1Schema = lazyZodSchema(() => z.discriminat
   eventOption('home.policy.set'),
   eventOption('home.settings.set'),
   eventOption('home.settings.discard'),
+  eventOption('hosted_worker.secret_used'),
+  eventOption('machine.infrastructure_action'),
   eventOption('account.role.set'),
   eventOption('account.status.set'),
   eventOption('account.delete'),

@@ -919,6 +919,8 @@ it.each(['complete', 'missing-project', 'silent'] as const)('provisions Vercel f
         expect(calls.some(url => new URL(url).pathname === '/v2/sandboxes/sessions/session-1/stop')).toBe(true);
         expect((await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).observation)
             .toMatchObject({ power: 'stopped' });
+        expect((await db.homeAdministrationEvent.findMany({ where: { action: 'machine.infrastructure_action', targetId: row.id } }))
+            .map(event => event.summary)).toEqual(expect.arrayContaining([{ operation: 'create' }, { operation: 'stop' }]));
     } finally { await worker.stop(); }
 });
 

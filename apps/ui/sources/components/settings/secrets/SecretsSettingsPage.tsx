@@ -57,6 +57,8 @@ import { useHappierCollectionIndexView } from '@happier-dev/plugin-ui/presentati
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import type { SavedSecretSourceOption } from '@/sync/api/account/savedSecretCatalogPresentation';
 import { SavedSecretConnectionTest } from './SavedSecretConnectionTest';
+import { useHomeAuditList } from '@/hooks/home/useHomePagedList';
+import { HomeActivityRow } from '@/components/settings/home/governance/HomeAdministrationActivityScreen';
 
 type CorruptOwnerEntry = Extract<SavedSecretCatalogCorruptEntryV1, { relationship: 'owner' }>;
 
@@ -429,9 +431,24 @@ export const SecretsSettingsPage = React.memo(function SecretsSettingsPage(props
                     ))}
                 </ItemGroup>
             ) : null}
+            {props.scope ? <HostedSecretUseActivity scope={props.scope} /> : null}
         </ItemList>
     );
 });
+
+function HostedSecretUseActivity({ scope }: Readonly<{ scope: ServerAccountScope }>) {
+    const audit = useHomeAuditList({ scope, targetId: scope.accountId, enabled: true, lifetime: undefined });
+    const rows = audit.rows.filter((event) => event.action === 'hosted_worker.secret_used');
+    const now = React.useMemo(() => Date.now(), [rows[0]?.id]);
+    if (rows.length === 0 && audit.status === 'ready' && !audit.failure) return null;
+    return (
+        <ItemGroup title={t('homeGovernance.activity.areaSecrets')}>
+            {rows.map((event) => <HomeActivityRow key={event.id} event={event} now={now} viewerAccountId={scope.accountId} />)}
+            {audit.failure ? <SectionButtonRow><RoundButton title={t('common.retry')} size="small" onPress={audit.reload} /></SectionButtonRow> : null}
+            {audit.hasMore ? <SectionButtonRow><RoundButton title={t('homeGovernance.activity.showOlder')} size="small" onPress={audit.loadMore} /></SectionButtonRow> : null}
+        </ItemGroup>
+    );
+}
 
 function AddSecretAction(props: Readonly<{ disabled: boolean; onPress: () => void }>) {
     return (

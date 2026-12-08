@@ -57,7 +57,7 @@ function decodeHomeAuditCursor(cursor: string): HomeAuditCursor | null {
 }
 
 function isActorKind(value: string): value is HomeAdministrationActorKindV1 {
-    return value === "account" || value === "deployment_command" || value === "personal_home_bootstrap";
+    return value === "account" || value === "deployment_command" || value === "personal_home_bootstrap" || value === "managed_controller";
 }
 
 function isTargetKind(value: string): value is HomeAdministrationTargetKindV1 {
@@ -75,7 +75,7 @@ export type HomeAuditListResult =
  */
 export async function listHomeAdministrationEventsInTx(
     tx: Tx,
-    input: Readonly<{ cursor?: string | null; limit?: number; targetId?: string }>,
+    input: Readonly<{ cursor?: string | null; limit?: number; targetId?: string; action?: 'hosted_worker.secret_used' }>,
 ): Promise<HomeAuditListResult> {
     const limit = input.limit ?? HOME_AUDIT_PAGE_LIMIT_DEFAULT_V1;
     const before = input.cursor ? decodeHomeAuditCursor(input.cursor) : null;
@@ -84,6 +84,7 @@ export async function listHomeAdministrationEventsInTx(
     const rows = await tx.homeAdministrationEvent.findMany({
         where: {
             ...(input.targetId !== undefined ? { targetId: input.targetId } : {}),
+            ...(input.action !== undefined ? { action: input.action } : {}),
             ...(before
                 ? {
                     OR: [

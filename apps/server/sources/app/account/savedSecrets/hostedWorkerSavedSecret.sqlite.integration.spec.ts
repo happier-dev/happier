@@ -701,5 +701,13 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         expect(serialized).not.toContain("do-not-read-me");
         expect(serialized).toContain("connection-worker-1");
         expect(serialized).toContain("plugin_webhook_endpoint");
+
+        const durableUses = await db.homeAdministrationEvent.findMany({
+            where: { action: 'hosted_worker.secret_used', targetId: owner.id },
+            select: { summary: true },
+        });
+        expect(durableUses.length).toBeGreaterThan(0);
+        expect(JSON.stringify(durableUses)).not.toContain('super-secret-bot-token');
+        expect(JSON.stringify(durableUses)).not.toContain('do-not-read-me');
     });
 });

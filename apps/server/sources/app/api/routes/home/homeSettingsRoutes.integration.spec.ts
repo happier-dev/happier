@@ -524,6 +524,30 @@ describe("Home settings routes", () => {
         const app = createTestApp();
         const owner = await createAccount("owner");
         const member = await createAccount("member");
+    it('lets a secret owner read only their own hosted-use events', async () => {
+        const app = createTestApp();
+        const owner = await createAccount('owner');
+        const member = await createAccount('member');
+        const other = await createAccount('member');
+        await db.homeAdministrationEvent.createMany({ data: [
+            { actorKind: 'account', actorAccountId: owner.accountId, action: 'hosted_worker.secret_used',
+                targetKind: 'account', targetId: member.accountId,
+                summary: { resourceId: 'secret-1', service: 'telegram', purpose: 'send_message' } },
+            { actorKind: 'account', actorAccountId: owner.accountId, action: 'hosted_worker.secret_used',
+                targetKind: 'account', targetId: other.accountId,
+                summary: { resourceId: 'secret-2', service: 'telegram', purpose: 'send_message' } },
+            { actorKind: 'account', actorAccountId: owner.accountId, action: 'account.role.set',
+                targetKind: 'account', targetId: member.accountId,
+                summary: { from: 'member', to: 'admin' } },
+        ] });
+        const own = await post(app, '/v1/home/audit/list', member.token, { targetId: member.accountId });
+        expect(own.statusCode).toBe(200);
+        expect(own.json().items).toEqual([expect.objectContaining({ action: 'hosted_worker.secret_used',
+            summary: expect.objectContaining({ resourceId: 'secret-1' }) })]);
+        expect((await post(app, '/v1/home/audit/list', member.token, { targetId: other.accountId })).statusCode).toBe(403);
+        expect((await post(app, '/v1/home/audit/list', member.token, {})).statusCode).toBe(403);
+    });
+
 
         expect((await post(app, "/v1/home/accounts/role/set", owner.token, { accountId: member.accountId, homeRole: "admin" })).statusCode).toBe(200);
         const audit = await post(app, "/v1/home/audit/list", owner.token, { targetId: member.accountId });

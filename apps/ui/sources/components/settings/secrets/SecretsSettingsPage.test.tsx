@@ -9,6 +9,8 @@ import { act } from 'react-test-renderer';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
 import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { homeAdministrationEventFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { sealSecretsDeep } from '@/sync/encryption/secretSettings';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { applySavedSecretCatalogPage, beginSavedSecretCatalogLoad, invalidateSavedSecretCatalog,
@@ -93,7 +95,11 @@ function basePageProps(overrides: Partial<SecretsSettingsPageProps> = {}): Secre
 }
 
 async function renderPage(overrides: Partial<SecretsSettingsPageProps> = {}, accountId?: string) {
-    const props = basePageProps(overrides);
+    let props = basePageProps(overrides);
+    if (props.scope && !getServerProfileById(props.scope.serverId)) {
+        const serverId = await homeHarness.addHome({ name: 'Secrets test Home', serverUrl: 'https://secrets-test-home.test', accountId: props.scope.accountId });
+        props = { ...props, scope: { ...props.scope, serverId } };
+    }
     const screen = await renderScreen(
         <InjectedAuthProvider credentials={accountId ? { token: createAccountTokenForTests(accountId) } : null}>
             <SecretsSettingsPage {...props} />
@@ -101,6 +107,19 @@ async function renderPage(overrides: Partial<SecretsSettingsPageProps> = {}, acc
     );
     return { screen, props };
 }
+
+it('shows hosted use of this Account’s secrets on the Secrets page', async () => {
+    const accountId = 'secret-owner';
+    const serverId = await homeHarness.addHome({ name: 'Secrets Home', serverUrl: 'https://secret-audit.test', accountId });
+    homeHarness.answer(serverId, '/v1/home/audit/list', { body: { items: [homeAdministrationEventFixture({
+        id: 'hosted-use-1', action: 'hosted_worker.secret_used',
+        target: { kind: 'account', id: accountId, profile: null },
+        summary: { resourceId: 'secret-1', service: 'telegram', purpose: 'send_message' },
+    })], nextCursor: null } });
+    const { screen } = await renderPage({ scope: { serverId, accountId } as never }, accountId);
+    await vi.waitFor(() => expect(screen.findByTestId('home-activity-row:hosted-use-1')).toBeTruthy());
+    expect(homeHarness.requestsFor('/v1/home/audit/list').at(-1)?.input).toEqual({ targetId: accountId });
+});
 
 describe('SecretUsedBySection', () => {
     const rowsOf = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.findAllByType(Item).filter((node) => node.props.testID === 'used-by:row');

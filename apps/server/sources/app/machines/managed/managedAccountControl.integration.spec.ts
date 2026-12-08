@@ -107,7 +107,11 @@ describe('Account-owned managed control without a controller', () => {
         await db.machine.update({ where: { id: test.guest.id }, data: { active: machineActive, lastActiveAt: new Date() } });
         await db.managedMachine.update({ where: { id: test.row.id }, data: {
             enrolledMachineId: test.guest.id, desired: 'stop', desiredWhen: 'now',
-            admittedInput: { enrollmentAccountId: test.owner.id, submittedEffect: {
+            admittedInput: { enrollmentAccountId: test.owner.id, currentAdmission: {
+                kind: 'control', actorAccountId: test.other.id,
+                request: { action: 'machines.managed.power.set', requestId,
+                    input: { homeId, managedId: test.row.id, expectedRevision: test.row.intentRevision, when: 'now', intent: 'stop' } },
+            }, submittedEffect: {
                 homeId, managedId: test.row.id, expectedIntentRevision: test.row.intentRevision,
                 requestId, intent: 'stop', controller,
             } },
@@ -118,6 +122,9 @@ describe('Account-owned managed control without a controller', () => {
             result: { kind: 'confirmed' }, observation: { observedAt: Date.now(), availability: 'present', power: 'stopped' } });
 
         expect(reported.machine.observation).toMatchObject({ availability: 'present', power: 'stopped' });
+        expect(await db.homeAdministrationEvent.findMany({ where: { action: 'machine.infrastructure_action', targetId: test.row.id } }))
+            .toEqual([expect.objectContaining({ actorKind: 'account', actorAccountId: test.other.id,
+                targetKind: 'machine', summary: { operation: 'stop' } })]);
         expect(await db.machine.findUniqueOrThrow({ where: { id: test.guest.id }, select: { active: true } })).toEqual({ active: false });
         expect(await activeGuestPublishers()).toBe(0);
         expect(await db.session.findUniqueOrThrow({ where: { id: controllerSessionId }, select: { active: true } }))
@@ -158,6 +165,8 @@ describe('Account-owned managed control without a controller', () => {
             result: { kind: 'confirmed' }, observation: { observedAt: now + 1, availability: 'absent' } } as const;
         const reported = await reportManagedIntent(report);
         expect(reported.machine.allocation).toBe('confirmed-absent');
+        expect(await db.homeAdministrationEvent.findMany({ where: { action: 'machine.infrastructure_action', targetId: test.row.id } }))
+            .toEqual([expect.objectContaining({ targetKind: 'machine', summary: { operation: 'delete' } })]);
         for (const id of [active, disconnected, waiting, archived]) {
             expect(await db.session.findUniqueOrThrow({ where: { id }, include: { turns: true } }))
                 .toMatchObject({ active: false, latestTurnStatus: 'cancelled',
