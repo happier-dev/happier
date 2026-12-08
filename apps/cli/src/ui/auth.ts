@@ -503,7 +503,7 @@ async function waitForAuthentication(
 ): Promise<Credentials | null> {
     const waitTimeoutMs = resolveTerminalAuthWaitTimeoutMs();
     if (waitTimeoutMs !== null) {
-        console.log(chalk.gray(`This terminal will wait up to ${waitTimeoutMs / 1000} seconds for approval.`));
+        console.log(chalk.gray(`This terminal's approval wait timeout is set to ${waitTimeoutMs / 1000} seconds.`));
     }
     const steps = createStepPrinter({ appearance });
     // The wait is one step: it ends as ✓ Approved, or as x/! with what happened and what to do next.
