@@ -239,14 +239,15 @@ import { defineMachineProvisionerSchemas, defineMachineProvisionerReconciliation
     MachineProvisionerBootstrapCarrierV1Schema, MachineProvisionerObservationV1Schema, MachineProvisionerPowerResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 
 import { registerExternalActionRoutes } from "./registerExternalActionRoutes";
-import { executeExternalAction } from '../../../../../../cli/src/daemon/externalActions/executeExternalAction';
+import { executeExternalAction, type PrepareExternalActionRequesterAccountContext } from '../../../../../../cli/src/daemon/externalActions/executeExternalAction';
 import { createHarness as createInstalledProjectApprovalHarness, resetFilesystemApprovalSocketBoundary } from '../../../../../../cli/src/daemon/externalActions/executeExternalAction.filesystemApprovals.testkit';
 import { createAccountServerWorkspaceWorkerPreferenceClient } from '../../../../../../cli/src/api/workspaces/workspaceWorkerPreferences';
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
 import { ACTION_OPERATION_RPC_METHODS_V2, ACTION_OPERATION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/operations/methodsV1';
 import { createDaemonExternalActionTargetResolver } from '../../../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createCliActionExecutorFromCredentials } from '../../../../../../cli/src/session/actions/createCliActionExecutorFromCredentials';
-import { resolveExternalActionRootInvocationAuthority, verifyExternalActionExecutionAuthorizationCurrent } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
+import { dispatchOriginalAccountAction, resolveExternalActionRootInvocationAuthority, verifyExternalActionExecutionAuthorizationCurrent } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
+import { registerMachineUsageSourceRpcHandlers } from '../../../../../../cli/src/api/machine/rpcHandlers.usageSources';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { registerSessionArchiveRoutes } from '@/app/api/routes/session/registerSessionArchiveRoutes';
@@ -8755,8 +8756,15 @@ describe("external Action execution authorization", () => {
         const keyPath = '/v1/kv/' + encodeURIComponent(buildUsageSourceDismissalsKvKey(machineId));
         const phases: Array<{ path: string; root: string | undefined; effect: string | undefined; bearer: boolean }> = [];
         const roots = new Map<string, string>();
+        const sourceAdmissions: string[] = [];
+        const forwarded: string[] = [];
+        const sourceReads: Array<string | undefined> = [];
         const presence = createSessionPublisherPresence();
-        const { app } = await createApp(fixture.team.id, false, async () => machineId, undefined, false, routes => {
+        let dispatch: ExternalActionDaemonDispatcher | undefined;
+        const { app } = await createApp(fixture.team.id, false, async () => machineId, (request, options) => {
+            if (!dispatch) throw new Error('Sources receiver is unavailable');
+            return dispatch(request, options);
+        }, false, routes => {
             registerAutomationActionIndexRoutes(routes);
             // Capture Home's verified Action after it decodes the body-framed signed requests.
             routes.addHook('onResponse', async (request: FastifyRequest) => {
@@ -8803,6 +8811,33 @@ describe("external Action execution authorization", () => {
             externalActionMachineInstallationId: installationId,
             actionsSettingsProvider: { getActionsSettings: () => actionsSettings },
             pluginActionExecutionOwner: 'current_process' });
+        const prepareRequester: PrepareExternalActionRequesterAccountContext = request =>
+            runWithServerHttpBaseUrl(serverHttpBaseUrl, () => prepareRequesterAccountActionContext({
+                ...request, purpose: request.purpose ?? { kind: 'external_action' },
+                machineId, installationId, installationPrivateKey: fixture.keyPair.secretKey,
+                serverId, serverIdentityId: homeId, serverHttpBaseUrl, ownCredentials: credentials,
+                isCurrent: async () => !request.signal?.aborted, createExecutor: makeExecutor,
+            }));
+        dispatch = createExternalActionDaemonDispatcher({ io, sessionPublisherPresence: presence,
+            forwardRpc: async ({ callParams, machineAdmission }) => {
+                // Substitute the HTTP relay's daemon network hop. The native source read uses the live socket below.
+                const request = callParams as ExternalActionDaemonDispatchRequest;
+                forwarded.push(request.actionId);
+                const result = await executeExternalAction({ actionId: request.actionId, envelope: request.envelope,
+                    principal: request.principal, executionAuthorization: request.executionAuthorization,
+                    currentMachineId: machineId, currentInstallationId: installationId, currentAccountId: fixture.account.id,
+                    currentServerId: serverId, currentServerHttpBaseUrl: serverHttpBaseUrl,
+                    externalActionMachineRequestPrivateKey: fixture.keyPair.secretKey,
+                    ...(machineAdmission ? { machineAdmission } : {}),
+                    verifyExecutionAuthorization: proof => verifyExternalActionExecutionAuthorizationCurrent({ ...proof,
+                        privateKey: fixture.keyPair.secretKey, installationId, serverHttpBaseUrl }),
+                    resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: serverHttpBaseUrl }),
+                    prepareRequesterAccountContext: prepareRequester,
+                    executor: makeExecutor(),
+                });
+                if (result.kind !== 'response') throw new Error(`Sources relay refused: ${JSON.stringify(result)}`);
+                return { ok: true, result: createExternalActionDaemonDispatchResponse(result.prepared) };
+            } });
         const rpcAdmission: string[] = [];
         const manager = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId,
             encryptionMode: 'plain', logger: (message, diagnostic) => {
@@ -8817,16 +8852,19 @@ describe("external Action execution authorization", () => {
                 verifyMachineAdmission: input => verifyMachineRpcAdmissionCurrent({ ...input, privateKey: fixture.keyPair.secretKey,
                     daemonToken: token, serverHttpBaseUrl }),
             }, source),
-            prepareRequesterAccountContext: request => runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
-                prepareRequesterAccountActionContext({ ...request, purpose: request.purpose ?? { kind: 'external_action' },
-                    machineId, installationId, installationPrivateKey: fixture.keyPair.secretKey,
-                    serverId, serverIdentityId: homeId, serverHttpBaseUrl, ownCredentials: credentials,
-                    isCurrent: async () => !request.signal?.aborted, createExecutor: makeExecutor,
-                })),
+            prepareRequesterAccountContext: prepareRequester,
         });
-        // The installed Machine emits a stable inventory. Its codec, registration and signed relay are real.
-        manager.registerHandler('usage.sources.discover', async () => ({ sources: [source] }));
-        manager.registerHandler('usage.sources.get', async () => ({ sources: [source] }));
+        // The installed Machine reads a fixed collector inventory through the native custody handler.
+        const unexpectedMutation = async (): Promise<never> => { throw new Error('unexpected collector mutation'); };
+        registerMachineUsageSourceRpcHandlers({ rpcHandlerManager: manager, serverId, machineId, installationId,
+            custodianAccountId: fixture.account.id, service: {
+                discover: async () => [source],
+                get: async sourceId => {
+                    sourceReads.push(sourceId);
+                    return sourceId === undefined || sourceId === source.sourceId ? [source] : [];
+                },
+                setConsent: unexpectedMutation, stop: unexpectedMutation, setRoot: unexpectedMutation, deleteHistory: unexpectedMutation,
+            } });
         const machine = connectSocket(serverHttpBaseUrl, { path: '/v1/updates', transports: ['websocket'], autoConnect: false,
             reconnection: false, auth: { token, clientType: 'machine-scoped', machineId, installationId,
                 installationPublicKey: encodeRpcBase64(fixture.keyPair.publicKey, 'base64url'),
@@ -8847,6 +8885,7 @@ describe("external Action execution authorization", () => {
                 const execute = createDaemonSessionAccountActionExecutor({ credentials, token, serverId,
                     serverHttpBaseUrl, machineId,
                     prepareExternalActionAuthorization: async ({ operation, sessionActionOrigin, isCallerCurrent }) => {
+                        sourceAdmissions.push(operation.actionId);
                         const authorization = await prepareExternalActionRequesterAccountAuthorization({ actionId: operation.actionId,
                             input: operation.input, requestId: operation.requestId, target, machineId,
                             sourceMachineId: machineId, accountId: fixture.account.id, accountEncryptionMode: 'plain',
@@ -8876,8 +8915,12 @@ describe("external Action execution authorization", () => {
                 expect(initial, JSON.stringify({ result: initial, phases, rpcAdmission })).toMatchObject({
                     ok: true, result: { sources: [], summary: { sourceCount: 1 } },
                 });
+                const admissionStart = sourceAdmissions.length;
+                const sessionReadStart = sourceReads.length;
                 const dismissed = await invoke('usage.sources.dismiss', input);
                 expect(dismissed, JSON.stringify({ result: dismissed, phases, rpcAdmission })).toMatchObject({ ok: true, result: { status: 'dismissed' } });
+                expect(sourceAdmissions.slice(admissionStart)).toEqual(['usage.sources.dismiss']);
+                expect(sourceReads.slice(sessionReadStart)).toEqual([source.sourceId]);
                 const inventory = await invoke('usage.sources.get', address);
                 expect(inventory, JSON.stringify(inventory)).toMatchObject({
                     ok: true, result: { sources: [], summary: { sourceCount: 0, dismissedSourceIds: [source.sourceId] } },
@@ -8899,6 +8942,26 @@ describe("external Action execution authorization", () => {
                 expect(reads.every(phase => phase.root === phase.effect && !phase.bearer)).toBe(true);
                 expect(phases).toContainEqual({ path: '/v1/account/encryption/currentness',
                     root: 'usage.sources.dismiss', effect: 'usage.sources.dismiss', bearer: false });
+
+                const dismissOverHttp = (requesterCredentials: typeof credentials) => dispatchOriginalAccountAction({
+                    actionId: 'usage.sources.dismiss', input, target, requestId: crypto.randomUUID(),
+                    credentials: requesterCredentials, serverHttpBaseUrl, serverIdentityId: homeId, authority: 'account_automation',
+                });
+                const anotherPerson = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+                const foreignToken = await auth.createToken(anotherPerson.id, undefined,
+                    { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+                expect(await dismissOverHttp({ token: foreignToken, encryption: null })).toMatchObject({ ok: false });
+                expect(forwarded).toEqual([]);
+                expect(await invoke('usage.sources.discover', address)).toMatchObject({ ok: true, result: { summary: { sourceCount: 1 } } });
+
+                const httpReadStart = sourceReads.length;
+                const httpDismiss = await dismissOverHttp(credentials);
+                expect(httpDismiss, JSON.stringify({ result: httpDismiss, forwarded, rpcAdmission })).toMatchObject({ ok: true, result: { status: 'dismissed' } });
+                expect(forwarded).toEqual(['usage.sources.dismiss']);
+                expect(sourceReads.slice(httpReadStart)).toEqual([source.sourceId]);
+                expect(await invoke('usage.sources.get', address)).toMatchObject({ ok: true, result: {
+                    summary: { sourceCount: 0, dismissedSourceIds: [source.sourceId] },
+                } });
 
                 const otherKeyPath = '/v1/kv/' + encodeURIComponent('workspace:unrelated');
                 for (const actionId of ['usage.sources.discover', 'usage.sources.get', 'usage.sources.dismiss']) {

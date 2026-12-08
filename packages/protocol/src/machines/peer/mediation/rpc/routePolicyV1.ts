@@ -19,7 +19,7 @@ export { readSessionAgentReadinessChildActionV1 } from '../../../managed/actionI
 import type { ExternalActionExecutionAuthorizationV1, ReviewedActionChildHttpProofV1 } from '../../../../actions/externalActionApi.js';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '../../../../actions/projectActionIdsV1.js';
 import { PROJECT_DEFINITION_ACTION_RPC_METHODS_V1 } from '../../../../actions/projectDefinitionActionIdsV1.js';
-import { USAGE_SOURCE_ACTION_IDS } from '../../../../usage/usageSourcesActionIdsV1.js';
+import { USAGE_SOURCE_ACTION_IDS, USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID } from '../../../../usage/usageSourcesActionIdsV1.js';
 import { LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS } from '../../../../local/services/actionIdsV1.js';
 import { ACTION_INVOKE_ACTION_ID_V1, isExecutionRunStartActionIdV1, isMachineAgentInventoryReadActionIdV1, isWorkspaceSyncRelationshipWriteActionId, readMachineAgentSignInOperationV1, WORKSPACE_SYNC_RELATIONSHIP_CONTROL_ACTION_RPC_METHODS, type WorkflowActionIdV1 } from '../../../../actions/actionIds.js';
 import { MACHINE_AGENT_INSTALL_LIST_ACTION_ID_V1, type ActionId } from '../../../../actions/actionIds.js';
@@ -1231,6 +1231,13 @@ export function resolveMachineRpcExternalActionEffectV1(method: string,
   }
   if (binding && method === readSessionOperationGetRpcMethodV1(binding.actionId, binding.sessionActionOrigin)) {
     return binding.actionId;
+  }
+  if (binding?.actionId === USAGE_SOURCE_DISMISS_ACTION_ID) {
+    // Dismiss's eligibility read stays inside the requester’s exact Machine admission.
+    return method === USAGE_SOURCE_GET_ACTION_ID && binding.accountId === binding.custodianAccountId
+      && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
+      && (!selectedTarget || selectedTarget.machineId === binding.machineId && selectedTarget.installationId === binding.installationId)
+      ? binding.actionId : null;
   }
   if (binding && isProviderActionIdV1(binding.actionId)) {
     // These foreign roots run at the requester-catalog receiver, never as a custodian RPC.

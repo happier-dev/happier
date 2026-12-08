@@ -3371,6 +3371,8 @@ function isUsageSourceDismissalsHttpPurpose(verified: VerifiedExternalActionExec
     if (verified.effectActionId !== binding.actionId || binding.accountId !== binding.custodianAccountId) return false;
     if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
     const dismiss = binding.actionId === USAGE_SOURCE_DISMISS_ACTION_ID;
+    if (dismiss && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
+        && isExactExecutionMachineLookup(binding.machineId, proof)) return true;
     const method = proof.method.toUpperCase();
     if (dismiss && method === 'POST' && proof.path === '/v1/kv') {
         const mutation = KvMutationRequestSchema.safeParse(proof.body);

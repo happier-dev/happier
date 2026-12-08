@@ -1,5 +1,3 @@
-import { randomUUID } from 'node:crypto';
-import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID } from '@happier-dev/protocol/usage/usageSources';
 import type { UsageSourceActionRequest } from '@happier-dev/protocol/actions/executor/usageSourceActions';
 import { createUsageSourceActionPort } from '@happier-dev/protocol/actions/executor/usageSourceActions';
 import { readMachineDeploymentReferencesV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
@@ -655,15 +653,15 @@ export function createCliMachineResourceActionDeps(
       }));
     },
   
-    usageSourceAction: async (request, context) => {
-      const denied = await projectHomeAdmission(request.input.serverId, context);
+    usageSourceAction: async (action, context) => {
+      const denied = await projectHomeAdmission(action.input.serverId, context);
       if (denied) return executionRunActionFailure('server_target_mismatch');
       const { credentials } = params;
       return createUsageSourceActionPort({
-        serverId: request.input.serverId,
+        serverId: action.input.serverId,
         assertCurrent: async context => {
           context.signal?.throwIfAborted();
-          const denied = await projectHomeAdmission(request.input.serverId, context);
+          const denied = await projectHomeAdmission(action.input.serverId, context);
           if (denied) throw Object.assign(new Error('server_target_mismatch'), { code: 'server_target_mismatch' });
           if (params.isCredentialCurrent && !await params.isCredentialCurrent()
             || params.savedSecretOperationContext && !await params.savedSecretOperationContext.isCurrent()) {
@@ -672,27 +670,16 @@ export function createCliMachineResourceActionDeps(
           context.signal?.throwIfAborted();
         },
         ...(usageSourceDismissalTransport ? {
-          dismissalTransport: (key, context) => usageSourceDismissalTransport(key, request, context),
+          dismissalTransport: (key, context) => usageSourceDismissalTransport(key, action, context),
         } : {}),
         rpc: async (request, context) => {
-          const binding = context.externalActionExecutionAuthorization?.binding;
-          if (request.actionId === USAGE_SOURCE_GET_ACTION_ID && binding?.actionId === USAGE_SOURCE_DISMISS_ACTION_ID
-            && binding.sessionActionOrigin) {
-            const executeRead = context.executeOrdinaryChildAction;
-            if (!executeRead) return executionRunActionFailure('requester_account_context_unavailable');
-            const result = await executeRead(request.actionId, request.input, {
-              externalActionTarget: { kind: 'machine', machineId: request.input.machineId },
-              actionRequestId: randomUUID(), ...(context.signal ? { signal: context.signal } : {}),
-            });
-            return result.ok ? result.result : result;
-          }
           if (!credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
           const call = () => callMachineAction({ machineId: request.input.machineId, serverId: request.input.serverId,
             method: request.actionId, request: request.input, authority: context.authority, authorization: context.rpcSessionAuthorization,
-            context, effectActionId: request.actionId, exactMachine: true, ...(context.signal ? { signal: context.signal } : {}) });
+            context, effectActionId: action.actionId, exactMachine: true, ...(context.signal ? { signal: context.signal } : {}) });
           return await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, call) : call());
         },
-      })(request, { ...context, serverId: request.input.serverId });
+      })(action, { ...context, serverId: action.input.serverId });
     },
   };
 }

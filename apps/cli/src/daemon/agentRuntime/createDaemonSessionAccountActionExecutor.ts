@@ -15,7 +15,6 @@ import { workflowActionAddressesRepositoryV1 } from '@happier-dev/protocol/workf
 import { isWorkspaceSyncStopAction, prepareWorkspaceSyncStopPlacement } from '@/workspaces/sync/resolveWorkspaceSyncStopController';
 import { TELEMETRY_COSTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID } from '@happier-dev/protocol/usage/usageSources';
 import { isUsageAppCallsReadParentActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { MACHINE_ACTIVITY_LIST_ACTION_ID } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { readPluginActionExecutionReference } from '@/session/actions/createDaemonPluginActionExecutor';
@@ -700,14 +699,11 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
             ...(operation.executionRun ? { executionRun: operation.executionRun } : {}) }, authority, undefined, target.machineId);
         },
       } : {}),
-      ...(operation.actionId === USAGE_SOURCE_DISMISS_ACTION_ID
-        || operation.actionId === DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 ? {
+      ...(operation.actionId === DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1 ? {
         executeOrdinaryChildAction: (actionId, input, options) => {
           const parsed = StrictJsonValueSchema.safeParse(input);
           const target = options?.externalActionTarget;
-          const child = operation.actionId === DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1
-            ? DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 : USAGE_SOURCE_GET_ACTION_ID;
-          if (actionId !== child || !parsed.success || !options?.actionRequestId || target?.kind !== 'machine') {
+          if (actionId !== DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 || !parsed.success || !options?.actionRequestId || target?.kind !== 'machine') {
             return Promise.resolve({ ok: false as const, errorCode: 'invalid_action_input', error: 'invalid_action_input' });
           }
           // Each installed operation uses its own Machine proof and the original Session witness.

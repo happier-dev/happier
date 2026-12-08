@@ -174,6 +174,7 @@ export function createCliMachineActionTransport(
       ...ACTION_ID_FAMILIES_V1.machine_storage,
       ...ACTION_ID_FAMILIES_V1.machine_guard,
       ...ACTION_ID_FAMILIES_V1.machine_reboot,
+      ...ACTION_ID_FAMILIES_V1.usage_sources,
     ].flatMap(actionId => {
       const method = getActionSpec(actionId).bindings?.rpcMethod;
       return method ? [method] : [];
