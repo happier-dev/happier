@@ -1446,12 +1446,6 @@ export class AcpBackend implements AgentBackend {
   }
 
   /**
-   * The runtime decides whether a turn the provider answered continues with one more prompt to the
-   * same session (a transient provider failure after the model had already answered). The turn stays
-   * open while the decision runs and while the continuation is answered, like an outstanding steer;
-   * the continuation's own answer is decided again, so the decider owns the budget.
-   */
-  /**
    * A host turn owns the session from the moment it begins, before its prompt is sent: work the agent
    * resumes on its own meanwhile waits for that prompt (which absorbs it) instead of taking its place.
    */
@@ -1459,6 +1453,12 @@ export class AcpBackend implements AgentBackend {
     this.isHostTurnStartPending = isPending;
   }
 
+  /**
+   * The runtime decides whether a turn the provider answered continues with one more prompt to the
+   * same session (a transient provider failure after the model had already answered). The turn stays
+   * open while the decision runs and while the continuation is answered, like an outstanding steer;
+   * the continuation's own answer is decided again, so the decider owns the budget.
+   */
   setFailedTurnContinuation(decide: AcpFailedTurnContinuationDecider): void {
     this.failedTurnContinuation = decide;
   }
