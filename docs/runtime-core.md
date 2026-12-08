@@ -2818,9 +2818,10 @@ There is
 no new registry, guessed socket or second selector. Exact bindings remain exact
 and unrelated engines remain concurrent with those exact effects. The producer
 rechecks recipe coverage before the root setup stage; a change outside the
-retained scope returns `plan_changed`, never expands custody. Script effects
-retain their actual execution-environment check and conservative engine-wide
-default when `setupScriptAffects` is omitted.
+retained scope returns `plan_changed`, never expands custody. Setup scripts
+retain the execution-environment check. Omitting `setupScriptAffects` leaves
+downtime unknown in review and keeps the ordinary approval path. Only an
+explicit Docker engine effect contributes a Docker probe and engine-wide custody.
 
 The setup interpreter owns which steps can still have effects. Admission uses
 that same decision: an already-satisfied prefix before the first effect requires
