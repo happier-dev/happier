@@ -9,7 +9,7 @@ import {
   MUTAGEN_SYNC_LIST_JSON_TEMPLATE,
   resolveDevTargetMutagenRuntime,
 } from './mutagen_runtime.mjs';
-import { posixQuote, renderCommandReplicaOwner } from './remote_commands.mjs';
+import { posixQuote, prependRemotePath, renderCommandReplicaOwner } from './remote_commands.mjs';
 import { runDevTargetControlProcess, withCommandReplicaLifecycleLock, withDevTargetSyncProjectLifecycleLock } from './sync_project.mjs';
 import { HISTORICAL_TEMP_RETENTION_MS, observeHistoricalTempProcessReferences } from './historical_temp_roots.mjs';
 
@@ -44,9 +44,9 @@ function isSiblingReplicaTarget(target, name) {
 // replica root. A directory without that exact owner record is never deleted.
 function buildRemoteCommandReplicaRemovalCommand(targets, dryRun) {
   const entry = posix.join(targets[0].executorRepoDir, 'apps/stack/scripts/utils/dev_targets/command_replica_retirement.mjs');
-  return `node ${posixQuote(entry)} --retire-worker-replicas ${dryRun ? '--dry-run' : '--apply'} <<'HAPPIER_REPLICAS'\n`
+  return prependRemotePath(targets[0], `node ${posixQuote(entry)} --retire-worker-replicas ${dryRun ? '--dry-run' : '--apply'} <<'HAPPIER_REPLICAS'\n`
     + JSON.stringify(targets.map(({ repoDir, executorRepoDir, idle }) => ({ repoDir, executorRepoDir, idle })))
-    + '\nHAPPIER_REPLICAS\n';
+    + '\nHAPPIER_REPLICAS\n');
 }
 
 // The controller owns synchronization lifetime; the worker owns process use.

@@ -645,3 +645,28 @@ test('a command that changed directory retains its execution repository binding'
   assert.deepEqual(result, [`retained ${replica}`]);
   assert.equal(await exists(replica), true);
 });
+
+test('retirement uses the configured worker runtime path', { skip: process.platform === 'win32' }, async t => {
+  const f = await fixture(t);
+  const bin = join(f.root, 'configured-worker-bin');
+  await mkdir(bin);
+  await symlink(process.execPath, join(bin, 'node'));
+  const target = { ...f.target('worker', 'gone'), remotePath: [bin] };
+  const result = await retireRemovedCommandRepositories({
+    stackDir: f.stackDir, executorRepoRoot: f.executorRepoRoot, env: f.env,
+    repositories: [{ sourceDir: join(f.root, 'source/gone'), targets: [target] }],
+  }, { runProcess: async request => {
+    if (request.command === 'mutagen') return { code: 0, out: '[]', err: '' };
+    assert.equal(request.args.at(-1), 'sh -s');
+    const child = spawnSync('/bin/sh', ['-s'], {
+      encoding: 'utf8', input: workerInput(request.input),
+      env: { ...process.env, PATH: join(f.root, 'empty-path') },
+    });
+    return { code: child.status, out: child.stdout, err: child.stderr };
+  } });
+  assert.deepEqual(result.pending, {});
+  assert.deepEqual(result.retired, ['gone']);
+  assert.equal(await exists(target.repoDir), false);
+  assert.equal(await exists(join(f.stackDir, 'commands-gone')), false);
+  assert.equal(await exists(join(f.stackDir, 'commands-live')), true);
+});
