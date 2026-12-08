@@ -2748,7 +2748,7 @@ describe('usage query captured Resource adapter', () => {
       checkpointCommitSha: 'a'.repeat(40), commitSha: 'b'.repeat(40), attributionScope: 'no_happier_checkpoint_overlap_observed',
       pullRequest: { provider: { id: 'forge', kind: 'github', displayName: 'Forge', baseUrl: 'https://github.com',
         nameWithOwner: 'owner/repo', urlSafety: { allowedSchemes: ['https:'] } }, number: 1, title: 'Merged',
-        url: 'https://github.com/owner/repo/pull/1', baseBranch: 'main', headBranch: 'feature', state: 'merged' } };
+        url: 'https://github.com/owner/repo/pull/1', baseBranch: 'main', headBranch: 'feature', state: 'merged', mergedAtMs: 500 } };
     scmTransport.mockImplementation(async request => workBatch(request, { status: 'partial', evidence: [witness, witness], branchEvidence: [], pullRequestsRead: true }));
     // Private Coach checks consume accounting rows (b67931869cc); this compact Work summary excludes Coach.
     const summary = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 }, projects: ['historical-project'], includeWorkEvidence: true, workProjection: 'summary',
@@ -2769,7 +2769,7 @@ describe('usage query captured Resource adapter', () => {
     const ordinary = result.results.find(slice => slice.key === getUsageQueryKey(summary))!;
     const publicSlice = result.results.find(slice => slice.key === getUsageQueryKey(profile))!;
     expect.soft(JSON.stringify(deliveries), 'Private transcript demand needs admitted turns, not raw accounting rows').not.toContain('contributionPages');
-    expect(ordinary.workSummary).toEqual({ mergedPrCount: 1, pullRequestsRead: true });
+    expect(ordinary.workSummary).toEqual({ mergedPrCount: 1, mergedInPeriodCount: 1, pullRequestsRead: true });
     expect(ordinary.howYouWork?.intervals?.agentTimeMs).toBe(300);
     expect(publicSlice.publicProfileEvidence?.facts).toMatchObject({ agentTimeMs: 300, peakParallel: 1, mergedPrs: 1,
       sessionDurations: [{ agentId: 'codex', durationMs: 300 }] });
