@@ -114,13 +114,21 @@ export function workerPoolHTML(opts = {}) {
     </div>
     <div class="rw-lp__col">
       <p class="rw-lp__label">Worker pool</p>
-      <div class="rw-lp__workers" data-wp-workers>${first.workers.map(workerHTML).join('')}</div>
+      <div class="ed-reserve">${WORKER_GHOSTS}<div class="rw-lp__workers" data-wp-workers>${first.workers.map(workerHTML).join('')}</div></div>
     </div>
   </div>
-  <p class="rw-lp__status" aria-live="polite"><span class="rw-lp__sdot" aria-hidden="true"></span><span data-wp-status>${esc(first.status)}</span></p>
+  <p class="rw-lp__status" aria-live="polite"><span class="rw-lp__sdot" aria-hidden="true"></span><span class="ed-reserve"><span data-wp-status>${esc(first.status)}</span>${STATUS_GHOSTS}</span></p>
 </div>`;
 }
 
+/* The worker cards and the status line keep the height of the tallest scenario, at its start and once a conflict shows its
+   choices, so switching tabs or playing a scenario never moves the page. */
+const workersGhost = (sc, ended) => `<div class="rw-lp__workers">${sc.workers.map((w, i) => {
+  const html = workerHTML(w, i);
+  return ended && w.conflict ? html.replace('data-state="queued"', 'data-state="conflict"') : html;
+}).join('')}</div>`;
+const WORKER_GHOSTS = reserveHTML(WORKER_POOL_SCENARIOS.flatMap((sc) => [workersGhost(sc, false), workersGhost(sc, true)]), 'div');
+const STATUS_GHOSTS = reserveHTML(WORKER_POOL_SCENARIOS.map((sc) => esc(sc.status)));
 const RESULT_GHOSTS = resultGhosts(Math.max(...WORKER_POOL_SCENARIOS.map((sc) => sc.workers.filter((w) => w.task).length)));
 
 export function mountWorkerPool(sec) {
