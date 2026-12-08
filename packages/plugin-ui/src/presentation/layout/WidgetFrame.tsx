@@ -522,6 +522,9 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
   const onTitleLine = !plain && !stacked && !previewItem && !row;
   const titleLineSlack = Math.max(0, (identityRowPx - Number(HAPPIER_PAGE_TEXT.sectionTitle.lineHeight)) / 2);
   const plainStackedPadding = plain && below ? HAPPIER_WIDGET_FRAME_METRICS.plainStackedHeaderPaddingPx : 0;
+  // A phone caption wrapped (or held) under the whole header keeps the room a caption placed below has under it,
+  // so it never sits on the body's first row; its title stays on the line it holds unwrapped (USAGE-DESIGN-R4-1208).
+  const plainBottomPadding = plain && sourceBelowHeader ? HAPPIER_WIDGET_FRAME_METRICS.plainStackedHeaderPaddingPx : plainStackedPadding;
   // With no disclosure, leading slot or mark there is no identity to draw: its empty slot must not add the
   // header gap, so the title keeps the frame's own inset (plain: the page column's edge).
   // A plain header is a section label: it draws no mark (the label names the widget), only its controls.
@@ -578,7 +581,7 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
               paddingTop: plain ? plainStackedPadding : row ? HAPPIER_WIDGET_FRAME_METRICS.rowInsetYPx : inset,
               // A card's facts line keeps its own gap above it; the card's inset closes the card below. Under a
               // preview band the title block and its foot are one identity: the header's own small gap parts them.
-              paddingBottom: plain ? plainStackedPadding
+              paddingBottom: plain ? plainBottomPadding
                 : !isEmptySlot(props.facts) && isEmptySlot(props.children)
                   ? (previewItem ? HAPPIER_WIDGET_FRAME_METRICS.headerGapPx : HAPPIER_WIDGET_FRAME_METRICS.cardFactsGapPx)
                 : row ? HAPPIER_WIDGET_FRAME_METRICS.rowInsetYPx : inset,

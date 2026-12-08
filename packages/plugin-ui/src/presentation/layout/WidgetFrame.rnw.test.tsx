@@ -278,6 +278,23 @@ describe('HappierWidgetFrame', () => {
     expect(byId(fit.container, 'frame.source')!.textContent).toBe('private · Days with usage');
   });
 
+  it('keeps a plain header’s wrapped caption clear of the body beneath it, as a caption placed below is (USAGE-DESIGN-R4-1208)', () => {
+    // Usage at 390: "what it bought" wrapped under "Project ledger" and sat on the ledger's first row, 0 px apart.
+    type Measured = HTMLElement & { __reactLayoutHandler: (event: { nativeEvent: { layout: { x: number; y: number; width: number; height: number } } }) => void };
+    const gap = (root: ParentNode) => byId(root, 'frame.header')!.style.paddingBottom;
+    const below = gap(mount({ frameStyle: 'plain', sourcePlacement: 'below', source: 'what it bought' }).container);
+    expect(below).not.toBe('0px');
+    const fit = mount({ frameStyle: 'plain', sourcePlacement: 'fit', source: 'what it bought' });
+    act(() => (byId(fit.container, 'frame') as Measured).__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 0, width: 326, height: 200 } } }));
+    act(() => (byId(fit.container, 'frame.sourceSlot') as Measured).__reactLayoutHandler({ nativeEvent: { layout: { x: 0, y: 28, width: 120, height: 18 } } }));
+    expect(byId(fit.container, 'frame.header')!.contains(byId(fit.container, 'frame.source'))).toBe(true);
+    expect(gap(fit.container)).toBe(below);
+    // The held line stands where the caption lands, so it keeps the same room before the caption arrives.
+    expect(gap(mount({ frameStyle: 'plain', sourcePlacement: 'fit', source: undefined, sourceHeld: true }).container)).toBe(below);
+    // On the title's line the caption shares the header's height: no room is added under it.
+    expect(gap(mount({ frameStyle: 'plain', sourcePlacement: 'fit', source: 'what it bought' }).container)).toBe('0px');
+  });
+
   it('holds the line under the title for a source its body names later, so the header keeps its height when it arrives', () => {
     // Usage at 390: "Last 7 days" arrives with the body; the declared caption keeps its line from the first paint.
     const held = mount({ sourcePlacement: 'below', source: undefined, sourceHeld: true });
