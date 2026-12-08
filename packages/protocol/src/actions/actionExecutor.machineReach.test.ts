@@ -97,6 +97,26 @@ function fixture(machineId: string, machinesBySessionId: Readonly<Record<string,
 }
 
 describe('Machine reach through existing Session Action targets', () => {
+  it('refuses from the Home rule even if the encrypted setting says Any', async () => {
+    const { executor, effects } = fixture('other');
+    const rule = { kind: 'own_machine' as const };
+    const result = await executor.execute('session.message.send', { sessionId: target, message: 'Continue' }, {
+      ...agent, machineDriveReach: rule, sessionAgentSpawnPolicyV1: { machineReach: { kind: 'any' } },
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'machine_reach_denied', details: { rule } });
+    expect(effects).toEqual([]);
+  });
+
+  it('does not refuse from an encrypted reach setting when the Home rule says Any', async () => {
+    const { executor, effects } = fixture('other');
+    const result = await executor.execute('session.message.send', { sessionId: target, message: 'Continue' }, {
+      ...agent, machineDriveReach: { kind: 'any' },
+      sessionAgentSpawnPolicyV1: { machineReachByMachineId: { own: { kind: 'own_machine' } } },
+    });
+    expect(result).toMatchObject({ ok: true });
+    expect(effects).toEqual(['send']);
+  });
+
   it.each([false, true])('resolves each admitted review-round Session reviewer on its own Machine (attached witness: %s)', async attachedWitness => {
     const { executor, effects, placementReads } = fixture('own', { [target]: 'other' });
     const context = agentContext('review.start');
@@ -109,7 +129,7 @@ describe('Machine reach through existing Session Action targets', () => {
       ],
     }, { ...context, defaultSessionId: source,
       agentStartContext: { ...context.agentStartContext!, ledSubtreeSessionIds: [target] },
-      sessionAgentSpawnPolicyV1: { machineReach: { kind: 'own_machine' } },
+      machineDriveReach: { kind: 'own_machine' },
       ...(attachedWitness ? { expectedSessionMachineId: 'own' } : {}),
     });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'machine_reach_denied' });
@@ -121,7 +141,7 @@ describe('Machine reach through existing Session Action targets', () => {
     const { executor, effects, placementReads } = fixture('other');
     const result = await executor.execute('session.message.send', {
       sessionId: { selector: 'sessions', addresses: [{ serverId: 'home', sessionId: target }] }, message: 'Continue',
-    }, { ...agent, serverId: 'home', sessionAgentSpawnPolicyV1: { machineReach: { kind: 'own_machine' } } });
+    }, { ...agent, serverId: 'home', machineDriveReach: { kind: 'own_machine' } });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'fanout', results: [
       { target: { sessionId: target }, result: { ok: false, errorCode: 'machine_reach_denied' } },
     ] } });
@@ -140,7 +160,7 @@ describe('Machine reach through existing Session Action targets', () => {
     const item = cases.find(item => item.actionId === 'execution.run.start')!;
     const input = { ...item.input, sessionId: source };
     const context: ActionExecutorContext = {
-      ...agent, sessionAgentSpawnPolicyV1: { machineReach: { kind: 'own_machine' } },
+      ...agent, machineDriveReach: { kind: 'own_machine' },
     };
 
     const ownSession = await executor.execute(item.actionId, input, context);
@@ -154,24 +174,20 @@ describe('Machine reach through existing Session Action targets', () => {
     const { executor, placementReads } = fixture('other');
     const item = cases.find(item => item.actionId === 'execution.run.start')!;
     const prepared = await executor.prepare(item.actionId, item.input, { ...agentContext(item.actionId),
-      sessionAgentSpawnPolicyV1: { machineReach: { kind: 'any' } } });
+      machineDriveReach: { kind: 'any' } });
     expect(prepared.kind).toBe('ready');
     expect(placementReads).toEqual([target]);
   });
 
   it.each(cases)('refuses $actionId before its effect with the canonical Machine refusal', async ({ actionId, input }) => {
     const { executor, effects } = fixture('other');
-    expect(await executor.execute(actionId, input, { ...agentContext(actionId), sessionAgentSpawnPolicyV1: {
-      machineReach: { kind: 'own_machine' },
-    } })).toMatchObject({ ok: false, errorCode: 'machine_reach_denied', details: refusalDetails(actionId) });
+    expect(await executor.execute(actionId, input, { ...agentContext(actionId), machineDriveReach: { kind: 'own_machine' } })).toMatchObject({ ok: false, errorCode: 'machine_reach_denied', details: refusalDetails(actionId) });
     expect(effects).toEqual([]);
   });
 
   it.each(cases)('allows explicitly granted Machine reach through $actionId', async ({ actionId, input }) => {
     const { executor, effects } = fixture('other');
-    const result = await executor.execute(actionId, input, { ...agentContext(actionId), sessionAgentSpawnPolicyV1: {
-      machineReach: { kind: 'machines', machineIds: ['other'] },
-    } });
+    const result = await executor.execute(actionId, input, { ...agentContext(actionId), machineDriveReach: { kind: 'machines', machineIds: ['other'] } });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     expect(effects).toHaveLength(1);
   });
@@ -179,45 +195,29 @@ describe('Machine reach through existing Session Action targets', () => {
   it.each(cases)('leaves present-user $actionId outside Agent Machine reach policy', async ({ actionId, input }) => {
     const { executor, effects } = fixture('other');
     const result = await executor.execute(actionId, input, { surface: 'ui', authority: 'present_user',
-      sessionAgentSpawnPolicyV1: { machineReach: { kind: 'own_machine' } },
+      machineDriveReach: { kind: 'own_machine' },
     });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     expect(effects).toHaveLength(1);
   });
 
-  it.each(cases)('uses the caller Machine override for $actionId rather than the destination override', async ({ actionId, input }) => {
-    const { executor, effects } = fixture('other');
-    expect(await executor.execute(actionId, input, { ...agentContext(actionId), sessionAgentSpawnPolicyV1: {
-      machineReach: { kind: 'any' }, machineReachByMachineId: {
-        own: { kind: 'own_machine' }, other: { kind: 'any' },
-      },
-    } })).toMatchObject({ ok: false, errorCode: 'machine_reach_denied', details: refusalDetails(actionId) });
-    expect(effects).toEqual([]);
-  });
-
   it.each(cases)('keeps own-Machine work allowed through $actionId', async ({ actionId, input }) => {
     const { executor, effects } = fixture('own');
     const ownInput = actionId === 'session.handoff' ? { ...input, targetMachineId: 'own' } : input;
-    expect(await executor.execute(actionId, ownInput, { ...agentContext(actionId), sessionAgentSpawnPolicyV1: {
-      machineReach: { kind: 'own_machine' },
-    } })).toMatchObject({ ok: true });
+    expect(await executor.execute(actionId, ownInput, { ...agentContext(actionId), machineDriveReach: { kind: 'own_machine' } })).toMatchObject({ ok: true });
     expect(effects).toHaveLength(1);
   });
 
   it.each(cases)('retains target placement once at $actionId admission across reach policies', async ({ actionId, input }) => {
     const { executor, effects, placementReads } = fixture('other');
-    const prepared = await executor.prepare(actionId, input, { ...agentContext(actionId), sessionAgentSpawnPolicyV1: {
-      machineReach: { kind: 'machines', machineIds: ['other'] },
-    } });
+    const prepared = await executor.prepare(actionId, input, { ...agentContext(actionId), machineDriveReach: { kind: 'machines', machineIds: ['other'] } });
     expect(prepared.kind).toBe('ready');
     if (prepared.kind !== 'ready') throw new Error(JSON.stringify(prepared));
     expect(await prepared.invocation.run()).toMatchObject({ ok: true });
     expect(placementReads).toEqual(actionId === 'session.handoff' ? [] : [target]);
     expect(effects).toHaveLength(1);
     placementReads.length = 0;
-    expect(await executor.execute(actionId, input, { ...agentContext(actionId), sessionAgentSpawnPolicyV1: {
-      machineReach: { kind: 'any' },
-    } })).toMatchObject({ ok: true });
+    expect(await executor.execute(actionId, input, { ...agentContext(actionId), machineDriveReach: { kind: 'any' } })).toMatchObject({ ok: true });
     // Unrestricted reach reads no placement for a drive of existing work; a start still places its Run.
     expect(placementReads).toEqual(existingWorkDrives.has(actionId) ? [] : [target]);
   });
@@ -247,8 +247,7 @@ describe('Machine reach through existing Session Action targets', () => {
     const result = await executor.execute('execution.run.stream.start', input, { ...agent, agentStartContext: undefined, actionRequestId: 'forwarded',
       externalActionContinuation: true, externalActionExecutionAuthorization: root, externalActionTarget: target,
       actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'execution.run.stream.start': ['agent'] } }),
-      // A per-Machine override keeps the local decision dependent on the caller context.
-      sessionAgentSpawnPolicyV1: { machineReach: { kind: 'any' }, machineReachByMachineId: { own: { kind: 'any' } } } });
+      machineDriveReach: { kind: 'own_machine' } });
     if (streamed) expect(effects, JSON.stringify(result)).toEqual(['stream']);
     else {
       expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
@@ -284,7 +283,7 @@ describe('Machine reach through existing Session Action targets', () => {
   it('does not treat a drive of the caller own Session as new reach under a Chosen list that omits its Machine', async () => {
     const { executor, effects, placementReads } = fixture('own');
     expect(await executor.execute('session.message.send', { sessionId: source, message: 'Note to self' }, { ...agent,
-      sessionAgentSpawnPolicyV1: { machineReach: { kind: 'machines', machineIds: ['other'] } } })).toMatchObject({ ok: true });
+      machineDriveReach: { kind: 'machines', machineIds: ['other'] } })).toMatchObject({ ok: true });
     expect(effects).toEqual(['send']);
     expect(placementReads).toEqual([]);
   });
@@ -303,7 +302,7 @@ describe('Machine reach through existing Session Action targets', () => {
     // An Agent Session drives only its own Session; an admitted Workflow Run may reach another one.
     const context = sessionId === source ? agent : agentContext('execution.run.ensure');
     const result = await executor.execute('session.runtime.refresh', { sessionId, machineId }, { ...context,
-      sessionAgentSpawnPolicyV1: { machineReach: { kind: 'own_machine' } } });
+      machineDriveReach: { kind: 'own_machine' } });
     if (refreshed) expect(effects, JSON.stringify(result)).toEqual(['refresh']);
     else {
       expect(result).toMatchObject({ ok: false, errorCode: 'machine_reach_denied', details: { code: 'machine_reach_denied', machineId: 'other' } });
@@ -312,13 +311,12 @@ describe('Machine reach through existing Session Action targets', () => {
   });
 
   it.each([
-    { overrides: {}, allowed: true },
-    // A per-Machine override may restrict this caller, so its Machine must be known.
-    { overrides: { own: { kind: 'own_machine' } }, allowed: false },
-  ] as const)('decides unrestricted reach without the caller context only when no override can apply (%#)', async ({ overrides, allowed }) => {
+    { rule: { kind: 'any' }, allowed: true },
+    { rule: { kind: 'own_machine' }, allowed: false },
+  ] as const)('decides unrestricted reach without the caller context with the Home rule (%#)', async ({ rule, allowed }) => {
     const { executor, effects } = fixture('other');
     const result = await executor.execute('session.message.send', { sessionId: target, message: 'Continue' }, { ...agent,
-      agentStartContext: undefined, sessionAgentSpawnPolicyV1: { machineReach: { kind: 'any' }, machineReachByMachineId: overrides } });
+      agentStartContext: undefined, machineDriveReach: rule });
     if (allowed) expect(effects, JSON.stringify(result)).toEqual(['send']);
     else {
       expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { reason: 'agent_start_context_unavailable' } });

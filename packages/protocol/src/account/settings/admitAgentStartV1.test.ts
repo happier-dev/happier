@@ -36,46 +36,45 @@ describe('admitAgentStartV1', () => {
     });
   });
 
-  it('enforces Account reach and calling-Machine overrides for every start kind, with a user bypass', () => {
+  it('consumes Home Machine reach for every start kind, with a user bypass', () => {
     const requests: AgentStartRequestV1[] = [spawn({ machineId: 'other' }),
       { kind: 'execution_run', source: 'execution_run', facts: { machineId: 'other' }, backendTargets: [target], intent: 'delegate' },
       { kind: 'workflow_run', facts: { machineId: 'other', directory: '/workspace', permissionMode: 'default' } },
       { kind: 'workflow_run_leaf', leaf: leaf({ machineId: 'other' }) }];
-    const policy = { ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, machineReach: { kind: 'own_machine' as const } };
+    const policy = DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1;
+    const restricted = { ...baseline, machineDriveReach: { kind: 'own_machine' as const } };
     for (const request of requests) {
-      expect(admitAgentStartV1(policy, request, baseline)).toMatchObject({ ok: false, refusal: { code: 'machine_reach_denied', machineId: 'other' } });
-      expect(admitAgentStartV1(policy, request, { ...baseline, initiator: 'user' })).toMatchObject({ ok: true });
-      expect(admitAgentStartV1({ ...policy, machineReachByMachineId: { machine: { kind: 'machines', machineIds: ['other'] } } }, request, baseline)).toMatchObject({ ok: true });
+      expect(admitAgentStartV1(policy, request, restricted)).toMatchObject({ ok: false,
+        refusal: { code: 'machine_reach_denied', machineId: 'other', rule: restricted.machineDriveReach } });
+      expect(admitAgentStartV1(policy, request, { ...restricted, initiator: 'user' })).toMatchObject({ ok: true });
+      expect(admitAgentStartV1(policy, request, { ...baseline,
+        machineDriveReach: { kind: 'machines', machineIds: ['other'] } })).toMatchObject({ ok: true });
     }
-    expect(admitAgentStartV1(policy, spawn({ machineId: 'machine' }), baseline)).toMatchObject({ ok: true });
-    expect(admitAgentStartV1({ ...policy, machineReach: { kind: 'machines', machineIds: ['other'] } }, spawn(), baseline))
+    expect(admitAgentStartV1(policy, spawn({ machineId: 'machine' }), restricted)).toMatchObject({ ok: true });
+    expect(admitAgentStartV1(policy, spawn(), { ...baseline, machineDriveReach: { kind: 'machines', machineIds: ['other'] } }))
       .toMatchObject({ ok: false, refusal: { code: 'machine_reach_denied', machineId: 'machine' } });
-    expect(admitAgentStartV1({ ...policy, machineReach: { kind: 'any' } }, spawn({ machineId: 'other' }), baseline)).toMatchObject({ ok: true });
-    expect(admitAgentStartV1({ ...policy, machineReachByMachineId: { other: { kind: 'any' } } }, spawn({ machineId: 'other' }), baseline)).toMatchObject({ ok: false });
   });
 
   it('does not require reach to the caller Machine merely to author a definition for another Machine', () => {
-    const policy = { ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, machineReach: { kind: 'machines' as const, machineIds: ['other'] } };
-    expect(admitAgentStartV1(policy, { kind: 'definition_write', permissionCeiling: 'default', leaves: [leaf({ machineId: 'other' })] }, baseline)).toMatchObject({ ok: true });
-    expect(admitAgentStartV1({ ...policy, machineReachByMachineId: { machine: { kind: 'machines', machineIds: [] } } }, spawn({ machineId: 'other' }), baseline))
-      .toMatchObject({ ok: false, refusal: { code: 'machine_reach_denied', machineId: 'other' } });
+    const context = { ...baseline, machineDriveReach: { kind: 'machines' as const, machineIds: ['other'] } };
+    expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+      { kind: 'definition_write', permissionCeiling: 'default', leaves: [leaf({ machineId: 'other' })] },
+      context)).toMatchObject({ ok: true });
   });
 
-  it('enforces resolved Session drive placement while preserving subtree-only role writes and present-user drives', () => {
-    const policy = { ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, machineReach: { kind: 'own_machine' as const } };
+  it('uses resolved Session placement while preserving subtree-only role writes and present-user drives', () => {
+    const policy = DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1;
+    const context = { ...baseline, machineDriveReach: { kind: 'own_machine' as const } };
     const drive = { kind: 'session_target', targetSessionId: 'worker', targetMachineId: 'other' } as const;
-    expect(admitAgentStartV1(policy, drive, baseline)).toEqual({ ok: false,
-      refusal: { code: 'machine_reach_denied', machineId: 'other' } });
-    expect(admitAgentStartV1(policy, { ...drive, targetMachineId: 'machine' }, baseline)).toMatchObject({ ok: true });
-    expect(admitAgentStartV1({ ...policy, machineReachByMachineId: {
-      machine: { kind: 'machines', machineIds: ['other'] },
-    } }, drive, baseline)).toMatchObject({ ok: true });
-    expect(admitAgentStartV1(policy, drive, { ...baseline, initiator: 'user' })).toMatchObject({ ok: true });
-    expect(admitAgentStartV1(policy, { ...drive, targetMachineId: { kind: 'unresolved' } }, baseline))
+    expect(admitAgentStartV1(policy, drive, context)).toEqual({ ok: false,
+      refusal: { code: 'machine_reach_denied', machineId: 'other', rule: context.machineDriveReach } });
+    expect(admitAgentStartV1(policy, { ...drive, targetMachineId: 'machine' }, context)).toMatchObject({ ok: true });
+    expect(admitAgentStartV1(policy, drive, { ...context, initiator: 'user' })).toMatchObject({ ok: true });
+    expect(admitAgentStartV1(policy, { ...drive, targetMachineId: { kind: 'unresolved' } }, context))
       .toEqual({ ok: false, refusal: { code: 'target_unavailable', reason: 'selection_unavailable' } });
-    expect(admitAgentStartV1({ ...policy, machineReach: { kind: 'machines', machineIds: [] } },
-      { kind: 'session_target', targetSessionId: 'worker' }, baseline)).toMatchObject({ ok: true });
-    expect(admitAgentStartV1(policy, { ...drive, targetSessionId: 'stranger' }, baseline))
+    expect(admitAgentStartV1(policy, { kind: 'session_target', targetSessionId: 'worker' }, context))
+      .toMatchObject({ ok: true });
+    expect(admitAgentStartV1(policy, { ...drive, targetSessionId: 'stranger' }, context))
       .toMatchObject({ ok: false, refusal: { code: 'subtree_denied' } });
   });
 
@@ -141,8 +140,9 @@ describe('admitAgentStartV1', () => {
     expect(admitAgentStartV1({ ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, allowCustomDirectory: false },
       { ...request, facts: { ...request.facts, directory: '/different' } }, context))
       .toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field: 'directory' } });
-    expect(admitAgentStartV1({ ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, machineReach: { kind: 'own_machine' } },
-      { ...request, facts: { ...request.facts, machineId: 'different' } }, context))
+    expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+      { ...request, facts: { ...request.facts, machineId: 'different' } },
+      { ...context, machineDriveReach: { kind: 'own_machine' } }))
       .toMatchObject({ ok: false, refusal: { code: 'machine_reach_denied' } });
     expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
       { ...request, facts: { ...request.facts, permissionMode: 'yolo' } }, context))
@@ -213,12 +213,12 @@ describe('admitAgentStartV1', () => {
     const request = spawn({ machineId: { kind: 'new_machine' } });
     expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, request, baseline)).toMatchObject({ ok: true });
     for (const machineReach of [{ kind: 'own_machine' } as const, { kind: 'machines' as const, machineIds: ['machine'] }]) {
-      expect(admitAgentStartV1({ ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, machineReach }, request, baseline))
+      expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, request, { ...baseline, machineDriveReach: machineReach }))
         .toMatchObject({ ok: false, refusal: { code: 'machine_reach_denied' } });
     }
   });
 
-  it('preserves predecessor-saved restrictions through settings parsing and admission', () => {
+  it('preserves predecessor-saved restrictions for Home migration', () => {
     // Fixture bytes from ../0.2 accountSettings.test.ts:693–701, plus cross-machine deny.
     const savedPolicy = {
       v: 1,
@@ -229,8 +229,6 @@ describe('admitAgentStartV1', () => {
     };
     const settings = accountSettingsParse({ sessionAgentSpawnPolicyV1: { ...savedPolicy, allowCrossMachine: false } });
     expect(settings.sessionAgentSpawnPolicyV1).toMatchObject({ ...savedPolicy, machineReach: { kind: 'own_machine' } });
-    expect(admitAgentStartV1(settings.sessionAgentSpawnPolicyV1, spawn({ machineId: 'another-machine' }), baseline))
-      .toMatchObject({ ok: false, refusal: { code: 'machine_reach_denied' } });
   });
 
   it('normalizes unknown and malformed fields independently without erasing deny rules', () => {
@@ -266,9 +264,9 @@ describe('admitAgentStartV1', () => {
     }, baseline)).toMatchObject({ ok: true, stamped: { workspaceWrites: 'deny' } });
   });
   it('derives directory and machine overrides from the actual selections', () => {
-    const policy = { ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, allowCustomDirectory: false, machineReach: { kind: 'own_machine' as const } };
+    const policy = { ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, allowCustomDirectory: false };
     expect(admitAgentStartV1(policy, spawn({ directory: '/different' }), baseline)).toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field: 'directory' } });
-    expect(admitAgentStartV1(policy, spawn({ machineId: 'different' }), baseline)).toMatchObject({ ok: false, refusal: { code: 'machine_reach_denied' } });
+    expect(admitAgentStartV1(policy, spawn({ machineId: 'different' }), { ...baseline, machineDriveReach: { kind: 'own_machine' } })).toMatchObject({ ok: false, refusal: { code: 'machine_reach_denied' } });
     expect(admitAgentStartV1(policy, spawn({ directory: '/workspace', machineId: 'machine' }), baseline)).toMatchObject({ ok: true });
   });
 

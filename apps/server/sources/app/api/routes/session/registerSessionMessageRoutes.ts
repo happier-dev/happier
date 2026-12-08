@@ -11,6 +11,7 @@ import { MessageActionDurableResolutionV1Schema, MessageActionReferenceV1Schema 
 import { EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessions/messages/sessionExternalShareableTranscriptV1';
 import { SessionMessageAccountActorV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { SessionInputAdmissionReceiptV1Schema, SessionInputRefusalDispositionV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { MachineReachDenialDetailsV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { SessionTurnV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SESSION_TRANSCRIPT_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessions/messages/sessionTranscriptPageLimits';
@@ -38,6 +39,7 @@ import {
     type PostgresSessionAccessRawRow,
 } from "@/app/session/access/sessionAccess";
 import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
+import { readMachineDriveCallerId } from '@/app/machines/machineDriveReach';
 import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { db } from "@/storage/db";
@@ -581,6 +583,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
                 403: z.union([
                     z.strictObject({ error: z.literal('forbidden'), code: z.enum(['session_access_forbidden', 'team_seat_required']) }),
                     z.object({ error: z.literal('Forbidden') }),
+                    z.strictObject({ error: z.literal('machine_reach_denied'), details: MachineReachDenialDetailsV1Schema }),
                     z.strictObject({ error: z.literal(PRESENT_USER_REQUIRED_ERROR) }),
                     z.strictObject({ error: z.literal("credential_scope_denied") }),
                 ]),
@@ -623,9 +626,13 @@ export function registerSessionMessageRoutes(app: Fastify) {
         // This public route is an authenticated Account boundary. Transcript-only
         // observation is reserved for the existing publisher/runtime owners; a
         // caller-controlled flag must never suppress immutable human authorship.
+        const driveCallerMachineId = request.externalActionExecutionAuthorized ? undefined : readMachineDriveCallerId(request);
         const inputAdmission = {
             inputAdmission: "authenticatedAccount" as const,
             authentication: readSessionAccessAuthenticationFromRequest(request),
+            ...(driveCallerMachineId !== undefined
+                ? { driveReach: { callerMachineId: driveCallerMachineId, resolveCurrentSessionMachine: app.resolveCurrentSessionMachine } }
+                : {}),
         };
         const result =
             "content" in body
@@ -660,6 +667,9 @@ export function registerSessionMessageRoutes(app: Fastify) {
             }
             if (result.error === "local-id-conflict") return reply.code(400).send({ error: "Invalid parameters", code: "session_input_idempotency_conflict" });
             if (result.error === "forbidden") {
+                if (result.code === "machine_reach_denied") {
+                    return reply.code(403).send({ error: result.code, details: result.details });
+                }
                 return reply.code(403).send(result.code === "session_access_forbidden" || result.code === "team_seat_required"
                     ? { error: result.error, code: result.code }
                     : { error: "Forbidden" });

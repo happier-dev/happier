@@ -9,6 +9,7 @@ import {
     setMachineAccessGrantInTx,
 } from '@/app/machines/machineAccess';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { PresentUserRequiredResponseSchema, requireNonMachinePresentUserSignIn } from '@/app/api/utils/requirePresentUser';
 import type { Fastify } from '../../types';
 import { MachinePresenceReadResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readMachinePresenceForAccountInTx } from '@/app/presence/machinePresenceTransitions';
@@ -36,15 +37,15 @@ export function registerMachineAccessRoutes(app: Fastify) {
     })));
 
     app.put('/v1/machines/:id/access', {
-        preHandler: app.authenticate,
-        schema: { params, body: setBody, response: { 200: MachineAccessMutationResultV1Schema } },
+        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
+        schema: { params, body: setBody, response: { 200: MachineAccessMutationResultV1Schema, 403: PresentUserRequiredResponseSchema } },
     }, async (request) => inTx((tx) => setMachineAccessGrantInTx(tx, {
         actorAccountId: request.userId, machineId: request.params.id, ...request.body,
     })));
 
     app.delete('/v1/machines/:id/access', {
-        preHandler: app.authenticate,
-        schema: { params, body: removeBody, response: { 200: MachineAccessMutationResultV1Schema } },
+        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
+        schema: { params, body: removeBody, response: { 200: MachineAccessMutationResultV1Schema, 403: PresentUserRequiredResponseSchema } },
     }, async (request) => inTx((tx) => removeMachineAccessGrantInTx(tx, {
         actorAccountId: request.userId,
         machineId: request.params.id,

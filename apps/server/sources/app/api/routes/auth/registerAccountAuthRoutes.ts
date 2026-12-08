@@ -10,7 +10,7 @@ import { type Fastify } from "../../types";
 import { resolveAccountAuthRequestPolicyFromEnv } from "./accountAuthRequestPolicy";
 import {
     PresentUserRequiredResponseSchema,
-    requirePresentUser,
+    requireNonMachinePresentUserSignIn,
 } from "@/app/api/utils/requirePresentUser";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { readCachedServerIdentityIdForHotPath } from "@/app/serverIdentity/serverIdentity";
@@ -286,7 +286,7 @@ export function registerAccountAuthRoutes(app: Fastify): void {
     // Approve account auth request
     app.post('/v1/auth/account/response', {
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.accountRequest.complete") },
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
         schema: {
             body: z.strictObject({
                 response: z.string(),

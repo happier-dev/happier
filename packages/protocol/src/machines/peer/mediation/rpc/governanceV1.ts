@@ -279,6 +279,10 @@ const SESSION_SPAWN_PRIVATE_INTERNAL_METHODS = new Set<string>([
   RPC_METHODS.DAEMON_SESSION_CREATION_INTENT,
 ]);
 
+export function isPrivateSessionSpawnRpcMethodV1(method: string): boolean {
+  return SESSION_SPAWN_PRIVATE_INTERNAL_METHODS.has(method);
+}
+
 // Action-bound methods derive effects from their ActionSpec. These transports
 // have no single ActionSpec; keep their existing governance class and read fact
 // together rather than inferring effects from a route class or method suffix.
@@ -477,7 +481,7 @@ export function resolveMachineRpcGovernance(method: string): MachineRpcGovernanc
     || method === RPC_METHODS.DAEMON_LSP_QUERY
     || method === RPC_METHODS.DAEMON_LSP_WATCH
     || method === RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY
-    || SESSION_SPAWN_PRIVATE_INTERNAL_METHODS.has(method)
+    || isPrivateSessionSpawnRpcMethodV1(method)
     || PMS5_DIRECT_INTERNAL_METHODS.has(method)
     || A16X_PLUGIN_UI_INTERNAL_METHODS.has(method)
     || TEAM_CREDENTIAL_BROKER_INTERNAL_METHODS.has(method)

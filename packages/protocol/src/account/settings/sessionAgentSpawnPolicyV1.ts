@@ -13,6 +13,47 @@ export const MachineReachV1Schema = lazyZodSchema(() => z.discriminatedUnion('ki
 ]));
 export type MachineReachV1 = z.infer<typeof MachineReachV1Schema>;
 
+export const ACCOUNT_MACHINE_DRIVE_REACH_PATH_V1 = '/v1/account/machine-drive-reach';
+export const CALLER_MACHINE_DRIVE_REACH_PATH_V1 = '/v1/machines/self/drive-reach';
+export const MACHINE_DRIVE_REACH_PATH_V1 = '/v1/machines/:id/drive-reach';
+
+export function bindMachineDriveReachPathV1(machineId: string): string {
+  return MACHINE_DRIVE_REACH_PATH_V1.replace(':id', encodeURIComponent(machineId));
+}
+
+export const MachineDriveReachWriteV1Schema = lazyZodSchema(() => z.strictObject({
+  rule: z.nullable(MachineReachV1Schema),
+}));
+export const MachineDriveReachReadV1Schema = lazyZodSchema(() => z.strictObject({
+  rule: MachineReachV1Schema,
+  override: z.nullable(MachineReachV1Schema),
+}));
+
+export const MachineDriveReachMachineReadV1Schema = lazyZodSchema(() => z.strictObject({
+  ...MachineDriveReachReadV1Schema.shape,
+  accountDefault: MachineReachV1Schema,
+}));
+export const MachineDriveReachAccountWriteV1Schema = lazyZodSchema(() => z.strictObject({
+  ...MachineDriveReachWriteV1Schema.shape,
+  ifUnset: z.optional(z.literal(true)),
+}));
+
+export const MachineReachDenialDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  rule: MachineReachV1Schema,
+}));
+export type MachineReachDenialDetailsV1 = z.infer<typeof MachineReachDenialDetailsV1Schema>;
+
+export function readMachineReachDenialDetailsV1(
+  rule: MachineReachV1,
+  callerMachineId: string | null,
+  targetMachineId: string | null,
+): MachineReachDenialDetailsV1 | null {
+  if (rule.kind === 'any') return null;
+  if (targetMachineId !== null && (rule.kind === 'own_machine'
+    ? targetMachineId === callerMachineId : rule.machineIds.includes(targetMachineId))) return null;
+  return { rule };
+}
+
 // Matching 0.3 components evolve together; the reader below migrates stored 0.2 data.
 export const SessionAgentSpawnPolicyV1StrictSchema = lazyZodSchema(() => z.strictObject({
   v: z._default(z.literal(1), 1),

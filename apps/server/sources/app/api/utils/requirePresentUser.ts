@@ -45,3 +45,21 @@ export async function requirePresentUser(
     if (isPresentUserAuthTokenKind(request.authTokenKind)) return undefined;
     return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
 }
+
+/** Machine custody cannot exercise the app's administrative authority. */
+export function isNonMachinePresentUserSignIn(request: AuthenticatedRouteRequest & Readonly<{
+    authAuthority?: unknown;
+    authMachineId?: unknown;
+    authTokenLegacy?: unknown;
+}>): boolean {
+    return request.authTokenKind === 'account' && request.authAuthority === 'present_user'
+        && request.authTokenLegacy === false && request.authMachineId === null;
+}
+
+export async function requireNonMachinePresentUserSignIn(
+    request: Parameters<typeof isNonMachinePresentUserSignIn>[0],
+    reply: AuthenticatedRouteReply,
+): Promise<unknown> {
+    if (isNonMachinePresentUserSignIn(request)) return undefined;
+    return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
+}

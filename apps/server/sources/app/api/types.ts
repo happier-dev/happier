@@ -144,6 +144,8 @@ declare module 'fastify' {
         /** Epoch of the exact verified signed bearer; never inferred from current Account state. */
         authTokenEpoch?: number;
         authSignInId?: string;
+        /** Current Machine binding of the verified sign-in. Null proves an unbound sign-in. */
+        authMachineId?: string | null;
         /** Verified unscoped sign-in lifecycle, distinct from bearer format provenance. */
         authLegacySignIn?: true;
         /** A verified one-shot hardened terminal claim tied to the current sign-in. */

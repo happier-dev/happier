@@ -4,7 +4,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from './actionStartDiagnostics.js';
 export { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from './actionStartDiagnostics.js';
 export type { ActionStartDiagnosticV1, ActionStartPhaseV1 } from './actionStartDiagnostics.js';
-import { admitAgentStartV1, isAgentMachineReachUnrestrictedV1, readAgentMachineReachV1, readAgentMachineReachRefusalV1, AgentStartSessionCallerV1Schema, type AgentStartFactsV1, type AgentStartContextV1, type AgentStartRequestV1, type Unresolved } from '../../account/settings/admitAgentStartV1.js';
+import { admitAgentStartV1, readAgentMachineReachRefusalV1, AgentStartSessionCallerV1Schema, type AgentStartFactsV1, type AgentStartContextV1, type AgentStartRequestV1, type Unresolved } from '../../account/settings/admitAgentStartV1.js';
 import { SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
 import { BackendTargetKeyV2InputSchema, PersistedBackendTargetRefV2Schema, buildBackendTargetKeyV2, parseBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { normalizeConnectedServiceSelectionInput } from '../../connect/normalizeConnectedServiceSelectionInput.js';
@@ -46,10 +46,11 @@ export async function resolveActionAgentMachineReachTargetV1(
     target: Readonly<{ machineId: string }> | Readonly<{ sessionId: string }>,
     requirePlacement = false,
 ) {
-    const policy = SessionAgentSpawnPolicyV1StrictSchema.safeParse(context.sessionAgentSpawnPolicyV1 ?? {});
-    if (!policy.success) return actionStartTargetUnavailableV1(context, 'agent_start_context', 'spawn_policy_invalid');
-    if (!requirePlacement && readAgentMachineReachV1(policy.data, caller).kind === 'any') return { ok: true as const, policy: policy.data, machineId: 'machineId' in target ? target.machineId : context.expectedSessionMachineId };
-    if ('machineId' in target) return { ok: true as const, policy: policy.data, machineId: target.machineId };
+    if ('machineId' in target) return { ok: true as const, machineId: target.machineId };
+    const rule = context.machineDriveReach ?? caller.machineDriveReach;
+    if (!requirePlacement && (!rule || rule.kind === 'any')) {
+        return { ok: true as const, machineId: context.expectedSessionMachineId };
+    }
     // The admitted caller baseline already locates its own Session. Other
     // Sessions need their own placement, and an exact target witness takes precedence.
     const targetContext = !context.expectedSessionMachineId
@@ -57,7 +58,7 @@ export async function resolveActionAgentMachineReachTargetV1(
         ? { ...context, expectedSessionMachineId: caller.baseline.machineId } : context;
     const resolved = await resolveSessionControlTarget(deps, targetContext, target.sessionId);
     if (!resolved.ok) return resolved;
-    return { ok: true as const, policy: policy.data, machineId: resolved.machineId };
+    return { ok: true as const, machineId: resolved.machineId };
 }
 
 /** Send and handoff drive existing work without passing through new-Agent start admission. */
@@ -69,9 +70,8 @@ export async function admitActionAgentMachineReachV1(
     if ('sessionId' in target && context.actionCaller?.kind === 'session' && context.actionCaller.sessionId === target.sessionId) {
         return { ok: true as const, machineId: context.expectedSessionMachineId };
     }
-    // Unrestricted reach cannot refuse, so it needs no caller context.
-    const policy = SessionAgentSpawnPolicyV1StrictSchema.safeParse(context.sessionAgentSpawnPolicyV1 ?? {});
-    if (policy.success && isAgentMachineReachUnrestrictedV1(policy.data)) {
+    const rule = context.machineDriveReach ?? context.agentStartContext?.machineDriveReach;
+    if (!rule || rule.kind === 'any') {
         return { ok: true as const, machineId: 'machineId' in target ? target.machineId : context.expectedSessionMachineId };
     }
     const caller = await resolveActionAgentStartContextV1(deps, context, undefined, { purpose: 'session_scope' });
@@ -79,7 +79,7 @@ export async function admitActionAgentMachineReachV1(
     if (!caller) return actionStartTargetUnavailableV1(context, 'agent_start_context', 'agent_start_context_unavailable');
     const resolved = await resolveActionAgentMachineReachTargetV1(deps, context, caller, target);
     if (!resolved.ok) return resolved;
-    const refusal = readAgentMachineReachRefusalV1(resolved.policy, resolved.machineId, caller);
+    const refusal = readAgentMachineReachRefusalV1(resolved.machineId, { ...caller, machineDriveReach: rule });
     return refusal ? { ok: false as const, errorCode: refusal.code, error: refusal.code, details: refusal }
         : { ok: true as const, machineId: resolved.machineId };
 }
@@ -729,7 +729,9 @@ export function admitActionAgentStartV1(context: ActionExecutorContext, request:
         return { ok: false as const, refusal: { code: 'target_unavailable' as const, reason },
             error };
     }
-    const admission = admitAgentStartV1(policy.data, request, resolved);
+    const admission = admitAgentStartV1(policy.data, request, {
+        ...resolved, machineDriveReach: context.machineDriveReach ?? resolved.machineDriveReach,
+    });
     if (!admission.ok && admission.refusal.code === 'target_unavailable' && admission.refusal.reason)
         context.recordActionStartDiagnostic?.({ phase: 'agent_start_context', refusalReason: admission.refusal.reason });
     return admission.ok ? admission : { ok: false as const, refusal: admission.refusal, error: {

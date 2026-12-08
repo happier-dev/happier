@@ -463,6 +463,7 @@ type ExternalActionExecutionMachineAdmissionInput = ExternalActionManagedAdmissi
         telemetryCollectorCodec?: true;
         nativePurpose?: 'machine_npm_profile_acquisition';
         carrier?: 'select' | 'home_relay';
+        driveCallerMachineId?: string | null;
     }>;
 
 export function isExternalActionHomeRelayAccountEligible(
@@ -824,6 +825,7 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         catch { return { kind: 'denied', code: 'unsupported_operation' }; }
     }
     const ordinary = await resolveMachineAdmissionInTx(reader, { actorAccountId: input.actorAccountId, machineId: input.machineId,
+        driveCallerMachineId: input.driveCallerMachineId,
         callerAuthority: input.callerAuthority ?? input.authentication?.authenticationAuthority
             ?? (input.executionBinding ? readExternalActionBindingAuthority(input.executionBinding) : undefined),
         sessionActionOrigin: input.sessionActionOrigin ?? input.executionBinding?.sessionActionOrigin,
@@ -836,6 +838,7 @@ async function resolveExternalActionExecutionMachineAccessInTx(
             ? { rpcMethod: RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED }
             : contributedMachineRole ? { requiredRole: contributedMachineRole, operationRpcMethod: input.actionId }
                 : accountPlaced || clientCarrier ? {} : { actionId: input.actionId }) });
+    if (ordinary.kind === 'denied' && ordinary.code === 'machine_reach_denied') return ordinary;
     if (sessionSpawnAdmission?.managedPresetAcquisition) {
         if (sessionSpawnAdmission.executionTarget.serverId !== sessionSpawnAdmission.managedPresetAcquisition.selection.homeId
             || sessionSpawnAdmission.executionTarget.machineId !== input.machineId) return { kind: 'denied', code: 'access_denied' };

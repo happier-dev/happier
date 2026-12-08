@@ -4,6 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import 'fake-indexeddb/auto';
 import { renderScreen as renderRealScreen, standardCleanup } from '@/dev/testkit';
 import { createSecretSettingsTestHarness, type SecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
+import {
+    ACCOUNT_MACHINE_DRIVE_REACH_PATH_V1,
+    MachineDriveReachWriteV1Schema,
+    type MachineReachV1,
+} from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -136,8 +141,19 @@ vi.mock('expo-router', async () => {
 
 
 let account: SecretSettingsTestHarness;
+let homeReach: MachineReachV1;
 beforeEach(async () => {
-    account = await createSecretSettingsTestHarness({ settings: settingsParse({
+    homeReach = { kind: 'own_machine' };
+    account = await createSecretSettingsTestHarness({
+        handleRequest: async (path, init) => {
+            if (path !== ACCOUNT_MACHINE_DRIVE_REACH_PATH_V1) return null;
+            if (init?.method === 'PUT') {
+                const { rule } = MachineDriveReachWriteV1Schema.parse(JSON.parse(String(init.body)));
+                homeReach = rule ?? { kind: 'any' };
+            }
+            return Response.json({ rule: homeReach, override: homeReach });
+        },
+        settings: settingsParse({
         sessionAgentSpawnPolicyV1: capture.rawPolicy,
         sessionAgentStartAllowListsV1: capture.rawAllowLists,
         actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'actions.policy.set': ['ui'], 'settings.set': ['ui'] } },
@@ -573,7 +589,7 @@ describe('ActionSettingsDetailView', () => {
         }));
     });
 
-    it('chooses where agents can start work and edits its chosen machines through the setting Action', async () => {
+    it('chooses where agents can start work and saves its chosen machines on Home', async () => {
         administrationTargetSelection.controller.setMachines([
             { machineId: 'shop-prod', displayName: 'shop-prod' },
             { machineId: 'vps-1', displayName: 'vps-1' },
@@ -581,11 +597,11 @@ describe('ActionSettingsDetailView', () => {
         const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
         const screen = await renderScreen(<ActionSettingsDetailContent actionId="session.spawn_new" />);
         const prefix = 'settings-actions:session-spawn-policy:machineReach';
-        const reach = () => account.persistedSettings.sessionAgentSpawnPolicyV1.machineReach;
+        const reach = () => homeReach;
         const addMenu = () => renderedProps(DropdownMenu).find(menu => menu.testID === `${prefix}:machines:add`);
 
         // The stored rule reads back as the chosen segment; only a list shows Machines.
-        expect(screen.findByTestId(`${prefix}:choice:own_machine`)?.props.accessibilityState.checked).toBe(true);
+        await vi.waitFor(() => expect(screen.findByTestId(`${prefix}:choice:own_machine`)?.props.accessibilityState.checked).toBe(true));
         expect(addMenu()).toBeUndefined();
 
         // Chosen machines starts empty: agents can start nowhere until the person adds one.
@@ -603,6 +619,7 @@ describe('ActionSettingsDetailView', () => {
         await vi.waitFor(() => expect(addMenu()).toBeUndefined());
         // One field changes; every neighbouring restriction stays as it was.
         expect(account.persistedSettings.sessionAgentSpawnPolicyV1.allowEnvironmentVariables).toBe(false);
+        expect(account.persistedSettings.sessionAgentSpawnPolicyV1.machineReach).toEqual({ kind: 'own_machine' });
     });
 
     it('leads every other agent-start Action to the one agent-start policy instead of repeating it', async () => {

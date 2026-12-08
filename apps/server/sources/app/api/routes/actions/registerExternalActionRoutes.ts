@@ -74,7 +74,10 @@ import { verifyCurrentExternalActionPrincipal, verifyCurrentExternalActionPrinci
     verifyWorkflowExternalActionRequesterAuthorization,
     projectExternalActionMachineAdmissionRefusalCause, refuseExternalActionExecutionRequest,
     projectExternalActionMintInput, type WorkflowExternalActionAdmission } from '@/app/auth/externalActionExecutionAuthorization';
-import type { ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { projectExternalActionMachineReachDeniedV1, type ExternalActionAuthorizationRefusalPhase } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { readExternalActionMachineReachTargetV1 } from '@happier-dev/protocol/actions/agentStartActions';
+import { readMachineDriveCallerId, readMachineDriveRefusalInTx } from '@/app/machines/machineDriveReach';
+import { readSessionMachineDriveRefusalInTx } from '@/app/session/access/sessionAccess';
 import { ManagedMachineError, hasBoundManagedLifecycle, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedCreationSetup, projectManagedMachine, requireCurrentManagedMachineInTx, readManagedMachineInTx, sameManagedInput, readManagedController, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
 import { logUnexpectedRequestError } from '@/app/api/utils/logUnexpectedRequestError';
 import { readDatabaseErrorCode } from '@/storage/transactionErrors';
@@ -962,14 +965,36 @@ export function registerExternalActionRoutes(
                         ...(body.data.sessionActionSource ? { sessionActionSource: body.data.sessionActionSource } : {}),
                         ...('sessionActionOrigin' in principal ? { sessionActionOrigin: principal.sessionActionOrigin } : {}),
                     }))) return sendExternalActionHttpError(reply, 'target_unavailable', body.data.envelope.requestId);
+            const driveCallerMachineId = !continuation && !handoffContinuation && !handoffPreflight && !workflowAdmission
+                ? readMachineDriveCallerId(request, 'sessionActionOrigin' in principal ? body.data.sessionActionSource?.machineId : undefined)
+                : undefined;
+            const driveTarget = driveCallerMachineId === undefined ? null
+                : readExternalActionMachineReachTargetV1(actionId.data, body.data.envelope, { kind: 'machine', machineId: receivingMachineId });
+            const drivesReceivingMachine = driveTarget?.kind === 'machine' && driveTarget.machineId === receivingMachineId;
+            if (driveTarget && !drivesReceivingMachine && driveCallerMachineId !== undefined) {
+                const accountId = principal.accountId;
+                const denied = await inReadSnapshot(tx => driveTarget.kind === 'session'
+                    ? readSessionMachineDriveRefusalInTx(tx, {
+                        accountId, sessionId: driveTarget.sessionId, callerMachineId: driveCallerMachineId,
+                        resolveCurrentSessionMachine: app.resolveCurrentSessionMachine,
+                    })
+                    : readMachineDriveRefusalInTx(tx, {
+                        callerMachineId: driveCallerMachineId,
+                        targetMachineId: driveTarget.kind === 'machine' ? driveTarget.machineId : null,
+                    }));
+                if (denied) return sendExternalActionJson(reply, 403,
+                    projectExternalActionMachineReachDeniedV1(denied.details, body.data.envelope.requestId));
+            }
             const admission: Awaited<ReturnType<typeof resolveExternalActionExecutionMachineAdmissionInTx>> | null = handoffContinuation
                 ? await readAdmittedExternalActionHandoffMachineInTx(db, handoffContinuation.binding)
                 : !requesterOperationRead && continuation?.admission ? continuation.admission.machineAdmission
                 : handoffPreflight ? await readAdmittedExternalActionHandoffMachineInTx(db, handoffPreflight.binding)
                 : !requesterOperationRead && handoffAdmission
-                ? await resolveMachineAdmission({ actorAccountId: principal.accountId, machineId: receivingMachineId })
+                ? await resolveMachineAdmission({ actorAccountId: principal.accountId, machineId: receivingMachineId,
+                    ...(drivesReceivingMachine ? { driveCallerMachineId } : {}) })
                 : await resolveExternalActionExecutionMachineAdmissionInTx(db, { actorAccountId: principal.accountId,
                     machineId: receivingMachineId, actionId: actionId.data, envelope: body.data.envelope, carrier: 'select',
+                    ...(drivesReceivingMachine ? { driveCallerMachineId } : {}),
                     ...(requesterOperationRead ? { requesterOperationRead } : {}),
                     ...(telemetryCollectorCodec ? { telemetryCollectorCodec } : {}),
                     ...(!requesterOperationRead && workflowAdmission ? { workflowAdmission } : {}),
@@ -978,6 +1003,8 @@ export function registerExternalActionRoutes(
                     authentication: { authenticationAuthority: principal.authority,
                         authenticationEvidence: request.authTokenAuthenticationEvidence } });
             if (!admission || admission.kind !== 'admitted') {
+                if (admission?.code === 'machine_reach_denied') return sendExternalActionJson(reply, 403,
+                    projectExternalActionMachineReachDeniedV1(admission.details, body.data.envelope.requestId));
                 app.log.warn({ event: 'external_action_machine_admission_refused',
                     actionId: actionId.data, reasonCode: admission?.code ?? 'machine_unavailable' });
                 const failureCause = admission ? projectExternalActionMachineAdmissionRefusalCause(admission) : undefined;
@@ -1344,6 +1371,25 @@ export function registerExternalActionRoutes(
                         ...(wrapped.success && wrapped.data.sessionActionSource ? { sessionActionSource: wrapped.data.sessionActionSource } : {}),
                         ...('sessionActionOrigin' in principal ? { sessionActionOrigin: principal.sessionActionOrigin } : {}),
                     })) return sendExternalActionHttpError(reply, 'target_unavailable', envelope.requestId);
+            }
+
+            if (!admittedRoot && !continuation && !workflowAdmission) {
+                const callerMachineId = readMachineDriveCallerId(request,
+                    'sessionActionOrigin' in principal && wrapped.success ? wrapped.data.sessionActionSource?.machineId : undefined);
+                const driveTarget = callerMachineId === undefined ? null : readExternalActionMachineReachTargetV1(actionId.data, envelope);
+                if (driveTarget && callerMachineId !== undefined) {
+                    const accountId = principal.accountId;
+                    const denied = await inReadSnapshot(tx => driveTarget.kind === 'session'
+                        ? readSessionMachineDriveRefusalInTx(tx, {
+                            accountId, sessionId: driveTarget.sessionId, callerMachineId,
+                            resolveCurrentSessionMachine: app.resolveCurrentSessionMachine,
+                        })
+                        : readMachineDriveRefusalInTx(tx, {
+                            callerMachineId, targetMachineId: driveTarget.kind === 'machine' ? driveTarget.machineId : null,
+                        }));
+                    if (denied) return sendExternalActionJson(reply, 403,
+                        projectExternalActionMachineReachDeniedV1(denied.details, envelope.requestId));
+                }
             }
 
             dispatchedRequests.add(request);

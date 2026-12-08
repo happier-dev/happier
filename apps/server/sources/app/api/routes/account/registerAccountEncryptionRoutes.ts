@@ -34,6 +34,7 @@ import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption
 import { accountEncryptionCurrentnessSelect, projectAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountEncryptionCurrentness';
 import {
     PresentUserRequiredResponseSchema,
+    requireNonMachinePresentUserSignIn,
     requirePresentUser,
 } from "@/app/api/utils/requirePresentUser";
 
@@ -160,7 +161,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
     app.post(
         ACCOUNT_RECOVERY_ROTATION_PATH_V1,
         {
-            preHandler: [app.authenticate, requirePresentUser],
+            preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
             schema: {
                 body: AccountRecoveryRotationRequestV1Schema,
                 response: {
@@ -184,6 +185,7 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
             switch (result.status) {
                 case 'unavailable':
                     return reply.code(404).send({ error: 'not_found' });
+                case 'present_user_required':
                 case 'invalid_proof':
                 case 'rotation_password_required':
                     return reply.code(403).send({ error: result.status });

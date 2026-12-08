@@ -166,7 +166,8 @@ export function createCliAgentStartContext(
     // configuration. Never let its metadata-only observation stand in for an
     // admitted effective baseline in a later Role copy.
     if (!resolved || 'ok' in resolved) return resolved;
-    return { ...resolved, botPausedAt: session.botPausedAt, ...(scopeOnly ? { baseline: {
+    return { ...resolved, ...(settings && 'machineDriveReach' in settings ? { machineDriveReach: settings.machineDriveReach } : {}),
+      botPausedAt: session.botPausedAt, ...(scopeOnly ? { baseline: {
       machineId: resolved.baseline.machineId, directory: resolved.baseline.directory,
     } } : {}) };
   };

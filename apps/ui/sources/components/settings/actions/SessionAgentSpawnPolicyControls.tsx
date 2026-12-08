@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { SESSION_PERMISSION_MODES } from '@happier-dev/protocol/sessions/metadata/permission-modes';
-import { SessionAgentSpawnPolicyV1Schema, type MachineReachV1, type SessionAgentSpawnPolicyV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
+import { SessionAgentSpawnPolicyV1Schema, type SessionAgentSpawnPolicyV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -12,6 +12,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { machineReachForKind, MachineReachSection, type MachineReachKind } from '@/components/machines/policy/MachineReachSection';
+import { useMachineDriveReach } from '@/components/machines/policy/useMachineDriveReach';
 import { SettingAnchor, SettingRow } from '@/components/settings/shell/SettingRow';
 import { ACTIONS_CREATE_SESSION_SETTINGS } from '@/components/settings/actions/actionsSettings';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
@@ -195,7 +196,9 @@ export const SessionAgentSpawnPolicyControls = React.memo(function SessionAgentS
         [theme.colors.text.secondary],
     );
 
-    const reach = policy.machineReach;
+    const reach = useMachineDriveReach();
+    const rule = reach.data?.rule;
+    const writeReach = reach.update;
     const reachOptions = React.useMemo(() => [
         { id: 'any' as const, label: t('settingsActions.spawnPolicy.machineReach.options.any'),
             description: t(MACHINE_REACH_DESCRIPTION_KEYS.any) },
@@ -204,39 +207,39 @@ export const SessionAgentSpawnPolicyControls = React.memo(function SessionAgentS
         { id: 'machines' as const, label: t('settingsActions.spawnPolicy.machineReach.options.machines'),
             description: t(MACHINE_REACH_DESCRIPTION_KEYS.machines) },
     ], []);
-    const writeReach = React.useCallback((next: MachineReachV1) => {
-        void writeSetting(ACTIONS_CREATE_SESSION_SETTINGS.settings.machineReach, next);
-    }, [writeSetting]);
     const handleReachKind = React.useCallback((kind: MachineReachKind) => {
-        if (kind !== reach.kind) writeReach(machineReachForKind(kind));
-    }, [reach.kind, writeReach]);
+        if (kind !== rule?.kind) writeReach(machineReachForKind(kind));
+    }, [rule?.kind, writeReach]);
     const handleReachMachines = React.useCallback((machineIds: readonly string[]) => {
         writeReach(machineReachForKind('machines', machineIds));
     }, [writeReach]);
 
     return (
         <>
-        <MachineReachSection
+        {rule && !reach.failed ? <MachineReachSection
             testID="settings-actions:session-spawn-policy:machineReach"
             title={t('settingsActions.spawnPolicy.machineReach.sectionTitle')}
             description={t('settingsActions.spawnPolicy.machineReach.sectionDescription')}
-            machineIds={reach.kind === 'machines' ? reach.machineIds : null}
-            disabled={disabled}
+            machineIds={rule.kind === 'machines' ? rule.machineIds : null}
+            disabled={disabled || reach.busy}
             onChangeMachineIds={handleReachMachines}
             choice={(
-                <SettingAnchor setting={ACTIONS_CREATE_SESSION_SETTINGS.settings.machineReach}>
-                    <SegmentedChoiceItem
-                        testID="settings-actions:session-spawn-policy:machineReach:row"
-                        testIDPrefix="settings-actions:session-spawn-policy:machineReach:choice"
-                        title={t(ACTIONS_CREATE_SESSION_SETTINGS.settings.machineReach.titleKey)}
-                        options={reachOptions}
-                        value={reach.kind}
-                        disabled={disabled}
-                        onChange={handleReachKind}
-                    />
-                </SettingAnchor>
+                <SegmentedChoiceItem
+                    testID="settings-actions:session-spawn-policy:machineReach:row"
+                    testIDPrefix="settings-actions:session-spawn-policy:machineReach:choice"
+                    title={t('settingsActions.spawnPolicy.machineReach.title')}
+                    options={reachOptions}
+                    value={rule.kind}
+                    disabled={disabled || reach.busy}
+                    onChange={handleReachKind}
+                />
             )}
-        />
+        /> : <ItemGroup title={t('settingsActions.spawnPolicy.machineReach.sectionTitle')}>
+            <Item
+                title={t(reach.failed ? 'common.retry' : 'common.loading')}
+                onPress={reach.failed ? reach.retry : undefined}
+            />
+        </ItemGroup>}
         <ItemGroup
             title={t('settingsActions.spawnPolicy.title')}
             description={t('settingsActions.spawnPolicy.footer')}

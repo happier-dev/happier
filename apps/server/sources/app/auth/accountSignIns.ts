@@ -118,14 +118,16 @@ type SignedAccountSignInRawRow = Readonly<{
     id: string;
     label: string | null;
     lastSeenAt: SignInTimestamp | null;
+    machineId: string | null;
     tokenEpoch: number | bigint;
     status: string;
 }>;
 
 const PG_READ_SIGNED_ACCOUNT_SIGN_IN_SQL =
-    'SELECT s.id, s.label, s."lastSeenAt", a."tokenEpoch", CAST(a.status AS TEXT) AS status '
+    'SELECT s.id, s.label, s."lastSeenAt", m.id AS "machineId", a."tokenEpoch", CAST(a.status AS TEXT) AS status '
     + 'FROM "AccountSignIn" s '
     + 'INNER JOIN "Account" a ON a.id = s."accountId" '
+    + 'LEFT JOIN "Machine" m ON m."signInId" = s.id AND m."accountId" = s."accountId" '
     + 'WHERE s.id = $1 AND s."accountId" = $2';
 
 export async function readSignedAccountSignIn(
@@ -140,10 +142,11 @@ export async function readSignedAccountSignIn(
     } else {
         const { sql, raw, mysql, identifier } = accountSignInSql();
         [row] = await reader.$queryRaw<SignedAccountSignInRawRow[]>(sql`
-            SELECT s.id, s.label, s.${identifier("lastSeenAt")}, a.${identifier("tokenEpoch")},
+            SELECT s.id, s.label, s.${identifier("lastSeenAt")}, m.id AS ${identifier("machineId")}, a.${identifier("tokenEpoch")},
                 CAST(a.status AS ${raw(mysql ? "CHAR" : "TEXT")}) AS status
             FROM ${identifier("AccountSignIn")} s
             INNER JOIN ${identifier("Account")} a ON a.id = s.${identifier("accountId")}
+            LEFT JOIN ${identifier("Machine")} m ON m.${identifier("signInId")} = s.id AND m.${identifier("accountId")} = s.${identifier("accountId")}
             WHERE s.id = ${signInId} AND s.${identifier("accountId")} = ${accountId}
         `);
     }
@@ -152,6 +155,7 @@ export async function readSignedAccountSignIn(
         signIn: {
             id: row.id,
             label: row.label,
+            machineId: row.machineId,
             lastSeenAt: row.lastSeenAt === null
                 ? null
                 : row.lastSeenAt instanceof Date

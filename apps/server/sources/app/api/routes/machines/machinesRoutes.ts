@@ -15,6 +15,7 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { requireNonMachinePresentUserSignIn, PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
 import { parseBooleanEnv } from "@/config/env";
@@ -86,6 +87,7 @@ import { transitionMachineContentKeyInTx, readMachineContentKeySnapshotInTx } fr
 import { readCurrentManagedGuestActivityInTx } from '@/app/auth/externalActionExecutionAuthorization';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { registerMachineAccessRoutes } from './machineAccessRoutes';
+import { registerMachineDriveReachRoutes } from './registerMachineDriveReachRoutes';
 import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import { parseStoredMachinePresenceTransitions } from '@/app/presence/machinePresenceTransitions';
 import {
@@ -299,6 +301,7 @@ export function machinesRoutes(app: Fastify) {
     registerMachineMaintenanceRoutes(app);
     registerMachineSessionMessageReplyRoutes(app);
     registerMachineAccessRoutes(app);
+    registerMachineDriveReachRoutes(app);
     registerMachineReplacementRoutes(app);
     registerMachineContentRootUpgradeRoutes(app);
     registerMachinePoolRoutes(app, { io: app.machineDaemonPresence });
@@ -789,7 +792,7 @@ export function machinesRoutes(app: Fastify) {
                     const requiredSignInId = changesMachineInstallationKey(currentInstallationIdentityUpdate.data)
                         ? await requireCurrentMachineInstallationSignInInTx(tx, userId, registrationCredential)
                         : undefined;
-                    if (!managedEnrollment) await bindMachineRegistrationCredentialInTx(tx, current, registrationCredential);
+                    await bindMachineRegistrationCredentialInTx(tx, current, registrationCredential);
                     const currentWantsInstallationUpdate = Object.keys(currentInstallationIdentityUpdate.data).length > 0;
 
                     // Registration metadata/state/envelope are create-only. Existing metadata also contains
@@ -986,7 +989,7 @@ export function machinesRoutes(app: Fastify) {
                                         await markAccountChanged(tx, { accountId: userId, kind: 'machine', entityId: current.id });
                                     }
                                     if (managedEnrollment) await linkMachineEnrollmentInTx(tx, managedEnrollment, userId, existingSameAccount.id, declarationBodies, registrationCredential.signInId);
-                                    else await bindMachineRegistrationCredentialInTx(tx, winningMachine, registrationCredential);
+                                    await bindMachineRegistrationCredentialInTx(tx, winningMachine, registrationCredential);
                                     if (verifiedInstallationIdentity?.replacesMachineId) {
                                         machineReplacement = await applyVerifiedMachineRegistrationReplacement({ tx, accountId: userId,
                                             replacementMachineId: existingSameAccount.id, replacementMachine: winningMachine,
@@ -1033,8 +1036,9 @@ export function machinesRoutes(app: Fastify) {
 
     // POST /v1/machines/:id/revoke - revoke/forget a machine and invalidate its access.
     app.post('/v1/machines/:id/revoke', {
-        preHandler: app.authenticate,
+        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
         schema: {
+            response: { 403: PresentUserRequiredResponseSchema },
             params: z.object({
                 id: z.string(),
             }),

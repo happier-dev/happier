@@ -13,6 +13,7 @@ import {
 } from "@/app/auth/auth";
 import {
     PresentUserRequiredResponseSchema,
+    requireNonMachinePresentUserSignIn,
     requirePresentUser,
 } from "@/app/api/utils/requirePresentUser";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
@@ -80,6 +81,11 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
                 return await reply.code(403).send({ error: "credential_scope_denied" });
             }
 
+            if (request.body.encryption) {
+                await requireNonMachinePresentUserSignIn(request, reply);
+                if (reply.sent) return;
+            }
+
             const now = new Date();
             const expiresAt = request.body.expiresAt == null
                 ? null
@@ -115,7 +121,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
                 if (error instanceof ApiTokenOperationError && error.code === "account-disabled") {
                     return await reply.code(403).send({ error: "account-disabled" });
                 }
-                if (error instanceof ApiTokenOperationError && error.code === 'credential_scope_denied') {
+                if (error instanceof ApiTokenOperationError && (error.code === 'credential_scope_denied' || error.code === 'present_user_required')) {
                     return await reply.code(403).send({ error: error.code });
                 }
                 if (error instanceof ApiTokenOperationError && (

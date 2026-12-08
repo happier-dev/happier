@@ -2,6 +2,7 @@ import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js'
 import { MachineAvailabilityDiagnosticV1Schema } from '../machines/machineAccessV1.js';
 import { readFiniteCommandFailureDetailsV1 } from '../actions/operations/finiteCommandFailureV1.js';
 import { SocketRpcAnsweringClientCandidatesV1Schema } from './answeringClient.js';
+import { MachineReachDenialDetailsV1Schema } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE, readRpcErrorCode, RpcError, RPC_ERROR_CODES } from './errorIdentity.js';
 
 export {
@@ -34,6 +35,10 @@ export function createRpcCallError(opts: {
   if (typeof opts.effectAttempted === 'boolean') Object.assign(failure, { effectAttempted: opts.effectAttempted });
   if (availability?.success) return Object.assign(failure, { ok: false, errorCode: opts.errorCode, error: opts.error, details: availability.data });
   if (clients?.success) return Object.assign(failure, { details: { clients: clients.data } });
+  if (opts.errorCode === RPC_ERROR_CODES.MACHINE_REACH_DENIED) {
+    const reach = MachineReachDenialDetailsV1Schema.safeParse(opts.details);
+    if (reach.success) return Object.assign(failure, { details: reach.data });
+  }
   return finiteCommand ? Object.assign(failure, { details: finiteCommand }) : failure;
 }
 

@@ -25,7 +25,7 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { hasStoredSessionCredentialProvenance, readStoredCredentialCustodyForServerId, readStoredCredentials, writeCredentialsLegacy, writeCredentialsTokenOnly } from '@/persistence';
+import { hasStoredSessionCredentialProvenance, readStoredCredentialCustodyForServerId, readStoredCredentials, writeCredentialsDataKey, writeCredentialsLegacy, writeCredentialsTokenOnly } from '@/persistence';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import {
   deriveNativeEmailPasswordKeys,
@@ -993,6 +993,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         Buffer.from(parsed.bytes).toString('hex'),
       ]));
       let legacyContentKey: Uint8Array | undefined;
+      let contentRoot: Uint8Array | undefined;
       try {
         signal?.throwIfAborted();
         const serverApiUrl = resolveServerHttpBaseUrl();
@@ -1053,12 +1054,16 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         signal?.throwIfAborted();
         assertStillCaptured(captured);
         phase = 'credential_persistence';
-        await writeCredentialsLegacy({ token, secret: parsed.bytes, recoveryLocator: parsed.locator, legacyContentKey });
+        legacyContentKey ??= deriveAccountMachineKeyFromRecoverySecret(parsed.bytes);
+        contentRoot = deriveAccountContentRootV2(parsed.bytes);
+        await writeCredentialsDataKey({ token, machineKey: legacyContentKey, contentRoot,
+          publicKey: tweetnacl.box.keyPair.fromSecretKey(legacyContentKey).publicKey });
         const data = { accountId, serverId, machineId: registration.machineId };
         if (wantsJson(args)) await printJsonEnvelope({ ok: true, kind, data });
         else console.log('Recovery-key authentication successful.');
         return;
       } finally {
+        contentRoot?.fill(0);
         legacyContentKey?.fill(0);
         parsed.bytes.fill(0);
       }

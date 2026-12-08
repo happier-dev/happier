@@ -3,6 +3,7 @@ import type { ActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
 import type { MachineAvailabilityDiagnosticV1 } from '../machines/machineAccessV1.js';
 import type { FiniteCommandFailureDetailsV1 } from '../actions/operations/finiteCommandFailureV1.js';
 import type { SocketRpcAnsweringClientCandidateV1 } from './answeringClient.js';
+import type { MachineReachDenialDetailsV1 } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 
 export const MACHINE_RPC_TIMEOUT_ERROR_CODE = 'MACHINE_RPC_TIMEOUT';
 
@@ -17,6 +18,7 @@ export const RPC_ERROR_CODES = {
   /** Dispatch occurred, but currentness was lost before a result could be admitted. */
   OUTCOME_UNKNOWN: 'RPC_OUTCOME_UNKNOWN',
   FORBIDDEN: 'RPC_FORBIDDEN',
+  MACHINE_REACH_DENIED: 'machine_reach_denied',
   /** The Machine does not run the role that owns this method (its handlers are not registered). */
   MACHINE_ROLE_INACTIVE: 'machine_role_inactive',
   SESSION_MACHINE_CONTROL_UNAVAILABLE: 'RPC_SESSION_MACHINE_CONTROL_UNAVAILABLE',
@@ -43,7 +45,7 @@ export class RpcError extends Error {
   readonly rpcErrorCode: RpcErrorCode | string;
   readonly failureCause?: ActionFailureCauseV1;
   // No `declare` here: Babel-transformed loads (Metro, Playwright) reject it. Assigned after construction.
-  readonly details?: MachineAvailabilityDiagnosticV1 | FiniteCommandFailureDetailsV1
+  readonly details?: MachineAvailabilityDiagnosticV1 | FiniteCommandFailureDetailsV1 | MachineReachDenialDetailsV1
     | Readonly<{ clients: readonly SocketRpcAnsweringClientCandidateV1[] }>;
 
   constructor(message: string, rpcErrorCode: RpcErrorCode | string, failureCause?: ActionFailureCauseV1) {

@@ -200,3 +200,26 @@ it.each(['e2ee', 'plain'] as const)('keeps matching %s Settings writable through
     expect(posts).toBe(1);
     expect(writable).toBe(true);
 });
+
+it('imports the 0.2 cross-Machine restriction into the Home default without overwriting an existing rule', async () => {
+    const { createSecretSettingsTestHarness } = await import('@/components/settings/secrets/secretSettingsTestHarness');
+    const { ACCOUNT_MACHINE_DRIVE_REACH_PATH_V1 } = await import('@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1');
+    const attempts: unknown[] = [];
+    const account = await createSecretSettingsTestHarness({
+        mode: 'e2ee',
+        rawSettings: { sessionAgentSpawnPolicyV1: { allowCrossMachine: false } },
+        handleRequest: async (path, init) => {
+            if (path !== ACCOUNT_MACHINE_DRIVE_REACH_PATH_V1 || init?.method !== 'PUT') return null;
+            attempts.push(JSON.parse(String(init.body)));
+            return Response.json({ rule: { kind: 'any' }, override: { kind: 'any' } });
+        },
+    });
+    try {
+        expect(account.encryption).not.toBeNull();
+        await syncSettings({ credentials: account.credentials, encryption: account.encryption, settingsScope: account.scope,
+            pendingSettings: {}, clearPendingSettings: () => {} });
+        expect(attempts).toEqual([{ rule: { kind: 'own_machine' }, ifUnset: true }]);
+    } finally {
+        await account.dispose();
+    }
+});

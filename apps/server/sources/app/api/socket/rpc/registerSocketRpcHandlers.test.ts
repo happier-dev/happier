@@ -2848,6 +2848,24 @@ expect(unverifiedMachineSocket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERRO
         });
     });
 
+    it("refuses a Machine-driving RPC from a terminal without a verified Machine", async () => {
+        const method = `machine-1:${RPC_METHODS.SESSION_SPAWN_NEW}`;
+        const emitWithAck = vi.fn().mockResolvedValue({ type: "success", sessionId: "session-new" });
+        const target = { id: "machine-1-socket", data: { clientType: "machine-scoped", machineId: "machine-1" },
+            timeout: () => ({ emitWithAck }) };
+        const { io } = createTargetRoutingIo({ [`rpc:user-1:${method}`]: [target], [target.id]: [target] });
+        const socket = createFakeSocket({ data: { clientType: "user-scoped", authTokenKind: "terminal",
+            authAuthority: "account_automation" } });
+        const callback = vi.fn();
+        registerSocketRpcHandlers({ userId: "user-1", socket: socket as unknown as Socket, io });
+        await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method, params: "sealed-spawn-request" }, callback);
+
+        expect(callback).toHaveBeenCalledWith(expect.objectContaining({
+            ok: false, errorCode: "machine_reach_denied", details: { rule: { kind: "machines", machineIds: [] } },
+        }));
+        expect(emitWithAck).not.toHaveBeenCalled();
+    });
+
     it("rejects a machine-scoped socket registering another machine's RPC prefix", async () => {
         const join = vi.fn().mockResolvedValue(undefined);
         const socket = createFakeSocket({

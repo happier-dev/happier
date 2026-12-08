@@ -1417,6 +1417,7 @@ describe("managed acquisition durable authority", () => {
             ...(kind === 'preset-default' ? { enrollmentIdentity } : {}) } };
         const admittedContent = { t: 'plain' as const, v: { ...baseContent.v, enrollmentIdentity } };
         const enrollingAccount = kind !== 'one-off' ? await db.account.create({ data: createSignedAccountContentBinding() }) : account;
+        const signIn = await db.accountSignIn.create({ data: { accountId: enrollingAccount.id, kind: 'terminal' } });
         const preset = kind !== 'one-off' ? await db.managedMachinePreset.create({ data: {
             homeId, custodianAccountId: enrollingAccount.id, name: '', launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', content: baseContent, recipients: [] }),
             controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
@@ -1438,7 +1439,8 @@ describe("managed acquisition durable authority", () => {
                 externalActionExecutionAuthorized: true, externalActionExecutionMachineId: controller.machineId,
                 externalActionEffectActionId: action, externalActionExecutionRequestId: request.input.requestId,
                 externalActionExecutionCustodianAccountId: account.id,
-            }), { externalActionExecutionRequestEnvelopeDigest: request.requestEnvelopeDigest,
+            }), { ...(incoming.url === '/v1/machines' ? { authTokenKind: 'terminal', authSignInId: signIn.id,
+                authTokenEpoch: enrollingAccount.tokenEpoch } : {}), externalActionExecutionRequestEnvelopeDigest: request.requestEnvelopeDigest,
                 headers: incoming.headers, params: incoming.params, query: incoming.query });
         });
         machinesRoutes(app);
@@ -1548,6 +1550,7 @@ describe("managed acquisition durable authority", () => {
         const registered = await register(machineId, correlation);
         expect(registered.statusCode, registered.body).toBe(200);
         expect((await db.managedMachine.findUniqueOrThrow({ where: { id: cold.id } })).enrolledMachineId).toBe(machineId);
+        expect((await db.machine.findUniqueOrThrow({ where: { id: machineId } })).signInId).toBe(signIn.id);
         expect((await register(machineId, correlation)).statusCode).toBe(200);
         const substitutedGuest = await register(`${machineId}-other`, correlation);
         expect(substitutedGuest.statusCode, substitutedGuest.body).toBe(409);

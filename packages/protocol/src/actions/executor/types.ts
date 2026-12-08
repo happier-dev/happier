@@ -1313,6 +1313,8 @@ export type ActionExecutorContext = Readonly<{
    * here so protocol does not own account-settings lookup.
    */
   sessionAgentSpawnPolicyV1?: unknown;
+  /** Home projection for an early refusal. */
+  machineDriveReach?: import('../../account/settings/sessionAgentSpawnPolicyV1.js').MachineReachV1;
 
   /**
    * Live action settings for this invocation. Passing the concrete settings lets

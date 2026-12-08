@@ -1,3 +1,4 @@
+import type { MachineReachDenialDetailsV1 } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { MachinePresenceTransitionsV1Schema } from './machinePresenceTransitionsV1.js';
 export { MachinePresenceTransitionsV1Schema, MachinePresenceReadInputV1Schema,
@@ -134,6 +135,7 @@ export type MachineAdmission =
   | Readonly<{ kind: 'admitted'; actorAccountId: string; custodianAccountId: string; machineId: string; installationId: string; role: MachineAccessRoleV1; encryptionMode: 'plain' | 'e2ee';
       /** Request-local observation for relay refusal. Do not send in the installation admission context. */
       disconnectedDiagnostic?: MachineAvailabilityDiagnosticV1 }>
+  | Readonly<{ kind: 'denied'; code: 'machine_reach_denied'; details: MachineReachDenialDetailsV1; diagnostic?: never; requiredRole?: never }>
   | Readonly<{ kind: 'denied'; code: MachineAccessRefusalCode; diagnostic?: MachineAvailabilityDiagnosticV1;
       /** Internal admission evidence; public transports project it into their existing refusal envelope. */
       requiredRole?: 'manage' }>;

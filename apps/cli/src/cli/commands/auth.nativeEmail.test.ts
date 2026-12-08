@@ -30,7 +30,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 // Load the Ink auth UI eagerly so module-readiness errors surface instead of
 // the command's secret-safe projection.
 import '@/ui/auth';
-import { reloadConfiguration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -207,10 +207,10 @@ describe('native email and recovery CLI commands', () => {
     try {
       await handleAuthCommand(['recovery-key', 'login', '--key', formatRecoveryKey(secret, locator), '--json']);
       expect(output.json()).toMatchObject({ ok: true, data: { accountId } });
+      const credentialFile = await readFile(configuration.privateKeyFile, 'utf8');
+      expect(credentialFile.includes(encodeBase64(secret))).toBe(false);
       const stored = await readStoredCredentials();
-      expect(stored).toMatchObject({
-        token: terminalBearer, encryption: { type: 'legacy', secret, recoveryLocator: locator, legacyContentKey },
-      });
+      expect(stored?.token).toBe(terminalBearer);
       const identifiers = (material: AccountScopedCryptoMaterial) => {
         const input = { accountId, material, mode: 'e2ee' as const, components: ['owner', 'é'] };
         return [
@@ -410,7 +410,9 @@ describe('native email and recovery CLI commands', () => {
         expect(await readStoredCredentials()).toBeNull();
       } else if (succeeds) {
         expect(envelope).toEqual(expect.objectContaining({ ok: true, data: expect.objectContaining({ accountId: 'account-1' }) }));
-        expect(await readStoredCredentials()).toMatchObject({ token: terminalBearer, encryption: { type: 'legacy', secret: recoverySecret } });
+        const credentialFile = await readFile(configuration.privateKeyFile, 'utf8');
+        expect(credentialFile.includes(encodeBase64(recoverySecret))).toBe(false);
+        expect(await readStoredCredentials()).toMatchObject({ token: terminalBearer });
       } else {
         expect(envelope).toMatchObject({ ok: false, error: { code: failureCode, phase: 'challenge_redemption' } });
         expect(await readStoredCredentials()).toBeNull();

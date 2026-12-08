@@ -1,3 +1,5 @@
+import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx } from '@/app/machines/machineDriveReach';
+import { readStoredCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
 import { isDeepStrictEqual } from "node:util";
 import { requiresPaidTeamSeat } from "@/app/teams/memberships/teamGrowth";
 import type { TeamRole } from "@/storage/enums.generated";
@@ -1281,4 +1283,21 @@ export async function listCurrentSessionAudienceAccountsInTx(input: {
     const readPage = await captureSessionAudienceAccountReaderInTx({ ...input, select: { id: true } });
     const rows = await readPage(input.afterAccountId);
     return rows.map(row => ({ accountId: row.id }));
+}
+
+/** Reach is decided against Session placement, never against the request's carrier. */
+export async function readSessionMachineDriveRefusalInTx(
+    reader: Tx,
+    input: Readonly<{ accountId: string; sessionId: string; callerMachineId: string | null;
+        resolveCurrentSessionMachine?: (actor: { accountId: string; sessionId: string }) => Promise<string | null> }>,
+) {
+    const rule = await readEffectiveMachineDriveReachInTx(reader, input.callerMachineId);
+    if (rule.kind === 'any') return null;
+    const session = await reader.session.findUnique({
+        where: { id: input.sessionId },
+        select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true },
+    });
+    const target = session && readStoredCommittedSessionInputMachineTarget(session);
+    const targetMachineId = target?.machineId ?? await input.resolveCurrentSessionMachine?.(input) ?? null;
+    return projectMachineDriveReachDenial(rule, input.callerMachineId, targetMachineId);
 }

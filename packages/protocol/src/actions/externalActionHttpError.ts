@@ -6,6 +6,7 @@ import { ClientActionRpcFailureCodeV1Schema, ActionExecuteFailureSchema, ActionF
 import { RPC_ERROR_CODES } from '../rpc/errors.js';
 import { MachineAvailabilityDiagnosticV1Schema, type MachineAvailabilityDiagnosticV1 } from '../machines/machineAccessV1.js';
 import { ExternalActionRequestIdV1Schema } from './externalActionRequestId.js';
+import { MachineReachDenialDetailsV1Schema, type MachineReachDenialDetailsV1 } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 
 export { ExternalActionRequestIdV1Schema };
 
@@ -90,6 +91,19 @@ const ExternalActionTargetRefusalHttpErrorSchema = lazyZodSchema(() => z.strictO
   code: z.literal('target_not_local'),
   phase: z.optional(ExternalActionTargetRefusalPhaseSchema),
 }));
+const ExternalActionMachineReachDeniedHttpErrorSchema = lazyZodSchema(() => z.strictObject({
+  error: z.literal('invalid_request'),
+  code: z.literal('machine_reach_denied'),
+  details: MachineReachDenialDetailsV1Schema,
+  requestId: z.optional(ExternalActionRequestIdV1Schema),
+}));
+
+export function projectExternalActionMachineReachDeniedV1(details: MachineReachDenialDetailsV1, requestId?: string) {
+  return ExternalActionMachineReachDeniedHttpErrorSchema.parse({
+    error: 'invalid_request', code: 'machine_reach_denied', details,
+    ...(requestId === undefined ? {} : { requestId }),
+  });
+}
 export const ExternalActionManagedAdmissionReceiptV1Schema = lazyZodSchema(() => z.strictObject({
   managedId: z.string().check(z.minLength(1), z.refine(value => value.trim() === value)),
 }));
@@ -162,6 +176,7 @@ export function readActionCredentialScopeDeniedHttpFailureV1(
 /** One strict redacted outer error union shared by both Action HTTP origins. */
 export const ExternalActionHttpErrorSchema = lazyZodSchema(() => z.union([
   ExternalActionSubmittedUnknownHttpErrorSchema,
+  ExternalActionMachineReachDeniedHttpErrorSchema,
   ExternalActionInvalidRequestHttpErrorSchema,
   ExternalActionTargetRefusalHttpErrorSchema,
   ExternalActionTargetUnavailableHttpErrorSchema,

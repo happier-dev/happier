@@ -3,10 +3,11 @@ import * as React from 'react';
 import type { MachineReachV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 
 import { machineReachForKind, MachineReachSection } from '@/components/machines/policy/MachineReachSection';
+import { useMachineDriveReach } from '@/components/machines/policy/useMachineDriveReach';
 import { useMachineAuthority } from '@/components/machines/security/useMachineAuthority';
-import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
-import { normalizeSessionAgentSpawnPolicy } from '@/components/settings/actions/SessionAgentSpawnPolicyControls';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import {
   SegmentedChoiceItem,
@@ -14,14 +15,9 @@ import {
 } from '@/components/ui/lists/SegmentedChoiceItem';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
-import { useSetting } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
 
 type MachineReachChoice = 'default' | 'this_machine' | 'machines' | 'any';
-
-const REACH_BY_MACHINE = {
-  anchor: 'actions.createSession.machineReachByMachineId',
-} as const;
 
 function readChoice(own: MachineReachV1 | undefined): MachineReachChoice {
   if (!own) return 'default';
@@ -43,12 +39,6 @@ function describeInherited(account: MachineReachV1): string {
   );
 }
 
-/**
- * Machine → Security "Where its agents can start work": the Account's agent-start rule for agents running on this
- * Machine. It is my Account's preference keyed by this calling Machine (absent = the Account rule), so it reads the
- * same for me on a shared Machine and never limits what I do myself. Agents that share the daemon's user could read its
- * credential and work around the rule, so a restricted rule recommends separate users where they can be turned on.
- */
 export const MachineAgentReachSection = React.memo(
   function MachineAgentReachSection(
     props: Readonly<{
@@ -65,7 +55,7 @@ export const MachineAgentReachSection = React.memo(
     const inScope =
       scope !== null &&
       areServerProfileIdentifiersEquivalent(scope.serverId, props.serverId);
-    return inScope ? <MachineAgentReachSectionBody {...props} /> : null;
+    return inScope && props.canManage && !props.shared ? <MachineAgentReachSectionBody {...props} /> : null;
   },
 );
 
@@ -80,16 +70,12 @@ function MachineAgentReachSectionBody(
   }>,
 ) {
   const { machineId, machineName } = props;
-  const rawPolicy = useSetting('sessionAgentSpawnPolicyV1');
-  const policy = React.useMemo(
-    () => normalizeSessionAgentSpawnPolicy(rawPolicy),
-    [rawPolicy],
-  );
-  const byMachine = policy.machineReachByMachineId;
-  const own = byMachine[machineId];
-  const choice = readChoice(own);
-  const effective = own ?? policy.machineReach;
-  const writeSetting = useSettingActionWriter({ serverId: props.serverId });
+  const reach = useMachineDriveReach(machineId);
+  const own = reach.data?.override;
+  const choice = readChoice(own ?? undefined);
+  const accountDefault = reach.data?.accountDefault;
+  const effective = reach.data?.rule;
+  const writeOwn = reach.update;
   const authority = useMachineAuthority({
     machineId,
     serverId: props.serverId,
@@ -99,16 +85,6 @@ function MachineAgentReachSectionBody(
     authority.separateUsers.availability.kind === 'can_turn_on' ||
     authority.separateUsers.availability.kind === 'repairable';
 
-  const writeOwn = React.useCallback(
-    (next: MachineReachV1 | null) => {
-      const { [machineId]: _previous, ...others } = byMachine;
-      void writeSetting(
-        REACH_BY_MACHINE,
-        next ? { ...others, [machineId]: next } : others,
-      );
-    },
-    [byMachine, machineId, writeSetting],
-  );
   const handleChoice = React.useCallback(
     (next: MachineReachChoice) => {
       if (next === choice) return;
@@ -136,7 +112,7 @@ function MachineAgentReachSectionBody(
         label: t(
           'settingsActions.spawnPolicy.machineReach.machine.options.default',
         ),
-        description: describeInherited(policy.machineReach),
+        description: accountDefault ? describeInherited(accountDefault) : undefined,
       },
       {
         id: 'this_machine',
@@ -157,7 +133,7 @@ function MachineAgentReachSectionBody(
           'settingsActions.spawnPolicy.machineReach.machine.descriptions.machines',
         ),
       },
-      // An unrestricted rule for this Machine is only shown when one is stored (another device or an agent set it).
+      // Show an explicitly stored unrestricted rule so it can be replaced.
       ...(choice === 'any'
         ? [
             {
@@ -170,10 +146,18 @@ function MachineAgentReachSectionBody(
           ]
         : []),
     ],
-    [choice, machineName, policy.machineReach],
+    [choice, machineName, accountDefault],
   );
 
   const testID = 'machine-security-agent-reach';
+  if (!reach.data || reach.failed) return (
+    <ItemGroup title={t('settingsActions.spawnPolicy.machineReach.machine.title')}>
+      <Item
+        title={t(reach.failed ? 'common.retry' : 'common.loading')}
+        onPress={reach.failed ? reach.retry : undefined}
+      />
+    </ItemGroup>
+  );
   return (
     <MachineReachSection
       testID={testID}
@@ -183,6 +167,7 @@ function MachineAgentReachSectionBody(
         { machine: machineName },
       )}
       machineIds={own?.kind === 'machines' ? own.machineIds : null}
+      disabled={reach.busy}
       onChangeMachineIds={handleMachines}
       choice={
         <SegmentedChoiceItem
@@ -192,11 +177,12 @@ function MachineAgentReachSectionBody(
           options={options}
           value={choice}
           valueSource={choice === 'default' ? 'inherited' : 'set'}
+          disabled={reach.busy}
           onChange={handleChoice}
         />
       }
       notice={
-        effective.kind !== 'any' && isolationCanTurnOn && props.canManage ? (
+        effective?.kind !== 'any' && isolationCanTurnOn ? (
           <SectionContentRow>
             <AttentionBanner
               testID={`${testID}:isolation`}

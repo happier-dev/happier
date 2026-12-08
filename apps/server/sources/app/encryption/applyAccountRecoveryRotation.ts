@@ -31,7 +31,7 @@ import { completeAccountContentRootUpgradeInTx } from './completeAccountContentR
 export class AccountRecoveryRotationRevisionConflict extends Error {}
 
 type RotationResult = AccountRecoveryRotationResponseV1 | Readonly<{
-    status: 'unavailable' | Exclude<AccountRecoveryRotationErrorCodeV1, 'not_found' | 'present_user_required'>;
+    status: 'unavailable' | Exclude<AccountRecoveryRotationErrorCodeV1, 'not_found'>;
 }>;
 
 type RotationPrincipal = Readonly<{ accountId: string; tokenEpoch: number; signInId: string }>;
@@ -95,7 +95,9 @@ async function applyAccountRecoveryRotationInTx(
         if (error instanceof AccountSessionOwnerMetadataFenceAccountNotFoundError) return { status: 'unavailable' };
         throw error;
     }
-    if (!await auth.isSignedCredentialCurrent(tx, { accountId, tokenEpoch, signInId })) return { status: 'unavailable' };
+    const credential = await auth.isSignedCredentialCurrent(tx, { accountId, tokenEpoch, signInId });
+    if (!credential) return { status: 'unavailable' };
+    if (credential.signIn?.machineId !== null) return { status: 'present_user_required' };
     const current = await readCurrentAccountPqBindingInTx(tx, accountId);
     if (!current) return { status: 'unavailable' };
 

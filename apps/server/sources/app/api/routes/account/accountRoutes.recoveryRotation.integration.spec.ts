@@ -136,6 +136,12 @@ describe('Account recovery key rotation', () => {
             expect(read.statusCode, read.body).toBe(200);
             expect(read.json()).toMatchObject({ status: 'ready', homeId, accountId, locator: accountSigningPublicKey,
                 passwordRevision: 1, historyCapsule: null });
+            const signInId = (await auth.verifyToken(token))?.signIn?.id;
+            expect(signInId).toBeTruthy();
+            await db.machine.create({ data: { id: randomUUID(), accountId, signInId, metadata: 'test' } });
+            const machineRead = await app.inject({ method: 'POST', url: rotationPath, headers, payload: { operation: 'read' } });
+            expect(machineRead.statusCode).toBe(403);
+            expect(machineRead.json()).toEqual({ error: 'present_user_required' });
         }, { authentication: 'real' });
     });
 

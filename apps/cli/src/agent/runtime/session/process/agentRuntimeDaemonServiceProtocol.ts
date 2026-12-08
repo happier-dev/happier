@@ -2,7 +2,7 @@ import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { z } from 'zod/mini';
 import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { AgentSessionConnectedAccountIdentityObservedEventV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
-import { SessionAgentSpawnPolicyV1StrictSchema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
+import { MachineReachV1Schema, SessionAgentSpawnPolicyV1StrictSchema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { SessionAgentStartAllowListsV1StrictSchema } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
 import { RUNNER_EXECUTION_RUN_SNAPSHOT_OPERATIONS, RUNNER_EXECUTION_RUN_SNAPSHOT_RESULTS } from './executionRunSnapshotProtocol';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
@@ -83,6 +83,7 @@ export const TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT =
 const OpaqueIdSchema = z.string().check(z.trim(), z.minLength(1), z.maxLength(512));
 // Host-private projection: never transport the requester's Account document.
 const AgentStartPolicyV1Schema = z.strictObject({
+  machineDriveReach: z.optional(asHostProtocolZod(MachineReachV1Schema)),
   workDepthLimit: z.int().check(z.gte(0)),
   sessionAgentStartAllowListsV1: asHostProtocolZod(SessionAgentStartAllowListsV1StrictSchema),
   sessionAgentSpawnPolicyV1: asHostProtocolZod(SessionAgentSpawnPolicyV1StrictSchema),

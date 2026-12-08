@@ -563,7 +563,8 @@ describe("authRoutes (API-token management) (integration)", () => {
         const encryptionAccess = { v: 1, serverIdentityId: await getOrCreateServerIdentityId(),
             contentPublicKey: privacyKit.encodeBase64(new Uint8Array(content.publicKey)),
             wrappedContentPrivateKey: privacyKit.encodeBase64(new Uint8Array(72).fill(7), "base64url") };
-        const signed = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
+        const appSignIn = await db.accountSignIn.create({ data: { accountId: account.id, kind: 'account', method: 'qr' } });
+        const signed = await auth.createToken(account.id, undefined, { signIn: { existing: appSignIn.id },
             kind: 'account',
             authority: 'present_user',
             authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }],
@@ -572,6 +573,15 @@ describe("authRoutes (API-token management) (integration)", () => {
         const tokenLabel = await prepareE2eeAccountApiTokenLabel(account.id, tokenId, "Encrypted SDK");
         await app.ready();
         try {
+            const { id: signInId } = await db.accountSignIn.create({ data: { accountId: account.id, kind: 'terminal' } });
+            const machineTerminal = await auth.createToken(account.id, undefined, {
+                signIn: { existing: signInId }, kind: 'terminal', authority: 'account_automation',
+            });
+            await db.machine.create({ data: { id: randomUUID(), accountId: account.id, signInId, metadata: 'test' } });
+            const refused = await app.inject({ method: 'POST', url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
+                headers: bearer(machineTerminal), payload: { tokenId, label: tokenLabel, encryption: { access: encryptionAccess } } });
+            expect(refused.statusCode).toBe(403);
+            expect(refused.json()).toEqual({ error: 'present_user_required' });
             const create = () => app.inject({
                 method: "POST",
                 url: ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
@@ -710,7 +720,10 @@ describe("authRoutes (API-token management) (integration)", () => {
         const wrappingSecret = tweetnacl.randomBytes(32);
         const access = await wrapApiTokenEncryptionAccessV2({ context, wrappingSecret, contentPrivateKey: legacyContent.secretKey,
             contentRoot, randomBytes: tweetnacl.randomBytes });
-        const signed = await auth.createToken(accountId, undefined, { kind: "account", authority: "present_user", signIn: { none: "readiness" } });
+        const appSignIn = await db.accountSignIn.create({ data: { accountId, kind: 'account', method: 'qr' } });
+        const signed = await auth.createToken(accountId, undefined, {
+            kind: "account", authority: "present_user", signIn: { existing: appSignIn.id },
+        });
         const app = createTestApp();
         await app.ready();
         try {

@@ -12,7 +12,7 @@ import { terminalAuthRequestExpiresAt, type TerminalAuthRequestPolicy } from "./
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import {
     PresentUserRequiredResponseSchema,
-    requirePresentUser,
+    requireNonMachinePresentUserSignIn,
 } from "@/app/api/utils/requirePresentUser";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { evaluateProvisioningResponsePolicy, inspectProvisioningResponseKind } from "./provisioningResponsePolicy";
@@ -458,7 +458,7 @@ export function registerTerminalAuthRequestRoutes(
     // Approve auth request
     app.post('/v1/auth/response', {
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.terminalRequest.complete") },
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
         schema: {
             body: z.strictObject({
                 response: z.string(),

@@ -42,6 +42,7 @@ import { isMachineOperationSupportedForRequester, type MachineOperationRequester
 import { isMachineRecipientWorkPending, projectMachineRecipientWork, readMachineAudienceAccountIdsInTx, readMachineAudienceAccountIdsForMachinesInTx, readMachineRecipientWorkInTx, readMachineRecipientWorkSummariesInTx } from './machineRecipientWork';
 import { classifyMachineAvailabilityState, readManagedMachineDisconnectedDiagnostic, readMachineOnlineAvailabilityDiagnostic } from './machineStateGuards';
 import { MACHINE_PERMISSION_FACTS_SELECT, contributions, readMachineRoleGraphInTx, projectMachineRoles, readMachineRoleGraphForMachinesInTx, projectMachineTeamRoles, expandMachineIdsWithManagedGuestsInTx, readManagedGuestEdgesInTx, closeOverManagedGuests, readMachineCustodianRole } from './machineRole';
+import { projectMachineDriveReachDenial, readEffectiveMachineDriveReachInTx, readMachineDriveRefusalInTx } from './machineDriveReach';
 import { MACHINE_RESOURCE_FACTS_SELECT, MACHINE_ACCESS_FACTS_SELECT, buildMachineAdmissionFactsSelect, machineAccessGrantRelationsSelect } from './machineAccessFactsSelect';
 export { MACHINE_ACCESS_FACTS_SELECT, buildMachineAdmissionFactsSelect } from './machineAccessFactsSelect';
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
@@ -439,6 +440,8 @@ export async function readMachineDataKeyForCallerInTx(tx: Tx, input: MachineActo
     return opening?.access.accessState === 'ready' ? opening.callerDataEncryptionKey : null;
 }
 export interface MachineAdmissionInput extends MachineActor, Partial<MachineOperationRequesterContext> {
+    /** Provided only by a verified ingress on a new Machine-driving admission. */
+    driveCallerMachineId?: string | null;
     requiredRole?: MachineAccessRoleV1;
     requireOnline?: boolean;
     retainDisconnectedDiagnostic?: boolean;
@@ -815,14 +818,21 @@ async function resolveMachineAdmissionsFromFactsByIdInTx(
     machineIds: readonly string[],
     input: MachineAdmissionsInput & Readonly<{ purpose?: 'workflow' }>,
 ): Promise<Map<string, MachineAdmission | WorkflowMachineAdmission>> {
+    const driveCallerMachineId = input.driveCallerMachineId;
+    const driveReach = driveCallerMachineId === undefined ? undefined
+        : await readEffectiveMachineDriveReachInTx(tx, driveCallerMachineId);
     const roles = await machineRolesInTx(tx, [...byId.values()], [input.actorAccountId]);
     const foreignEncryptedIds = [...byId.values()].filter(row => row.accountId !== input.actorAccountId
         && roles.get(row.id)?.get(input.actorAccountId) && resourceMode(row) === 'e2ee').map(row => row.id);
     const material = foreignEncryptedIds.length > 0
         ? await readRecipientAccessMaterialInTx(tx, input.actorAccountId, foreignEncryptedIds) : undefined;
     const admissions = new Map<string, MachineAdmission | WorkflowMachineAdmission>();
-    for (const machineId of machineIds) admissions.set(machineId, await machineAdmissionFromFactsWithRoleInTx(tx, byId.get(machineId) ?? null,
-        { ...input, machineId }, roles.get(machineId)?.get(input.actorAccountId) ?? null, material));
+    for (const machineId of machineIds) {
+        const reachDenial = driveReach && driveCallerMachineId !== undefined
+            ? projectMachineDriveReachDenial(driveReach, driveCallerMachineId, machineId) : null;
+        admissions.set(machineId, reachDenial ?? await machineAdmissionFromFactsWithRoleInTx(tx, byId.get(machineId) ?? null,
+            { ...input, machineId }, roles.get(machineId)?.get(input.actorAccountId) ?? null, material));
+    }
     return admissions;
 }
 
@@ -853,6 +863,12 @@ export async function resolveMachineAdmissionsFromFactsInTx(tx: Tx, rows: readon
 export function resolveMachineAdmissionFromFactsInTx(tx: Tx, row: MachineAdmissionFacts | null, input: WorkflowMachineAdmissionInput): Promise<WorkflowMachineAdmission>;
 export function resolveMachineAdmissionFromFactsInTx(tx: Tx, row: MachineAdmissionFacts | null, input: MachineAdmissionInput): Promise<MachineAdmission>;
 export async function resolveMachineAdmissionFromFactsInTx(tx: Tx, row: MachineAdmissionFacts | null, input: MachineAdmissionInput & Readonly<{ purpose?: 'workflow' }>): Promise<MachineAdmission | WorkflowMachineAdmission> {
+    if (input.driveCallerMachineId !== undefined) {
+        const denied = await readMachineDriveRefusalInTx(tx, {
+            callerMachineId: input.driveCallerMachineId, targetMachineId: input.machineId,
+        });
+        if (denied) return denied;
+    }
     return machineAdmissionFromFactsWithRoleInTx(tx, row ? { ...row, ...projectResourceGrantRows(row.grants) } : null, input);
 }
 function machineAdmissionFromFactsWithRoleInTx(tx: Tx, row: MachineFacts | null,

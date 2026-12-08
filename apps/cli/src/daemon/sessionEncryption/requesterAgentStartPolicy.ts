@@ -1,8 +1,8 @@
-import type { AccountSettings } from '@happier-dev/protocol';
+import type { AccountSettings, MachineReachV1 } from '@happier-dev/protocol';
 import type { RequesterSessionRuntimeContext } from './requesterSessionCredentials';
 
 export type RequesterAgentStartPolicyV1 = Readonly<Pick<AccountSettings,
-  'workDepthLimit' | 'sessionAgentStartAllowListsV1' | 'sessionAgentSpawnPolicyV1'>>;
+  'workDepthLimit' | 'sessionAgentStartAllowListsV1' | 'sessionAgentSpawnPolicyV1'> & { machineDriveReach?: MachineReachV1 }>;
 
 export function projectRequesterAgentStartPolicyV1(settings: AccountSettings): RequesterAgentStartPolicyV1 {
   return { workDepthLimit: settings.workDepthLimit,

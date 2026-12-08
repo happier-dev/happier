@@ -95,6 +95,10 @@ import {
 } from '@/app/session/messages/sessionInputAdmission';
 import { db } from "@/storage/db";
 import { readMachineAdmissionFactsInTx, resolveMachineAdmission, resolveMachineAdmissionFromFactsInTx } from "@/app/machines/machineAccess";
+import { readMachineDriveCallerId, readMachineDriveRefusalInTx } from '@/app/machines/machineDriveReach';
+import { hasAgentMachineDriveActionV1, isAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
+import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
+import { isPrivateSessionSpawnRpcMethodV1, resolveMachineRpcGovernance } from '@happier-dev/protocol/machines/peer/mediation/rpc/governanceV1';
 import { isMachineOperationSupportedForRequester, isRetainedMachineOperationRequest, type MachineOperationRequesterContext } from '@/app/machines/machineOperationSupport';
 import { readMachineDevcontainerWorkspaceSyncRouteInTx } from "@/app/machines/managed/managedRows";
 import { recoverMachineAccessLossCustody } from '@/app/machines/machineAccessCustody';
@@ -762,6 +766,11 @@ function buildForbiddenRpcResponse(
         // A typed admission refusal is never forwarded, so the receiver did nothing.
         ...(reason || phase ? { effectAttempted: false as const } : {}),
     };
+}
+
+function buildMachineReachRpcRefusal(details: MachineReachDenialDetailsV1) {
+    return { ok: false as const, error: RPC_ERROR_MESSAGES.FORBIDDEN,
+        errorCode: RPC_ERROR_CODES.MACHINE_REACH_DENIED, details, effectAttempted: false as const };
 }
 
 /**
@@ -2002,6 +2011,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     actorAccountId, credentialAccountId: params.userId,
                     sessionId, rule: sessionAuthorization, authentication: sessionRequestAuthentication,
                     tokenAuthentication: requestAuthentication, viewerPrincipal: viewer?.principal,
+                    driveCallerMachineId: readMachineDriveCallerId(readSocketData(params.socket),
+                        sessionActionOrigin && !verifiedExternalAction ? readMachineScopedSocketMachineId(params.socket) ?? undefined : undefined),
                     io: params.io, presence: params.sessionPublisherPresence,
                 });
                 if (decision.status !== 'allowed') {
@@ -2011,7 +2022,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         durationMs: Date.now() - startedAt,
                         result: "error",
                     });
-                    callback?.('refusal' in decision
+                    callback?.('machineReachDenied' in decision ? buildMachineReachRpcRefusal(decision.machineReachDenied)
+                        : 'refusal' in decision
                         ? buildForbiddenRpcResponse(decision.refusal, "rpc.admission.session_credential")
                         : buildSessionAccessRpcRefusal(decision.status, sessionAuthorization.method === RPC_METHODS.STOP_SESSION
                             ? "rpc.admission.session_access" : undefined));
@@ -2432,6 +2444,11 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     callback?.(buildForbiddenRpcResponse()); return;
                 }
                 const rpcMethod = method.slice(method.indexOf(':') + 1);
+                const action = resolveMachineRpcGovernance(rpcMethod).actionSpecId;
+                const drivesMachine = isPrivateSessionSpawnRpcMethodV1(rpcMethod)
+                    || (action && (isAgentStartActionV1(action) || hasAgentMachineDriveActionV1(action)));
+                const driveCallerMachineId = !verifiedExternalAction && drivesMachine
+                    ? readMachineDriveCallerId(readSocketData(params.socket)) : undefined;
                 const requester: MachineOperationRequesterContext = { callerAuthority: requestAuthentication.authority,
                     sessionActionOrigin, ...(verifiedExternalAction ? { executionBinding: verifiedExternalAction.binding } : {}) };
                 if (machine && !machine.installationId && machine.accountId === actorAccountId
@@ -2471,14 +2488,15 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     })) : undefined;
                     const scopedAdmission = await readScopedAdmission?.();
                     const admitted = isHandoffCurrent ? scopedAdmission : scopedAdmission ?? await resolveMachineAdmissionFromFactsInTx(db, machine, { actorAccountId,
-                        machineId: machinePrefix,
+                        machineId: machinePrefix, driveCallerMachineId,
                         operationRpcMethod: rpcMethod, ...requester,
                         ...(requiredRole ? { requiredRole } : actionPolicy ? { actionId: actionPolicy } : { rpcMethod }),
                         requireOnline: finiteWake?.kind === 'ready' ? false : requireOnline,
                         retainDisconnectedDiagnostic: true });
                     if (!admitted || admitted.kind !== 'admitted') {
                         logDeploymentChildRefusal('machine_admission');
-                        callback?.(admitted?.kind === 'denied'
+                        callback?.(admitted?.code === 'machine_reach_denied' ? buildMachineReachRpcRefusal(admitted.details)
+                            : admitted?.kind === 'denied'
                             ? buildForbiddenRpcResponse(admitted.code, undefined, undefined, admitted.diagnostic)
                             : buildForbiddenRpcResponse());
                         return;
@@ -2488,6 +2506,15 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     disconnectedMachineDiagnostic = disconnectedDiagnostic;
                     machineAdmissionGuard = createCurrentMachineAdmissionTargetGuard(context,
                         reverseClientContinuation ? params.socket : undefined);
+                } else if (driveCallerMachineId !== undefined) {
+                    // Predecessor sockets can relay to an owned Machine without an installation record.
+                    const denied = await inReadSnapshot(tx => readMachineDriveRefusalInTx(tx, {
+                        callerMachineId: driveCallerMachineId, targetMachineId: machinePrefix,
+                    }));
+                    if (denied) {
+                        callback?.(buildMachineReachRpcRefusal(denied.details));
+                        return;
+                    }
                 }
             }
             if (deploymentReferenceServices && (machineAdmission?.machineId !== deploymentReferenceServices.machineId

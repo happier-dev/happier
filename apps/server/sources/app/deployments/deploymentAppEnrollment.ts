@@ -78,6 +78,7 @@ export async function deploymentAppTerminalEnrollmentIsActiveInTx(tx: Pick<Tx, "
 
 export type CurrentTerminalCredential = Readonly<{
     signInId?: string;
+    machineId?: string;
     pendingDeploymentAppEnrollment: boolean;
 }>;
 
@@ -89,9 +90,9 @@ export async function readCurrentDeploymentAppTerminalCredentialInTx(tx: Pick<Tx
     const session = 'session' in data && typeof data.session === 'string' ? data.session : null;
     if (!session) return marked ? null : { pendingDeploymentAppEnrollment: false };
     const machine = await tx.machine.findUnique({ where: { signInId: session },
-        select: { accountId: true, revokedAt: true, replacedByMachineId: true } });
+        select: { id: true, accountId: true, revokedAt: true, replacedByMachineId: true } });
     if (machine) return machine.accountId === accountId && classifyMachineAvailabilityState(machine) === 'available'
-        ? { signInId: session, pendingDeploymentAppEnrollment: false } : null;
+        ? { signInId: session, machineId: machine.id, pendingDeploymentAppEnrollment: false } : null;
     // An issued App credential may not have reached ordinary registration yet.
     // Its admitted job supplies currentness until registration durably binds it.
     return !marked || await deploymentAppTerminalEnrollmentIsActiveInTx(tx,

@@ -33,15 +33,18 @@ const PUBLISHED_METADATA = {
 async function createSocketMachine(owner?: { accountId: string; token: string }) {
     const accountId = owner?.accountId ?? (await db.account.create({ data: { encryptionMode: "plain" } })).id;
     const token = owner?.token ?? await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+    const machineToken = await auth.createToken(accountId, undefined, { signIn: "new", kind: "terminal", authority: "account_automation" });
+    const signInId = (await auth.verifyToken(machineToken))?.signIn?.id;
+    if (!signInId) throw new Error("Missing test Machine sign-in");
     const keys = tweetnacl.sign.keyPair();
     const installationId = randomUUID();
     const machine = await db.machine.create({ data: {
-        id: randomUUID(), accountId, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+        id: randomUUID(), accountId, signInId, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
         metadata: encodePlainMachineStoredContent(PUBLISHED_METADATA),
         dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
     } });
     const machineAuth = buildMachineScopedSocketAuth({
-        token, machineId: machine.id, installationId,
+        token: machineToken, machineId: machine.id, installationId,
         installationPublicKey: encodeBase64(keys.publicKey, "base64url"),
         installationProof: signMachineInstallationProof({
             privateKey: keys.secretKey, payload: { version: 1, accountId, machineId: machine.id, installationId },
@@ -124,6 +127,19 @@ describe("Machine installation authority through the Home socket", () => {
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
+    it("binds a Machine-scoped connection to the verified credential's Machine", () => withSocketIngress(async connect => {
+        const source = await createSocketMachine();
+        const target = await createSocketMachine(source);
+        const result = await connect({ ...target.machineAuth, token: source.machineAuth.token }).then(socket => {
+            socket.disconnect();
+            return { connected: true };
+        }, (error: { data?: { error?: string } }) => error.data);
+        expect(result).toMatchObject({ error: "invalid-machine" });
+        const admitted = await connect(source.machineAuth);
+        expect(admitted.connected).toBe(true);
+        admitted.disconnect();
+    }));
+
     it("retires only the exact authenticated Machine operation and leaves a newer operation intact on stale replay", () => withSocketIngress(async connect => {
         const subject = await createSocketMachine();
         const broker = await createBrokerOperation(subject);
@@ -155,9 +171,9 @@ describe("Machine installation authority through the Home socket", () => {
     it("rejects body identity spoofing, unverified installations and replaced installation identity for broker retirement", () => withSocketIngress(async connect => {
         const subject = await createSocketMachine();
         const broker = await createBrokerOperation(subject);
-        const unverified = await connect({ ...subject.machineAuth, installationProof: undefined });
-        expect(await retireBrokerOperation(unverified, broker.request)).toEqual({ ok: false, reasonCode: "resource_forbidden" });
-        unverified.disconnect();
+        await expect(connect({ ...subject.machineAuth, installationProof: undefined })).rejects.toMatchObject({
+            data: { error: "invalid-machine" },
+        });
         const browser = await connect({ token: subject.token, clientType: "user-scoped" });
         expect(await retireBrokerOperation(browser, broker.request)).toEqual({ ok: false, reasonCode: "resource_forbidden" });
 
@@ -213,11 +229,9 @@ describe("Machine installation authority through the Home socket", () => {
         } });
         const initial = await readPublication();
         const running = encodePlainMachineStoredContent({ status: "running" });
-        const forged = await connect({ ...subject.machineAuth, installationProof: differentInstallation.machineAuth.installationProof });
-        expect(await publishState(forged, 0, running)).toMatchObject({ result: "error" });
-        expect(await publishCapabilities(forged, capabilities)).toEqual({ v: 1, result: "error", code: "machine_unavailable" });
+        await expect(connect({ ...subject.machineAuth, installationProof: differentInstallation.machineAuth.installationProof }))
+            .rejects.toMatchObject({ data: { error: "invalid-machine" } });
         expect(await readPublication()).toEqual(initial);
-        forged.disconnect();
 
         const current = await connect({ ...subject.machineAuth, takeover: true });
         expect(await publishState(current, 0, running)).toEqual({ result: "success", version: 1, daemonState: running });

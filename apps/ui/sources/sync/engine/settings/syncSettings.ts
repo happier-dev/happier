@@ -60,6 +60,10 @@ import { readAccountSettingsOpeningMaterial, readAccountSettingsWriteMaterial } 
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { applyAccountSettingMutationV1, type AccountSettingMutationV1 } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
 import { AccountScopedWritePolicyChangedResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import {
+    ACCOUNT_MACHINE_DRIVE_REACH_PATH_V1,
+    SessionAgentSpawnPolicyV1Schema,
+} from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { sealAccountScopedBlobCiphertext, resolveAccountScopedWriteRule, usesAccountScopedV2Writes } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resealAccountSettingsSecrets } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
@@ -794,6 +798,25 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         }
     }
 
+    async function maybeImportLegacyMachineDriveReach(raw: Record<string, unknown> | null): Promise<void> {
+        const rule = SessionAgentSpawnPolicyV1Schema.parse(raw?.sessionAgentSpawnPolicyV1).machineReach;
+        if (rule.kind !== 'own_machine') return;
+        const marker = settingsScope
+            ? `machine-drive-reach:legacy-import:v1:${accountSettingsScopeKeySuffix(settingsScope)}`
+            : null;
+        if (marker && getPersistenceStorage().getString(marker) === '1') return;
+        try {
+            const result = await request(ACCOUNT_MACHINE_DRIVE_REACH_PATH_V1, {
+                method: 'PUT',
+                headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ rule, ifUnset: true }),
+            });
+            if (result.ok && marker) getPersistenceStorage().set(marker, '1');
+        } catch {
+            // Settings stay usable while an older or temporarily unavailable Home cannot import the rule.
+        }
+    }
+
     // A refresh with nothing to write only exists to catch up. When the Home's head is the version
     // Sync already admitted and applied, the document is known: no whole-blob read, no republication.
     // The remote-alert status is a pure function of the policy binding and Settings version, every
@@ -807,7 +830,10 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
         if (admitted && admitted.version === loadSettingsForCapturedScope().version
             && writeMaterial.settingsVersion === admitted.version) {
             confirmAccountSettingsHead(settingsScope, admitted.version);
-            await maybeImportLegacySessionOrganization({ ...admitted.raw });
+            await Promise.all([
+                maybeImportLegacySessionOrganization({ ...admitted.raw }),
+                maybeImportLegacyMachineDriveReach(admitted.raw),
+            ]);
             return;
         }
     }
@@ -825,6 +851,7 @@ async function syncSettingsUnlocked<TOneShotMutationValue>(params: SyncSettingsP
     const prefetchedBaseline = coldBaseline ?? headBaseline;
     const initialBaseline = await fetchAccountSettingsBaseline(admittedBaseline
         ?? (prefetchedBaseline ? { value: prefetchedBaseline } : undefined));
+    if (!params.oneShotServerSettingsMutation) await maybeImportLegacyMachineDriveReach(initialBaseline.raw);
     let prefetchedFinalBaseline: AccountSettingsServerBaseline | null = initialBaseline;
 
     // Apply pending settings

@@ -175,7 +175,7 @@ export type ExternalActionExecutionAuthorizationMintInput =
     | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId'>;
 
 type SignedCredentialCurrentness = Readonly<{
-    signIn?: { id: string; label: string | null; lastSeenAt: Date | null };
+    signIn?: { id: string; label: string | null; lastSeenAt: Date | null; machineId: string | null };
     terminalCredential?: CurrentTerminalCredential;
     legacySignIn?: true;
 }>;
@@ -287,7 +287,7 @@ export type ApiTokenSummary = Readonly<{
 }>;
 
 export class ApiTokenOperationError extends Error {
-    constructor(readonly code: "account-disabled" | "invalid_token" | "api_token_id_conflict" | "api_token_encryption_not_ready" | "api_token_encryption_stale" | "api_token_encryption_unavailable" | "api_token_label_invalid" | "api_token_label_mode_mismatch" | "api_token_label_recipient_envelope_rejected" | "credential_authentication_evidence_limit" | "credential_authentication_evidence_unavailable" | "api_token_child_forbidden" | "api_token_child_invalid" | "credential_scope_denied" | "source_access_denied" | "source_changed" | "target_unavailable" | "invalid_envelope",
+    constructor(readonly code: "account-disabled" | "invalid_token" | "api_token_id_conflict" | "api_token_encryption_not_ready" | "api_token_encryption_stale" | "api_token_encryption_unavailable" | "api_token_label_invalid" | "api_token_label_mode_mismatch" | "api_token_label_recipient_envelope_rejected" | "credential_authentication_evidence_limit" | "credential_authentication_evidence_unavailable" | "api_token_child_forbidden" | "api_token_child_invalid" | "credential_scope_denied" | "source_access_denied" | "source_changed" | "target_unavailable" | "invalid_envelope" | "present_user_required",
         readonly grantReason?: ApiTokenGrantDenialReasonV1,
         readonly details?: import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteFailure['details'],
         readonly failureCause?: import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteFailure['failureCause']) {
@@ -1613,8 +1613,12 @@ class AuthModule {
             await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, child ? "content" : "exclusive");
             const admission = await tx.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true, encryptionMode: true } });
             assertAccountActive(admission.status);
-            if (params.signedCredential && !await this.isSignedCredentialCurrent(tx, { accountId, ...params.signedCredential })) {
-                throw new ApiTokenOperationError("credential_scope_denied");
+            if (params.signedCredential) {
+                const credential = await this.isSignedCredentialCurrent(tx, { accountId, ...params.signedCredential });
+                if (!credential) throw new ApiTokenOperationError("credential_scope_denied");
+                if (encryption && credential.signIn?.machineId !== null) {
+                    throw new ApiTokenOperationError("present_user_required");
+                }
             }
             const label = requireAdmittedApiTokenLabel(await admitAccountPrivateLabelWriteInTx(tx, {
                 accountId,

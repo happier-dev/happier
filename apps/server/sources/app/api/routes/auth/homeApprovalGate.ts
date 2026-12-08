@@ -1,3 +1,4 @@
+import { auth } from '@/app/auth/auth';
 import { randomBytes } from "node:crypto";
 import { HOME_LOGIN_APPROVALS_HTTP_PATH_V1, HOME_LOGIN_APPROVAL_DECISION_HTTP_PATH_V1, HomeDeviceApprovalDecisionRequestV1Schema, HomeDeviceApprovalDecisionResponseV1Schema, HomeDeviceApprovalListV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { resolveHomeDeviceApprovalRequiredFromEnv } from "@happier-dev/cli-common/firstPartyRuntime/personalHome/configuration";
@@ -9,7 +10,7 @@ import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { assertAccountActive, InactiveAccountError } from "@/app/auth/accountStatus";
 import { acquireAccountSessionOwnerMetadataFenceInTx, AccountSessionOwnerMetadataFenceAccountNotFoundError } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import type { Fastify } from "../../types";
-import { requirePresentUser, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
+import { requireNonMachinePresentUserSignIn, PresentUserRequiredResponseSchema } from "@/app/api/utils/requirePresentUser";
 import { resolvePairingAuthPolicyFromEnv } from "./pairingAuthPolicy";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { cleanupExpiredAuthPairingSessions } from "@/app/retention/rules/authPairingSessionRetentionRule";
@@ -159,7 +160,7 @@ const ApprovalNotFoundResponseSchema = z.strictObject({ error: z.literal("not_fo
 export function registerHomeLoginApprovalRoutes(app: Fastify): void {
     app.get(HOME_LOGIN_APPROVALS_HTTP_PATH_V1, {
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.homeApproval.list") },
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
         schema: { response: { 200: HomeDeviceApprovalListV1Schema, 403: PresentUserRequiredResponseSchema } },
     }, async (request, reply) => {
         const now = new Date();
@@ -208,7 +209,7 @@ export function registerHomeLoginApprovalRoutes(app: Fastify): void {
     });
     app.post(HOME_LOGIN_APPROVAL_DECISION_HTTP_PATH_V1, {
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.homeApproval.decision") },
-        preHandler: [app.authenticate, requirePresentUser],
+        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
         schema: {
             params: ApprovalIdParamsSchema,
             body: HomeDeviceApprovalDecisionRequestV1Schema,
@@ -224,6 +225,10 @@ export function registerHomeLoginApprovalRoutes(app: Fastify): void {
                 if (error instanceof AccountSessionOwnerMetadataFenceAccountNotFoundError) throw new InactiveAccountError();
                 throw error;
             }
+            const approver = await auth.isSignedCredentialCurrent(tx, {
+                accountId: request.userId, tokenEpoch: request.authTokenEpoch, signInId: request.authSignInId,
+            });
+            if (approver?.signIn?.machineId !== null) return 'present_user_required' as const;
             const account = await tx.account.findUnique({ where: { id: request.userId }, select: { status: true } });
             if (!account) throw new InactiveAccountError();
             assertAccountActive(account.status);
@@ -251,6 +256,7 @@ export function registerHomeLoginApprovalRoutes(app: Fastify): void {
             return existing?.approvalStatus === "approved" || existing?.approvalStatus === "rejected"
                 ? "already_decided" as const : "not_found" as const;
         });
+        if (outcome === 'present_user_required') return reply.code(403).send({ error: outcome });
         if (outcome !== "not_found") {
             if (outcome === "rejected") {
             }

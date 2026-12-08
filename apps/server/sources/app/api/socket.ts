@@ -639,8 +639,15 @@ export function startSocket(app: Fastify): () => Promise<void> {
             };
             if (clientType === 'machine-scoped') {
                 setHandshakeStage("machine-lookup");
+                const signInId = verified.signIn?.id ?? verified.terminalCredential?.signInId;
+                const runner = ephemeralRunnerAdmission?.kind === 'machine-runtime' ? ephemeralRunnerAdmission.principal : null;
+                const boundMachineId = runner?.machineId ?? verified.terminalCredential?.machineId ?? verified.signIn?.machineId;
+                if (!boundMachineId || boundMachineId !== machineId || (!runner && !signInId)) {
+                    observeHandshakeStage("error");
+                    return rejectHandshake({ statusCode: 403, error: 'invalid-machine' });
+                }
                 const machine = await db.machine.findFirst({
-                    where: { accountId: verified.userId, id: machineId },
+                    where: { accountId: verified.userId, id: boundMachineId, ...(runner ? {} : { signInId }) },
                     select: {
                         id: true,
                         active: true,
@@ -677,7 +684,11 @@ export function startSocket(app: Fastify): () => Promise<void> {
                     observeHandshakeStage("error");
                     return rejectHandshake({ statusCode: 410, error: 'machine_revoked' });
                 }
-                verifiedMachineInstallationId = installationIdentity.kind === 'verified' ? installationIdentity.installationId : null;
+                if (installationIdentity.kind !== 'verified') {
+                    observeHandshakeStage("error");
+                    return rejectHandshake({ statusCode: 403, error: 'invalid-machine' });
+                }
+                verifiedMachineInstallationId = installationIdentity.installationId;
                 if (
                     ephemeralRunnerAdmission?.kind === "machine-runtime"
                     && verifiedMachineInstallationId !== ephemeralRunnerAdmission.principal.installationId
@@ -748,6 +759,7 @@ export function startSocket(app: Fastify): () => Promise<void> {
             socket.data.tokenEpoch = verified.tokenEpoch;
             socket.data.authTokenKind = verified.authTokenKind;
             socket.data.signInId = verified.signIn?.id ?? verified.terminalCredential?.signInId;
+            socket.data.authMachineId = verified.terminalCredential?.machineId ?? verified.signIn?.machineId;
             socket.data.signedCredential = {
                 accountId: verified.userId,
                 tokenEpoch: verified.tokenEpoch,

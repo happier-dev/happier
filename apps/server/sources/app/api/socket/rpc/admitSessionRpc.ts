@@ -1,18 +1,21 @@
 import type { Server } from 'socket.io';
 import type { SocketRpcSessionWriteClassificationV1 } from '@happier-dev/protocol/socketRpc';
 import { isSignedSideQuestionSessionRpc } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
+import { hasAgentMachineDriveActionV1, isAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
+import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import type { VerifiedExternalActionExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
 import type { VerifiedApiTokenPrincipal } from '@/app/auth/auth';
 import { admitApiTokenSessionOperation } from '@/app/api/utils/apiTokenRouteAdmission';
 import { isPresentUserAuthTokenKind, PRESENT_USER_REQUIRED_ERROR } from '@/app/api/utils/requirePresentUser';
-import { resolveSessionAccessForOperation, type SessionAccessOperationDecision } from '@/app/session/access/sessionAccess';
+import { readSessionMachineDriveRefusalInTx, resolveSessionAccessForOperation, type SessionAccessOperationDecision } from '@/app/session/access/sessionAccess';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { db } from '@/storage/db';
 import { resolveCurrentSessionMachineFromServer } from '../externalActionDispatcher';
 
 /** A Session-access decision, or a typed refusal naming the missing person credential. */
 export type SessionRpcAdmissionDecision = SessionAccessOperationDecision
-    | Readonly<{ status: 'unavailable'; refusal: typeof PRESENT_USER_REQUIRED_ERROR }>;
+    | Readonly<{ status: 'unavailable'; refusal: typeof PRESENT_USER_REQUIRED_ERROR }>
+    | Readonly<{ status: 'unavailable'; machineReachDenied: MachineReachDenialDetailsV1 }>;
 
 /** One credential and Session-access decision for singleton and batched RPC admission. */
 export async function admitSessionRpc(input: Readonly<{
@@ -24,6 +27,7 @@ export async function admitSessionRpc(input: Readonly<{
     tokenAuthentication: SessionAccessAuthentication;
     viewerPrincipal?: VerifiedApiTokenPrincipal;
     verifiedExternalAction?: Pick<VerifiedExternalActionExecutionRequest, 'binding' | 'effectActionId' | 'effectiveAuthority' | 'sessionRpcTarget'> | null;
+    driveCallerMachineId?: string | null;
     io: Server;
     presence?: Parameters<typeof resolveCurrentSessionMachineFromServer>[0]['presence'];
 }>): Promise<SessionRpcAdmissionDecision> {
@@ -60,6 +64,17 @@ export async function admitSessionRpc(input: Readonly<{
             authentication: input.tokenAuthentication,
         }) : null;
     if (viewerPrincipal && !tokenAdmission?.ok) return { status: 'unavailable' };
+    const { driveCallerMachineId } = input;
+    if (!input.verifiedExternalAction && driveCallerMachineId !== undefined && rule.actionId
+        && (isAgentStartActionV1(rule.actionId) || hasAgentMachineDriveActionV1(rule.actionId))) {
+        const denied = await readSessionMachineDriveRefusalInTx(db, {
+            accountId: input.actorAccountId, sessionId, callerMachineId: driveCallerMachineId,
+            resolveCurrentSessionMachine: target => resolveCurrentSessionMachineFromServer({
+                ...target, io: input.io, presence: input.presence,
+            }),
+        });
+        if (denied) return { status: 'unavailable', machineReachDenied: denied.details };
+    }
     const decision: SessionAccessOperationDecision = tokenAdmission?.ok
         ? { status: 'allowed', access: tokenAdmission.access }
         : await resolveSessionAccessForOperation(db, {

@@ -107,6 +107,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { createRequesterSessionAccountContextCustody, findTrackedSessionByHappySessionId, type RequesterSessionAccountContextCustody } from '../sessionEncryption/requesterSessionAccountContextCustody';
 
 import { createSessionStartupReadinessHandler } from './sessionStartupReadiness';
+import { CALLER_MACHINE_DRIVE_REACH_PATH_V1, MachineReachV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { projectRequesterAgentStartPolicyV1, readRequesterAgentStartPolicyV1 } from '../sessionEncryption/requesterAgentStartPolicy';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 
@@ -13456,6 +13457,11 @@ export async function startDaemonSessionControlRuntime(
               : shutdownCancellationDomains.daemonWorkSignal;
             const attribution = trackedSession.requesterWorkAttributionV1 ?? trackedSession.spawnOptions?.requesterWorkAttributionV1;
             try {
+              const reach = axios.get<{ rule?: unknown }>(`${params.serverBaseUrl}${CALLER_MACHINE_DRIVE_REACH_PATH_V1}`,
+                { headers: { Authorization: `Bearer ${params.credentials.token}` }, signal })
+                .then(({ data }) => MachineReachV1Schema.safeParse(data.rule))
+                .then(parsed => parsed.success ? { machineDriveReach: parsed.data } : {})
+                .catch(() => ({}));
               return await withSessionAccountContext(sessionId, async requester => {
                 if (!requester) {
                   const origin = await params.resolveCurrentMachineExecutionOriginContext?.(signal);
@@ -13474,13 +13480,13 @@ export async function startDaemonSessionControlRuntime(
                     allowEnvironmentOverride: false,
                   }).getAccountSettings();
                   return settings ? { ok: true as const, result: { kind: 'agent_start.policy' as const,
-                    policy: projectRequesterAgentStartPolicyV1(settings) } } : unavailable;
+                    policy: { ...projectRequesterAgentStartPolicyV1(settings), ...await reach } } } : unavailable;
                 }
                 const policy = await withSessionAccountHome(requester,
                   () => readRequesterAgentStartPolicyV1({ runtime: requester, signal }));
                 if (!policy || signal.aborted || !await context.isCurrent()) return unavailable;
                 await assertSessionAccountCurrent(sessionId, requester, attribution, signal);
-                return { ok: true as const, result: { kind: 'agent_start.policy' as const, policy } };
+                return { ok: true as const, result: { kind: 'agent_start.policy' as const, policy: { ...policy, ...await reach } } };
               }, attribution, signal);
             } catch {
               return unavailable;

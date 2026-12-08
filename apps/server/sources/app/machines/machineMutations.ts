@@ -168,7 +168,8 @@ export async function requireCurrentMachineInstallationSignInInTx(
     accountId: string,
     credential: MachineRegistrationCredential,
 ): Promise<string | undefined> {
-    if (credential.tokenEpoch === undefined || credential.managedEnrollment) return undefined;
+    if (credential.tokenEpoch === undefined || (credential.managedEnrollment
+        && isDeploymentAppEnrollmentCorrelationV1(credential.managedEnrollment))) return undefined;
     if (!credential.currentSignInId || !await auth.isSignedCredentialCurrent(tx, {
         accountId, tokenEpoch: credential.tokenEpoch, signInId: credential.currentSignInId,
     })) {
@@ -191,7 +192,8 @@ export async function assertMachineInstallationSignInBoundInTx(
 }
 
 function supportsRegistrationCredentialBinding(machine: MachineTerminalBinding, { managedEnrollment }: MachineRegistrationCredential): boolean {
-    return !managedEnrollment && !machine.deploymentAppDeploymentId && !machine.replacedByMachineId && isPersistentMachine(machine);
+    return (!managedEnrollment || !isDeploymentAppEnrollmentCorrelationV1(managedEnrollment))
+        && !machine.deploymentAppDeploymentId && !machine.replacedByMachineId && isPersistentMachine(machine);
 }
 
 export function readMachineRegistrationCredentialToBind(
@@ -350,7 +352,7 @@ export async function createMachineWithInstallationIdentityInTx(
         }),
     }).then(decodeMachineStoredContent);
 
-    if (!params.managedEnrollment) await bindMachineRegistrationCredentialInTx(tx, machine, params);
+    await bindMachineRegistrationCredentialInTx(tx, machine, params);
 
     const machineReplacement = isPersistentMachine(machine) && params.installationIdentity?.replacesMachineId
         ? await applyVerifiedMachineRegistrationReplacement({

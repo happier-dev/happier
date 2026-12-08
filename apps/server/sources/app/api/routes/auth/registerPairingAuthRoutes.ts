@@ -11,7 +11,7 @@ import { db } from "@/storage/db";
 import { isPrismaUniqueConstraintError } from "@/storage/prisma";
 import { createServerFeatureGatedRouteApp } from "@/app/features/catalog/serverFeatureGate";
 import { readCachedServerIdentityIdForHotPath } from "@/app/serverIdentity/serverIdentity";
-import { PresentUserRequiredResponseSchema, requirePresentUser } from "@/app/api/utils/requirePresentUser";
+import { PresentUserRequiredResponseSchema, requireNonMachinePresentUserSignIn } from "@/app/api/utils/requirePresentUser";
 import { type Fastify } from "../../types";
 import { resolvePairingAuthPolicyFromEnv } from "./pairingAuthPolicy";
 import {
@@ -72,7 +72,7 @@ export function registerPairingAuthRoutes(app: Fastify): void {
         "/v1/auth/pairing/start",
         {
             config: { rateLimit: pairingAuthRateLimitStartPerUser() },
-            preHandler: [app.authenticate, requirePresentUser],
+            preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
             schema: {
                 body: startBody,
                 response: {
@@ -261,7 +261,7 @@ export function registerPairingAuthRoutes(app: Fastify): void {
         "/v1/auth/pairing/status",
         {
             config: { rateLimit: pairingAuthRateLimitStatusPerUser() },
-            preHandler: [app.authenticate, requirePresentUser],
+            preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
             schema: {
                 querystring: statusQuery,
                 response: {
@@ -322,7 +322,7 @@ export function registerPairingAuthRoutes(app: Fastify): void {
         "/v1/auth/pairing/consume",
         {
             config: { rateLimit: pairingAuthRateLimitConsumePerUser() },
-            preHandler: [app.authenticate, requirePresentUser],
+            preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
             schema: {
                 body: consumeBody,
                 response: {

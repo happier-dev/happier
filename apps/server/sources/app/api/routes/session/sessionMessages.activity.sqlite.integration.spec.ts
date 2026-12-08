@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { db } from '@/storage/db';
+import { auth } from '@/app/auth/auth';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -13,6 +14,26 @@ describe('Session message activity snapshot (SQLite integration)', () => {
             initEncrypt: false, initFiles: false });
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
+
+    it('refuses direct Session input from terminal automation without a verified Machine', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}',
+            encryptionMode: 'e2ee' } });
+        const token = await auth.createToken(owner.id, undefined, { kind: 'terminal', authority: 'account_automation',
+            signIn: { none: 'readiness' } });
+        await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+            const response = await app.inject({
+                method: 'POST', url: `/v2/sessions/${session.id}/messages`,
+                headers: { authorization: `Bearer ${token}`, 'x-happier-account-stored-content-protocol': '4' },
+                payload: { ciphertext: 'fixture', messageRole: 'user' },
+            });
+            expect(response.statusCode, response.body).toBe(403);
+            expect(response.json()).toMatchObject({
+                error: 'machine_reach_denied', details: { rule: { kind: 'machines', machineIds: [] } },
+            });
+        }, { authentication: 'real' });
+        expect(await db.sessionMessage.count({ where: { sessionId: session.id } })).toBe(0);
+    });
 
     it.each(['server_partial', 'snapshot_complete', 'machine_only'] as const)(
         'withholds live activity and custody from a %s publication without reading the queue', async currentStorageState => {

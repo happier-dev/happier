@@ -5262,13 +5262,15 @@ export {
   type SessionRuntimeAwarenessInputV1,
   type SessionWorkspaceAwarenessInputV1,
 } from './sessions/awareness/index.js';
-export { MachineReachV1Schema, type MachineReachV1 } from './account/settings/sessionAgentSpawnPolicyV1.js';
+export {
+    MachineReachV1Schema, MachineReachDenialDetailsV1Schema, type MachineReachV1, type MachineReachDenialDetailsV1,
+    readMachineReachDenialDetailsV1,
+} from './account/settings/sessionAgentSpawnPolicyV1.js';
 export {
   AGENT_START_REFUSAL_CODES_V1,
   AgentStartSessionCallerV1Schema,
   admitAgentStartV1,
   readAgentMachineReachRefusalV1,
-  readAgentMachineReachV1,
   readAgentStartCallerWorkDepthV1,
   AgentStartRefusalV1Schema,
   type AgentStartCallerV1,

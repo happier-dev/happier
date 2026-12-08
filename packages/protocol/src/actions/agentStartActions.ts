@@ -1,3 +1,4 @@
+import type { ExternalActionRequestEnvelope } from './externalActionApi.js';
 import { findActionSpec } from './actionSpecs.js';
 import type { ActionExecutorContext, ActionMachineRuntimeDemandV1 } from './executor/types.js';
 
@@ -31,4 +32,20 @@ export function readAgentMachineDriveActionV1(actionId: string, input: unknown,
 
 export function isAgentStartActionV1(actionId: string): boolean {
   return readAgentStartActionV1(actionId) !== undefined;
+}
+
+/** A sealed operand cannot opt out of an Action's declared Machine demand. */
+export function readExternalActionMachineReachTargetV1(
+  actionId: string,
+  envelope: ExternalActionRequestEnvelope,
+  fallback?: { kind: 'machine'; machineId: string },
+): Readonly<{ kind: 'machine'; machineId: string } | { kind: 'session'; sessionId: string } | { kind: 'unresolved' }> | null {
+  const target = envelope.target ?? fallback;
+  if (isAgentStartActionV1(actionId)) return target ?? { kind: 'unresolved' };
+  if (envelope.v === 2) return hasAgentMachineDriveActionV1(actionId) ? target ?? { kind: 'unresolved' } : null;
+  const demand = readAgentMachineDriveActionV1(actionId, envelope.input, {
+    ...(target ? { externalActionTarget: target } : {}),
+    ...(target?.kind === 'session' ? { defaultSessionId: target.sessionId } : {}),
+  });
+  return demand?.target.kind === 'machine' || demand?.target.kind === 'session' ? demand.target : null;
 }

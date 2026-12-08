@@ -15,7 +15,8 @@ import { projectSessionInputRepliesFromTurnInTx } from './messages/sessionMessag
 import * as z from 'zod/mini';
 import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmissionIssuer, SessionInputPermissionModesDisjointError } from "./messages/sessionInputAdmission";
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { assertSessionCapabilityInTx, assertSessionOwnerInTx, buildSessionDeliveryAccessSelect, isSessionCollaborationEnabled, readSessionAccessProjectionContextInTx, readSessionDeliveryAccessInTx, resolveSessionAccessForOperation, type SessionCapabilityAssertion, type EffectiveSessionAccess, type SessionCapability, type SessionDeliveryAccess, type SessionDeliveryAccessRow } from "@/app/session/access/sessionAccess";
+import type { MachineReachDenialDetailsV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
+import { assertSessionCapabilityInTx, assertSessionOwnerInTx, buildSessionDeliveryAccessSelect, isSessionCollaborationEnabled, readSessionAccessProjectionContextInTx, readSessionDeliveryAccessInTx, readSessionMachineDriveRefusalInTx, resolveSessionAccessForOperation, type SessionCapabilityAssertion, type EffectiveSessionAccess, type SessionCapability, type SessionDeliveryAccess, type SessionDeliveryAccessRow } from "@/app/session/access/sessionAccess";
 import { TEAM_PRINCIPAL_ROLES_V1 } from "@happier-dev/protocol/teams";
 import type { TeamRole } from "@/storage/enums.generated";
 import { isSessionTranscriptShareable } from "./sessionTranscriptPublicationPolicy";
@@ -1577,6 +1578,7 @@ export type CreateSessionMessageResult =
     | { ok: false; error: "invalid-params" | "forbidden" | "session-not-found" | "internal"; code?: SessionTranscriptWriteRejectionCode | SessionInputPermissionModesDisjointError["code"] }
     | { ok: false; error: "forbidden"; code: "session_access_forbidden" | "team_seat_required" }
     | { ok: false; error: "forbidden"; code: "session_publisher_authority_lost" }
+    | { ok: false; error: "forbidden"; code: "machine_reach_denied"; details: MachineReachDenialDetailsV1 }
     | { ok: false; error: "local-id-conflict" };
 
 type CreateSessionMessageParamsBase = Readonly<{
@@ -1602,6 +1604,10 @@ type CreateSessionMessageParamsBase = Readonly<{
     trustedTranscriptObservationProvenance?: SessionTranscriptObservationProvenanceV1;
     trustedSurfaceItemReference?: SessionTranscriptSurfaceItemReferenceInputV1;
     trustedToolOutputPart?: StrictSessionStoredMessageContentEnvelope;
+    driveReach?: Readonly<{
+        callerMachineId: string | null;
+        resolveCurrentSessionMachine?: (actor: { accountId: string; sessionId: string }) => Promise<string | null>;
+    }>;
 }>;
 
 type CreateSessionMessageParams = CreateSessionMessageParamsBase & (
@@ -2039,6 +2045,15 @@ async function createSessionMessageAttempt(
 
     try {
         return await inTx(async (tx): Promise<SessionWriteInTxResult<CreateSessionMessageResult>> => {
+            if (params.driveReach) {
+                const denied = await readSessionMachineDriveRefusalInTx(tx, {
+                    accountId: actorUserId,
+                    sessionId,
+                    callerMachineId: params.driveReach.callerMachineId,
+                    resolveCurrentSessionMachine: params.driveReach.resolveCurrentSessionMachine,
+                });
+                if (denied) return { ok: false, error: "forbidden", code: denied.code, details: denied.details };
+            }
             let access: SuccessfulSessionEditAccess;
             let resolvedRole: SessionMessageRole | null;
             let attentionImpact: SessionMessageAttentionImpact;

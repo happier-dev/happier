@@ -1844,6 +1844,82 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it('applies the strictest reach rule to Machine-driving automation without a credential-bound Machine', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const bearer = await auth.createToken(fixture.account.id, undefined, {
+            signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation',
+        });
+        const { app } = await createApp(fixture.team.id);
+        try {
+            const actionId = 'session.spawn_new';
+            const envelope = {
+                ...fixture.envelope,
+                input: {
+                    executionTarget: { serverId: await getOrCreateServerIdentityId(), machineId: fixture.machine.id },
+                    directory: { kind: 'path', path: '/repo' },
+                },
+            };
+            const response = await app.inject({
+                method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${bearer}` },
+                payload: { v: 1, machineId: fixture.machine.id, envelope },
+            });
+            expect(response.statusCode).toBe(403);
+            expect(response.json()).toMatchObject({
+                code: 'machine_reach_denied', details: { rule: { kind: 'machines', machineIds: [] } },
+            });
+        } finally { await app.close(); }
+    });
+
+    it('applies the app-authored rule of the credential-bound Machine to terminal Session starts', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const terminal = await auth.createToken(fixture.account.id, undefined, {
+            signIn: 'new', kind: 'terminal', authority: 'account_automation',
+        });
+        const device = await auth.createToken(fixture.account.id, undefined, {
+            signIn: 'new', kind: 'account', authority: 'present_user',
+        });
+        const signInId = (await auth.verifyToken(terminal))?.signIn?.id;
+        expect(signInId).toBeTruthy();
+        await db.machine.update({ where: { id: fixture.machine.id }, data: { signInId } });
+        const target = await db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId: fixture.account.id, installationId: crypto.randomUUID(),
+            installationPublicKey: fixture.machine.installationPublicKey, metadata: fixture.machine.metadata,
+            dataEncryptionKey: fixture.machine.dataEncryptionKey,
+        } });
+        const { app } = await createApp(fixture.team.id, false, undefined, undefined, false, undefined, true);
+        try {
+            const route = `/v1/machines/${fixture.machine.id}/drive-reach`;
+            const setReach = (token: string, rule: unknown) => app.inject({
+                method: 'PUT', url: route, headers: { authorization: `Bearer ${token}` }, payload: { rule },
+            });
+            const start = async (token: string, machineId: string) => app.inject({
+                method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('session.spawn_new'),
+                headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId, envelope: {
+                    v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId },
+                    input: { executionTarget: { serverId: await getOrCreateServerIdentityId(), machineId },
+                        directory: { kind: 'path', path: '/repo' } },
+                } },
+            });
+            const own = { kind: 'own_machine' };
+            expect((await setReach(device, own)).statusCode).toBe(200);
+            const rejectedUpdate = await setReach(terminal, { kind: 'any' });
+            expect(rejectedUpdate.statusCode).toBe(403);
+            expect(rejectedUpdate.json()).toMatchObject({ error: 'present_user_required' });
+            const rejectedRevoke = await app.inject({
+                method: 'POST', url: `/v1/machines/${target.id}/revoke`, headers: { authorization: `Bearer ${terminal}` },
+            });
+            expect(rejectedRevoke.statusCode).toBe(403);
+            const rejectedStart = await start(terminal, target.id);
+            expect(rejectedStart.statusCode).toBe(403);
+            expect(rejectedStart.json()).toMatchObject({ code: 'machine_reach_denied', details: { rule: own } });
+            expect((await start(terminal, fixture.machine.id)).statusCode).toBe(200);
+            expect((await start(device, target.id)).statusCode).toBe(200);
+            expect((await setReach(device, { kind: 'machines', machineIds: [target.id] })).statusCode).toBe(200);
+            expect((await start(terminal, target.id)).statusCode).toBe(200);
+        } finally { await app.close(); }
+    });
+
     it('admits only Home Session defaults for a signed no-Project terminal spawn', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const installationXWingPublicKey = new Uint8Array(1216).fill(76);

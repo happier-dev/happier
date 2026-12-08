@@ -19,6 +19,7 @@ declare module "socket.io" {
         signInPolicyGeneration?: number;
         sessionPublisherAuthority?: SessionPublisherAuthorityProjectionV1;
         /** Replaced after the post-connect currentness check; exact to this socket credential. */
+        authMachineId?: string | null;
         authAuthority?: "present_user" | "account_automation";
         authTokenAuthenticationEvidence?: readonly AuthTokenAuthenticationEvidenceV1[];
         humanPresenceTypingSessionId?: string;

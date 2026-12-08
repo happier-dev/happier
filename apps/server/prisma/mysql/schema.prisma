@@ -101,6 +101,8 @@ model Account {
     settings        String? @db.LongText
     settingsVersion Int         @default(0)
     remoteAlertPolicy Json?
+    /// Default drive reach inherited by Machines without an override.
+    machineDriveReach Json?
     tokenEpoch      Int         @default(0)
     legacySignInsRevoked Boolean @default(false)
     terminalPresentUserPolicy String @default("allowed")
@@ -3076,6 +3078,8 @@ model Machine {
     deploymentAppDeploymentId String?
     /// Bound interactive sign-in selector. Pairing-request retention and App redeploy leave the binding intact.
     signInId String? @unique
+    /// Home-readable MachineReachV1 override for this Machine as a caller.
+    driveReach Json?
     environmentSecretGrants MachineSecretGrant[]
     controlledDeploymentEnvironments DeploymentEnvironment[] @relation("DeploymentController")
     builtDeploymentEnvironments DeploymentEnvironment[] @relation("DeploymentBuilder")

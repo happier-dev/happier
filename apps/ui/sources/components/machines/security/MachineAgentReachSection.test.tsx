@@ -18,6 +18,7 @@ import {
   createMachineAdministrationTargetSelectionMock,
   installMachineAdministrationTargetSelectionBoundary,
 } from '@/dev/testkit/mocks/machineAdministrationTargetSelection';
+import { bindMachineDriveReachPathV1, type MachineReachV1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 
@@ -73,10 +74,18 @@ const { DropdownMenu } =
 const MACHINE_ID = 'shop-prod';
 const prefix = 'machine-security-agent-reach';
 let account: SecretSettingsTestHarness;
+const home = { override: null as MachineReachV1 | null };
+const inherited = { kind: 'machines', machineIds: ['vps-1', 'vps-2'] } as const;
 const baseline = storage.getState();
 
 beforeEach(async () => {
+  home.override = null;
   account = await createSecretSettingsTestHarness({
+    handleRequest: async (path, init) => {
+      if (path !== bindMachineDriveReachPathV1(MACHINE_ID)) return null;
+      if (init?.method === 'PUT') home.override = JSON.parse(String(init.body)).rule;
+      return Response.json({ rule: home.override ?? inherited, override: home.override, accountDefault: inherited });
+    },
     settings: settingsParse({
       sessionAgentSpawnPolicyV1: {
         v: 1,
@@ -135,12 +144,9 @@ function renderSection(onOpenIsolation = vi.fn()) {
 }
 
 describe('MachineAgentReachSection', () => {
-  it('inherits the Account rule until this Machine sets its own, and writes only its own key', async () => {
+  it('changes only the Home rule and keeps the encrypted spawn settings out of reach writes', async () => {
     seedMachine('darwin');
     const screen = await renderSection();
-    const byMachine = () =>
-      account.persistedSettings.sessionAgentSpawnPolicyV1
-        .machineReachByMachineId;
     const addMenu = () =>
       screen
         .findAllByType(DropdownMenu)
@@ -148,24 +154,21 @@ describe('MachineAgentReachSection', () => {
         .find((props) => props.testID === `${prefix}:machines:add`);
 
     // Absent key: Default is chosen and the Account's list is not this Machine's to edit.
-    expect(
+    await vi.waitFor(() => expect(
       screen.findByTestId(`${prefix}:choice:default`)?.props.accessibilityState
         .checked,
-    ).toBe(true);
+    ).toBe(true));
     expect(addMenu()).toBeUndefined();
 
     await screen.pressByTestIdAsync(`${prefix}:choice:this_machine`);
     await vi.waitFor(() =>
-      expect(byMachine()).toEqual({
-        'other-box': { kind: 'own_machine' },
-        [MACHINE_ID]: { kind: 'own_machine' },
-      }),
+      expect(home.override).toEqual({ kind: 'own_machine' }),
     );
 
     // A list for this Machine starts with this Machine, so its agents keep working here.
     await screen.pressByTestIdAsync(`${prefix}:choice:machines`);
     await vi.waitFor(() =>
-      expect(byMachine()[MACHINE_ID]).toEqual({
+      expect(home.override).toEqual({
         kind: 'machines',
         machineIds: [MACHINE_ID],
       }),
@@ -179,7 +182,7 @@ describe('MachineAgentReachSection', () => {
       (addMenu()?.onSelect as (id: string) => void)('vps-1');
     });
     await vi.waitFor(() =>
-      expect(byMachine()[MACHINE_ID]).toEqual({
+      expect(home.override).toEqual({
         kind: 'machines',
         machineIds: [MACHINE_ID, 'vps-1'],
       }),
@@ -188,8 +191,9 @@ describe('MachineAgentReachSection', () => {
     // Back to Default removes only this Machine's key; the Account rule and other Machines stay.
     await screen.pressByTestIdAsync(`${prefix}:choice:default`);
     await vi.waitFor(() =>
-      expect(byMachine()).toEqual({ 'other-box': { kind: 'own_machine' } }),
+      expect(home.override).toBeNull(),
     );
+    expect(account.persistedSettings.sessionAgentSpawnPolicyV1.machineReachByMachineId).toEqual({ 'other-box': { kind: 'own_machine' } });
     expect(
       account.persistedSettings.sessionAgentSpawnPolicyV1.machineReach,
     ).toEqual({ kind: 'machines', machineIds: ['vps-1', 'vps-2'] });
@@ -210,22 +214,15 @@ describe('MachineAgentReachSection', () => {
     await screen.pressByTestIdAsync(`${notice}.action`);
     expect(onOpenIsolation).toHaveBeenCalledTimes(1);
 
-    account.replaceSettings(
-      settingsParse({
-        ...account.persistedSettings,
-        sessionAgentSpawnPolicyV1: {
-          ...account.persistedSettings.sessionAgentSpawnPolicyV1,
-          machineReach: { kind: 'any' },
-        },
-      }),
-    );
-    await vi.waitFor(() => expect(screen.findByTestId(notice)).toBeNull());
+    home.override = { kind: 'any' };
+    const reopened = await renderSection();
+    await vi.waitFor(() => expect(reopened.findByTestId(notice)).toBeNull());
   });
 
   it('offers no isolation recommendation where separate users cannot be turned on', async () => {
     seedMachine('darwin');
     const screen = await renderSection();
-    expect(screen.findByTestId(`${prefix}:row`)).not.toBeNull();
+    await vi.waitFor(() => expect(screen.findByTestId(`${prefix}:row`)).not.toBeNull());
     expect(screen.findByTestId(`${prefix}:isolation`)).toBeNull();
   });
 });

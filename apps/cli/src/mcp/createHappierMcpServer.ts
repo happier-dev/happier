@@ -353,13 +353,13 @@ function createHappierMcpToolRuntime(
   const sessionActionSettings = createSessionActionSettingsView(actionSettingsProvider,
     () => client.getMetadataSnapshot?.(), toolSurface);
   const readActionsSettings = () => (toolSurface === 'voice' ? sessionActionSettings : actionSettingsProvider).getActionsSettings();
-  const readSessionAgentSpawnPolicyV1 = async (signal?: AbortSignal) => {
-    if (credentials) return actionSettingsProvider.getAccountSettings?.()?.sessionAgentSpawnPolicyV1;
+  const readAgentStartPolicy = async (signal?: AbortSignal) => {
+    if (credentials) return { sessionAgentSpawnPolicyV1: actionSettingsProvider.getAccountSettings?.()?.sessionAgentSpawnPolicyV1 };
     const executionSignal = readExecutionSignal();
     const policy = await readCurrentRunnerAgentStartPolicyV1(client.sessionId, executionSignal
       ? signal ? AbortSignal.any([executionSignal, signal]) : executionSignal : signal, environment);
     if (!policy) throw createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect');
-    return policy.sessionAgentSpawnPolicyV1;
+    return policy;
   };
   const isActionEnabled = createMcpActionEnablementWithServerFeatureAvailability({
     actionSettingsProvider: sessionActionSettings,
@@ -932,9 +932,9 @@ function createHappierMcpToolRuntime(
         .filter((signal): signal is AbortSignal => signal != null);
       const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
       // Read the daemon policy only after the ingress has admitted the Action.
-      const sessionAgentSpawnPolicyV1 = requiresActionAgentWorkPolicyV1(actionId)
+      const policy = requiresActionAgentWorkPolicyV1(actionId)
         || isAgentStartActionInvocationV1(actionId, readRecord(input))
-        ? await readSessionAgentSpawnPolicyV1(signal)
+        ? await readAgentStartPolicy(signal)
         : undefined;
       return await accountExecutor.execute(actionId, input, {
         ...context,
@@ -942,7 +942,8 @@ function createHappierMcpToolRuntime(
         ...(actionInvocation ? { surface: toolSurface, authority: actionInvocation.authority, actionCaller: actionInvocation.caller } : {}),
         ...(witness?.nativeRealtimeAdmission ? { nativeRealtimeInput: true as const, callerPermissionMode: witness.callerPermissionMode ?? null } : {}),
         ...(signal ? { signal } : {}),
-        ...(sessionAgentSpawnPolicyV1 === undefined ? {} : { sessionAgentSpawnPolicyV1 }),
+        ...(policy?.sessionAgentSpawnPolicyV1 === undefined ? {} : { sessionAgentSpawnPolicyV1: policy.sessionAgentSpawnPolicyV1 }),
+        ...(policy && 'machineDriveReach' in policy ? { machineDriveReach: policy.machineDriveReach } : {}),
       });
     },
   };
