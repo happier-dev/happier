@@ -2,6 +2,7 @@ import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useFocusEffect } from '@/components/appShell/workspace/destinationRoute';
 
+import { AccountAvatar } from '@/components/account/AccountAvatar';
 import { useStoredAccountServiceSignIn } from '@/components/account/auth/useAccountServiceSignedInName';
 import { useHomeAccountServiceEntry } from '@/components/account/auth/useHomeAccountServiceEntry';
 import {
@@ -86,7 +87,7 @@ export const HubIdentityHeader = React.memo(function HubIdentityHeader() {
     useServerProfilesGeneration();
     const homeProfile = getServerProfileById(activeServer.serverId);
     // Which Home: its name, else "Home on <host>" — this header exists to tell the person where they are.
-    const homeName = resolveHomeDisplayLabel(homeProfile, '');
+    const homeName = resolveHomeDisplayLabel(homeProfile, activeServer.serverId, activeServer.serverId);
     const role = useHomeViewerRole(activeServer.serverId);
     const accountServiceLine = useHomeAccountServiceLine(homeProfile);
     const meta: PageHeaderMetaFact[] = [
@@ -103,14 +104,9 @@ export const HubIdentityHeader = React.memo(function HubIdentityHeader() {
             title={displayName}
             alwaysShowTitle
             meta={meta.length > 0 ? meta : undefined}
-            leading={(
-                <Avatar
-                    id={localChrome?.profileId ?? profile.id}
-                    size={48}
-                    imageUrl={localChrome ? null : getAvatarUrl(profile)}
-                    thumbhash={localChrome ? localChrome.avatarThumbhash : profile.avatar?.thumbhash}
-                />
-            )}
+            leading={localChrome
+                ? <Avatar id={localChrome.profileId ?? profile.id} size={48} thumbhash={localChrome.avatarThumbhash} />
+                : <AccountAvatar id={profile.id} size={48} imageUrl={getAvatarUrl(profile)} thumbhash={profile.avatar?.thumbhash} />}
             // Without the rail the Settings pages lead right below, Account first, so the header doesn't repeat it.
             actions={railVisible ? (
                 <RoundButton

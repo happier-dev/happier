@@ -84,6 +84,29 @@ describe('HubIdentityHeader', () => {
         await waitForHomeGovernance(() => expect(screen.findByTestId('settings-overview-home')).toBeTruthy());
         expect(screen.findByTestId('settings-overview-role')).toBeNull();
     });
+
+    it('shows the supporter ring on the signed-in person and removes it when their preference changes', async () => {
+        const home = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada' });
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { refreshAccountPlan } = await import('@/sync/domains/plans/accountPlanResource');
+        const features = createRootLayoutFeaturesResponse({ features: { supporter: { enabled: true } } });
+        primeServerFeaturesSnapshot({ serverId: home, snapshot: { status: 'ready', features } });
+        harness.answer(home, '/v1/features', { body: features });
+        let supporterRing = true;
+        harness.answer(home, '/v1/account/plan', { select: () => ({ body: {
+            plan: null,
+            limits: { sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null, pinnedSessions: null, artifactStorageBytes: null },
+            usage: { pinnedSessions: 0, artifactStorageBytes: null },
+            supporter: { active: true, since: 1, number: 7, recurringSince: null },
+            supporterRing,
+        } }) });
+
+        const screen = await renderHeader();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('account-avatar-supporter-ring')).toBeTruthy());
+        supporterRing = false;
+        await act(async () => { await refreshAccountPlan(); });
+        expect(screen.findByTestId('account-avatar-supporter-ring')).toBeNull();
+    });
 });
 
 async function checkStoredSignIn(kind: 'valid' | 'absent' | 'corrupt' | 'unavailable', expected: string) {

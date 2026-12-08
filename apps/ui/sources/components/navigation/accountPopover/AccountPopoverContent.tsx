@@ -14,7 +14,7 @@ import { AccountServiceMark } from '@/components/settings/account/AccountService
 import { ThisComputerServersMenuSection } from '@/components/settings/machines/localControl/ThisComputerServersMenuSection';
 import { useServerAuthStatusByServerId } from '@/components/settings/server/hooks/useServerAuthStatusByServerId';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
-import { Avatar } from '@/components/ui/avatar/Avatar';
+import { AccountAvatar } from '@/components/account/AccountAvatar';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
@@ -307,7 +307,7 @@ function IdentitySection(props: Readonly<{
                 ? <Icon name="warning" size={11} color={theme.colors.status.actionRequired} />
                 : null,
         icon: (
-            <Avatar
+            <AccountAvatar
                 id={profile.id}
                 size={MENU_ROW_METRICS.identityMarkPx}
                 imageUrl={getAvatarUrl(profile)}
