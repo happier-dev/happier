@@ -6,6 +6,14 @@ export const DeploymentMachinePlacementDiagnosticV1Schema = lazyZodSchema(() => 
     MachineAvailabilityDiagnosticV1Schema,
     z.strictObject({ reason: z.literal('source_machine_access_missing'), requiredFact: z.literal('source_machine_use'),
         remedy: z.literal('share_machine_with_source_owner') }),
+    z.strictObject({
+        reason: z.literal('outside_window'),
+        requiredFact: z.literal('machine_maintenance_window'),
+        remedy: z.literal('wait_for_maintenance_window'),
+        timeZone: z.string().check(z.minLength(1)),
+        localDate: z.string().check(z.minLength(1)),
+        localTime: z.string().check(z.minLength(1)),
+    }),
 ]));
 export type DeploymentMachinePlacementDiagnosticV1 = z.infer<typeof DeploymentMachinePlacementDiagnosticV1Schema>;
 

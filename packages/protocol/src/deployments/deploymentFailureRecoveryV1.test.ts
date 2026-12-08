@@ -66,6 +66,19 @@ it.each([
     expect(readDeploymentFailureRecoveryV1('deployment_conflict').nextAction.destination).toBe('review');
 });
 
+it('shows build recovery for a recorded build failure whose executor returned invalid_request', () => {
+    const admission = readDeploymentFailureRecoveryV1('invalid_request');
+    const failure = DeploymentReceiptFailureV1Schema.parse({
+        code: 'invalid_request', phase: 'build', remedy: admission.remedy,
+    });
+
+    const built = readDeploymentFailureRecoveryV1(failure.code, failure);
+    expect(built.nextAction.destination).toBe('logs');
+    expect(built.remedy).toBe(readDeploymentFailureRecoveryV1('native_build_failed').remedy);
+    expect(readDeploymentFailureRecoveryV1('invalid_request', { phase: 'admission' })).toEqual(admission);
+    expect(readDeploymentFailureRecoveryV1('deployment_lockfile_mismatch', { phase: 'build' }).nextAction.destination).toBe('source');
+});
+
 // These codes reach people through Deploy, Domain review, and Store preparation.
 const reachableFailures = [
     ['build_platform_unsupported', 'buildMachineSetup'],
@@ -514,4 +527,23 @@ it('explains Team machine sharing for source_machine_access_missing diagnostics 
         remedy: fromUnavailable?.remedy,
         nextAction: { kind: 'navigate', destination: 'machines', label: 'Check machines' },
     });
+});
+
+it('explains maintenance window deferral for outside_window diagnostics instead of generic machine unavailability', () => {
+    const genericMachine = readDeploymentFailureRecoveryV1('machine_unavailable');
+    const fromUnavailable = readDeploymentRefusalRecoveryV1('machine_unavailable', {
+        diagnostic: {
+            reason: 'outside_window',
+            requiredFact: 'machine_maintenance_window',
+            remedy: 'wait_for_maintenance_window',
+            timeZone: 'UTC',
+            localDate: '2026-12-07',
+            localTime: '03:00',
+        },
+    });
+    expect(fromUnavailable).toMatchObject({
+        remedy: expect.stringMatching(/maintenance window/i),
+        nextAction: { kind: 'navigate', destination: 'machines', label: 'Check machines' },
+    });
+    expect(fromUnavailable?.remedy).not.toBe(genericMachine.remedy);
 });

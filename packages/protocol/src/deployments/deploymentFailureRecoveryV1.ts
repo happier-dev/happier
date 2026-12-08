@@ -111,6 +111,7 @@ const recoveries = {
     deployment_access_denied: recovery('You do not have permission to change this Environment. Ask its owner for deployment access.', 'permissions', 'View permissions'),
     machine_unavailable: recovery('A required machine is unavailable. Reconnect it or choose another machine for this Environment.', 'machines', 'Check machines'),
     source_machine_access_missing: recovery("This machine is not shared with this project's owner or Team. Share the machine with the Team or choose a machine shared with them.", 'machines', 'Check machines'),
+    outside_window: recovery('This machine is outside its configured maintenance window. Wait for the next maintenance window or run the deployment interactively.', 'machines', 'Check machines'),
     secret_missing: recovery('A required secret is missing. Add it to this Environment before deploying again.', 'variables', 'Add missing secret'),
     template_source_unavailable: recovery('The app template could not be loaded. Reconnect its registry or choose an available template.', 'store', 'Open app source'),
     template_changed: recovery('The template changed since you opened it. Reload the app listing and review the current version.', 'store', 'Reload app listing'),
@@ -370,6 +371,11 @@ const occupiedCheckoutRecovery = recovery(
 );
 
 export const DEPLOYMENT_COLLECTOR_PRIVATE_BINDING_FAILURE_PHASE_V1 = 'deployment.telemetry.collector.private_binding';
+export const deploymentCollectorTailscaleSourceFailureV1 = {
+    requiredFact: 'collectorTailscalePreservedSource',
+    phase: 'deployment.telemetry.collector.tailscale_source_rewritten',
+} as const;
+
 export const deploymentDomainIdInUseV1 = {
     reason: 'domain_id_in_use',
     requiredFact: 'domainId',
@@ -451,6 +457,10 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
     if (sourceFile) return sourceFile;
     if (code === 'deployment_source_unavailable' && request?.pullRequestHead) return pullRequestHeadRecovery;
     const fact = failure?.requiredFact ?? details.requiredFact;
+    if (code === 'private_scope_unenforceable' && (fact === deploymentCollectorTailscaleSourceFailureV1.requiredFact
+        || failureCause?.phase === deploymentCollectorTailscaleSourceFailureV1.phase))
+        return recovery('This Machine hides callers’ private-network addresses, so the collector cannot accept private traffic. Use a public collector Domain or have an administrator configure source preservation on a dedicated collector Machine. This setting affects subnet routing. Then review Add address or verify the existing address again.',
+            'domains', 'Open Domains');
     if (code === 'private_scope_unenforceable' && fact === 'reachabilityPosture')
         return recovery('This Machine has no ready native interface for the selected private network. Configure the network’s native interface on the Machine, then use Add address in Domains to review the private route again.',
             'domains', 'Open Domains');
@@ -544,6 +554,7 @@ export function readDeploymentFailureRecoveryV1(errorCode: string, details?: unk
                 // The Machine's missing-tool resolution names its remedy as a code; the person reads this owner's sentence.
                 : authored === 'install_on_machine_and_add_to_daemon_path' ? recoveries.plugin_exec_system_tool_unavailable.remedy
                 : authored === 'share_machine_with_source_owner' ? recoveries.source_machine_access_missing.remedy
+                : authored === 'wait_for_maintenance_window' ? recoveries.outside_window.remedy
                 // The press's own request mode outranks the generic Source sentence a refusal may have stored.
                 : supersededRemedies.has(authored) || authored === fallback.remedy || selected === pullRequestHeadRecovery ? selected.remedy : authored,
         nextAction: selected.nextAction };

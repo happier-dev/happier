@@ -9,6 +9,12 @@ import { resolveProjectSourceAccessInTx, type ProjectSourceAccess, type ProjectS
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { resolveMachinePrincipalAccessForMachinesInTx, resolveMachineAdmissionsWithPrincipalAccessInTx } from '@/app/machines/machineAccess';
 import type { MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
+import {
+    evaluateMaintenanceWindowV1,
+    MachineMaintenancePolicyV1Schema,
+    type MaintenanceWindowEvaluationV1,
+} from '@happier-dev/protocol/machines/maintenanceWindowV1';
+import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import type { Tx } from '@/storage/inTx';
@@ -26,6 +32,15 @@ export type DeploymentFailure = DeploymentActionFailure & Readonly<{
     error: Exclude<DeploymentActionFailure['error'], 'unsupported_action'>;
 }>;
 export type DeploymentAuthentication = Partial<TeamOperationAuthenticationContext>;
+
+/** Scheduled/automated deployment operations respect Machine maintenanceWindowV1; interactive present-user operations are exempt. */
+export function isAutomatedDeploymentOperation(
+    authentication: DeploymentAuthentication,
+    executionBinding?: Pick<ExternalActionExecutionAuthorizationBindingV1, 'workflowActionOrigin'>,
+): boolean {
+    return authentication.authenticationAuthority === 'account_automation'
+        || executionBinding?.workflowActionOrigin !== undefined;
+}
 
 /** Hosted provider operations are admitted by the present Account that owns the Project Source. */
 export function canAdmitHostedDeployment(owner: ProjectSourceOwnerV1, actorAccountId: string,
@@ -209,7 +224,7 @@ export async function admitDeploymentCopyRestoreRecipientInTx(tx: Tx, actorAccou
 
 /** Definition writers require the person's actual Machine authority, not the Source's custody grant. */
 export async function admitDeploymentDefinitionMachinesWithResultInTx(tx: Tx, actorAccountId: string, owner: ProjectSourceOwnerV1,
-    inputs: readonly Readonly<{ machineId: string; installationId?: string; role?: 'controller' | 'build' | 'target' }>[],
+    inputs: readonly DeploymentMachineInput[],
 ): Promise<Readonly<{ ok: true; admissions: ReadonlyMap<string, MachineAdmission> }> | DeploymentFailure> {
     if (inputs.length === 0) return { ok: true, admissions: new Map() };
     const machineIds = [...new Set(inputs.map(input => input.machineId))];
@@ -238,7 +253,7 @@ export async function admitDeploymentDefinitionMachinesWithResultInTx(tx: Tx, ac
 
 /** Definition writers require the person's actual Machine authority, not the Source's custody grant. */
 export async function admitDeploymentDefinitionMachinesInTx(tx: Tx, actorAccountId: string, owner: ProjectSourceOwnerV1,
-    inputs: readonly Readonly<{ machineId: string; installationId?: string; role?: 'controller' | 'build' | 'target' }>[],
+    inputs: readonly DeploymentMachineInput[],
 ): Promise<DeploymentFailure | null> {
     const result = await admitDeploymentDefinitionMachinesWithResultInTx(tx, actorAccountId, owner, inputs);
     return result.ok ? null : result;
@@ -248,7 +263,7 @@ export async function admitDeploymentDefinitionMachinesInTx(tx: Tx, actorAccount
 export function projectDeploymentDefinitionMachines(
     environment: Readonly<{ controllerMachineId: string | null; buildMachineId: string | null; edgeMachineId: string | null }>,
     activeLinks: readonly Readonly<{ machineId: string | null; machines: readonly Readonly<{ machineId: string }>[] }>[],
-): readonly Readonly<{ machineId: string; installationId?: string; role?: 'controller' | 'build' | 'target' }>[] {
+): readonly DeploymentMachineInput[] {
     return [
         ...(environment.controllerMachineId ? [{ machineId: environment.controllerMachineId, role: 'controller' as const }] : []),
         ...(environment.buildMachineId ? [{ machineId: environment.buildMachineId, role: 'build' as const }] : []),
@@ -263,7 +278,7 @@ export function projectDeploymentDefinitionMachines(
 /** Existing placement needs Machine authority, not freshness of old execution captures (including retained predecessors). */
 export async function readDeploymentDefinitionMachinesInTx(tx: Tx,
     environment: Readonly<{ id: string; controllerMachineId: string | null; buildMachineId: string | null; edgeMachineId: string | null }>,
-): Promise<readonly Readonly<{ machineId: string; installationId?: string; role?: 'controller' | 'build' | 'target' }>[]> {
+): Promise<readonly DeploymentMachineInput[]> {
     const links = await tx.deploymentTargetLink.findMany({ where: { environmentId: environment.id, deletedAt: null, detachedAt: null },
         select: { machineId: true, machines: { select: { machineId: true } } } });
     return projectDeploymentDefinitionMachines(environment, links);
@@ -276,12 +291,14 @@ export type AdmittedDeploymentMachineRow = Readonly<{
     installationXWingPublicKey?: Uint8Array | null;
     revokedAt: Date | null;
     replacedByMachineId: string | null;
+    maintenancePolicyV1?: unknown;
 }>;
 
 /** Receipt capture consumes the installations from the same read that admitted their placements. */
 export async function admitDeploymentMachinesInTx(tx: Tx, owner: ProjectSourceOwnerV1,
     inputs: readonly Readonly<{ machineId: string; role: DeploymentMachineRole; installationId?: string }>[],
     preloadedMachines?: ReadonlyMap<string, AdmittedDeploymentMachineRow>,
+    options?: Readonly<{ enforceMaintenanceWindow?: boolean; atMs?: number }>,
 ) {
     const machineIds = [...new Set(inputs.map(input => input.machineId))];
     const access = await resolveMachinePrincipalAccessForMachinesInTx(tx, { principal: owner, machineIds });
@@ -292,10 +309,12 @@ export async function admitDeploymentMachinesInTx(tx: Tx, owner: ProjectSourceOw
         if (preloaded) machines.set(id, preloaded);
         else missingMachineIds.push(id);
     }
+    const enforceMaintenanceWindow = options?.enforceMaintenanceWindow === true;
     for (const ids of portableQueryChunks({ values: missingMachineIds, bindingsPerValue: 1 })) {
         const rows = await tx.machine.findMany({ where: { id: { in: [...ids] } },
             select: { id: true, installationId: true, installationPublicKey: true, installationXWingPublicKey: true,
-                revokedAt: true, replacedByMachineId: true } });
+                revokedAt: true, replacedByMachineId: true,
+                ...(enforceMaintenanceWindow ? { maintenancePolicyV1: true } : {}) } });
         rows.forEach(row => machines.set(row.id, row));
     }
     const placements = new Map<string, Readonly<{ machineId: string; installationId: string }>>();
@@ -315,7 +334,40 @@ export async function admitDeploymentMachinesInTx(tx: Tx, owner: ProjectSourceOw
         }
     }
     const first = failed[0];
-    return unavailableDeploymentMachines(failed,
-        first && !access.get(first.machineId) ? sourceMachineAccessMissing : undefined)
-        ?? { ok: true as const, placements, installationPublicKeys, installationXWingPublicKeys };
+    const unavailable = unavailableDeploymentMachines(failed,
+        first && !access.get(first.machineId) ? sourceMachineAccessMissing : undefined);
+    if (unavailable) return unavailable;
+    if (enforceMaintenanceWindow) {
+        const atMs = options?.atMs ?? Date.now();
+        const outsideWindow: Array<Readonly<{
+            input: DeploymentMachineInput;
+            evaluation: Extract<MaintenanceWindowEvaluationV1, { inWindow: false }>;
+        }>> = [];
+        for (const input of inputs) {
+            const rawPolicy = machines.get(input.machineId)?.maintenancePolicyV1;
+            if (rawPolicy === null || rawPolicy === undefined) continue;
+            const parsed = MachineMaintenancePolicyV1Schema.safeParse(rawPolicy);
+            if (!parsed.success || parsed.data.window === null) continue;
+            const evaluation = evaluateMaintenanceWindowV1(parsed.data.window, atMs);
+            if (!evaluation.inWindow) {
+                outsideWindow.push({ input, evaluation });
+            }
+        }
+        const firstOutside = outsideWindow[0];
+        if (firstOutside) {
+            return unavailableDeploymentMachines(
+                outsideWindow.map(entry => entry.input),
+                {
+                    reason: firstOutside.evaluation.reason,
+                    requiredFact: 'machine_maintenance_window',
+                    remedy: 'wait_for_maintenance_window',
+                    timeZone: firstOutside.evaluation.timeZone,
+                    localDate: firstOutside.evaluation.localDate,
+                    localTime: firstOutside.evaluation.localTime,
+                },
+                false,
+            )!;
+        }
+    }
+    return { ok: true as const, placements, installationPublicKeys, installationXWingPublicKeys };
 }

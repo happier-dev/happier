@@ -21,7 +21,7 @@ import { admitHostedIngressEventInTx } from '@/app/plans/accountPlanEntitlement'
 import { disableDeploymentEnvironmentAutomationsInTx } from '@/app/automations/automationDeploymentEnvironment';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
-import { admitDeploymentMachinesInTx, deploymentFailure, canAdmitHostedDeployment, canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, type DeploymentAuthentication } from './deploymentAdmission';
+import { admitDeploymentMachinesInTx, deploymentFailure, canAdmitHostedDeployment, canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, isAutomatedDeploymentOperation, type DeploymentAuthentication } from './deploymentAdmission';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, lockDeploymentEnvironmentInTx, lockDeploymentEnvironmentsInTx, updateDeploymentEnvironmentInTx,
     type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import type { DeploymentHostedDeployAdmissionInputV1, DeploymentHostedRollbackAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -340,7 +340,8 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
             ? [{ machineId: link.machineId, installationId: link.installationId, role: 'target' as const }] : []),
         ...link.machines.filter(machine => operation !== 'teardown' || teardownMachines.includes(machine.machineId))
             .map(machine => ({ machineId: machine.machineId, installationId: machine.installationId, role: 'target' as const })),
-    ]);
+    ], undefined, isAutomatedDeploymentOperation(authentication, executionBinding)
+        ? { enforceMaintenanceWindow: true } : undefined);
     if (!admittedMachines.ok) return admittedMachines;
     // Batch receipt + pending environment content admissions into one Artifact header read when pendingDeploy is set.
     const contentAdmissions = hostedAdmission || !prepared ? [] : await admitDeploymentStoredContentsInTx(tx, actorAccountId, loaded.admission.owner, [
