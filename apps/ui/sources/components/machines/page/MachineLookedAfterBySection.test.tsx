@@ -6,6 +6,7 @@ import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/act
 import { MachineSetupPlanInputV1Schema, MachineSetupPlanResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { REPAIR_ACCESS_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
 import type { MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { lookedAfterByChoiceId, type LookedAfterByChoice } from '@happier-dev/plugin-ui/components';
 
 import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -29,17 +30,19 @@ const routerMock = await vi.hoisted(async () => {
   return createExpoRouterMock();
 });
 vi.mock('expo-router', () => routerMock.module);
+// The person's answer to the first-use Cloud Terms prompt; a case that confirms sets it.
+const termsPrompt = vi.hoisted(() => ({ accept: false }));
 vi.mock('@/modal', async () => {
   const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-  const boundary = createModalModuleMock();
-  const show = boundary.spies.show.getMockImplementation()!;
-  boundary.spies.show.mockImplementation(config => {
+  const show = createModalModuleMock().spies.show.getMockImplementation()!;
+  // The answering show is the spy's own implementation, so afterEach's restoreAllMocks keeps it for every case.
+  const boundary = createModalModuleMock({ spies: { show: config => {
     const id = show(config);
     if ('props' in config && config.props && 'onDecision' in config.props) {
-      queueMicrotask(() => config.props.onDecision(false));
+      queueMicrotask(() => config.props.onDecision(termsPrompt.accept));
     }
     return id;
-  });
+  } } });
   return boundary.module;
 });
 
@@ -104,6 +107,7 @@ function plan(state: HomeState, repairSupported = true): AccountPlanResponseV1 {
 
 const originalPlatform = Platform.OS;
 afterEach(() => {
+  termsPrompt.accept = false;
   Platform.OS = originalPlatform;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -324,16 +328,52 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     ]));
   });
 
+  // The Home refuses an add-on purchase until the Account's first Always-On Terms opt-in, and records it in the same
+  // Action that buys: the first press carries no confirmation; a confirmed retry carries it.
+  const answerAddOnUntilTermsConfirmed = (serverId: string) => homes.answer(serverId, ADD_ON_PATH, {
+    select: (input) => (input as { termsAcceptance?: unknown }).termsAcceptance === undefined
+      ? { status: 409, body: { ok: false, error: 'terms_acceptance_required' } }
+      : { body: { ok: true, kind: 'updated', units: 1 } },
+  });
+
   it('declining first-use Cloud Terms leaves the paid managed-server add-on untouched', async () => {
     const view = await mount('proAtLimit', null, true);
-    homes.answer(view.serverId, 'GET /v1/account/legal/terms-acceptance?context=always_on',
-      { body: { accepted: false } });
-    homes.answer(view.serverId, ADD_ON_PATH, { body: { ok: true, kind: 'updated', units: 1 } });
+    answerAddOnUntilTermsConfirmed(view.serverId);
     await view.choose({ kind: 'home' });
     await act(async () => view.apply().props.onPress());
-    await view.settle(() => expect(homes.requests.some(request => request.serverUrl === view.serverUrl
-      && (request.path === '/v1/account/legal/terms-acceptance?context=always_on' || request.path === ADD_ON_PATH))).toBe(true));
-    expect(view.actionRequests()).toEqual([]);
+    await view.settle(() => expect(view.actionRequests()).toEqual([
+      { path: ADD_ON_PATH, input: { addOn: 'managedServers', units: 1 } },
+    ]));
+    // Nothing else is asked: no confirmed retry, no enrollment.
+    await act(async () => {});
+    expect(view.actionRequests()).toHaveLength(1);
+  });
+
+  it('a cloud-check pack is bought only with the first-use Cloud Terms confirmation in the same Action', async () => {
+    const view = await mount('proAtLimit', null, true);
+    answerAddOnUntilTermsConfirmed(view.serverId);
+    const { resolveAlwaysOnOffer } = await import('@happier-dev/plugin-ui/components');
+    const { buyServerMonitorPack } = await import('@/sync/ops/plans/alwaysOnLookAfter');
+    const offer = resolveAlwaysOnOffer({ homeName: 'Fathom Cloud', plan: plan('proAtLimit') });
+    // The Cloud Home's request log spans the file: read only this case's requests.
+    const earlier = view.actionRequests().length;
+    const requests = () => view.actionRequests().slice(earlier);
+
+    // The buy runs as a press would, so the plan re-read it ends with lands inside act.
+    const buy = async () => {
+      let outcome: unknown;
+      await act(async () => { outcome = await buyServerMonitorPack({ scope: view.scope, offer }); });
+      return outcome;
+    };
+    expect(await buy()).toEqual({ kind: 'refused', code: 'terms_acceptance_required' });
+    expect(requests()).toEqual([{ path: ADD_ON_PATH, input: { addOn: 'serverMonitors', units: 1 } }]);
+
+    termsPrompt.accept = true;
+    expect(await buy()).toEqual({ kind: 'done' });
+    expect(requests().slice(1)).toEqual([
+      { path: ADD_ON_PATH, input: { addOn: 'serverMonitors', units: 1 } },
+      { path: ADD_ON_PATH, input: { addOn: 'serverMonitors', units: 1, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } },
+    ]);
   });
 
   it.each(['ios', 'android'] as const)('Pro at its limit on %s: no priced press, a plain line instead, and nothing is bought (App Store 3.1.1(a))', async (os) => {

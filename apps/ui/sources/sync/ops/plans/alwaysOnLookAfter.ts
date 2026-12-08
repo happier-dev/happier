@@ -17,8 +17,7 @@ import { canPurchasePlanHere, openPlanCheckout, supportsHostedCheckout } from '@
 import { isTeamActionApprovalPendingError, runTeamAction, type HomeDomainFailure } from '@/sync/ops/teams/teamActionClient';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import { requestHostedTermsAcceptance } from '@/components/account/auth/requestHostedTermsAcceptance';
-import { ensureHostedTermsOptIn } from '@/components/account/auth/ensureHostedTermsOptIn';
-import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { HAPPIER_CLOUD_TERMS_VERSION, type HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { tLoose } from '@/text';
 
 /**
@@ -80,10 +79,23 @@ async function openAlwaysOnPlanCheckout(scope: ServerAccountScope, offer: Always
     return opened === 'opened' ? CHECKOUT : opened === 'unavailable' ? CHECKOUT_UNAVAILABLE : refused(null);
 }
 
+/**
+ * The one purchase step for every Always-On add-on (a managed server, a cloud-check pack). The Home records the
+ * person's first Always-On Terms opt-in inside this Action, before it buys anything: it refuses with
+ * `terms_acceptance_required` until then, the person confirms, and the same Action runs again carrying that
+ * confirmation. Declining buys nothing.
+ */
 async function addAlwaysOnUnit(scope: ServerAccountScope, addOn: AlwaysOnAddOnV1,
     units: number): Promise<AlwaysOnLookAfterOutcome> {
-    const added = await runTeamAction({ scope, actionId: ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, approval: 'surface_confirmed',
-        input: { addOn, units }, outputSchema: AlwaysOnAddOnSetResultV1Schema });
+    const setUnits = (termsAcceptance?: HostedTermsAcceptance) => runTeamAction({ scope, actionId: ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1,
+        approval: 'surface_confirmed', input: { addOn, units, ...(termsAcceptance ? { termsAcceptance } : {}) },
+        outputSchema: AlwaysOnAddOnSetResultV1Schema });
+    let added = await setUnits();
+    if (added.kind === 'failed' && added.failure.code === 'terms_acceptance_required') {
+        if (!await requestHostedTermsAcceptance(undefined,
+            tLoose('settingsAccount.nativePassword.cloudAlwaysOnTermsConsent'))) return refused(added.failure);
+        added = await setUnits({ version: HAPPIER_CLOUD_TERMS_VERSION });
+    }
     if (added.kind === 'failed') return refused(added.failure);
     if (added.value.kind === 'updated') return DONE;
     if (!supportsHostedCheckout()) return CHECKOUT_UNAVAILABLE;
@@ -128,8 +140,6 @@ export async function setMachineLookedAfterByHome(params: Readonly<{
             const billing = resolveManagedServerBilling({ offer, activeManagedServers: offer.kind === 'hosted' ? offer.activeManagedServers ?? 0 : 0 });
             if (billing.kind === 'requiresAlwaysOn') return await openAlwaysOnPlanCheckout(scope, offer);
             if (billing.kind === 'extraServer' && offer.kind === 'hosted') {
-                if (!await ensureHostedTermsOptIn(scope.serverId, 'always_on',
-                    tLoose('settingsAccount.nativePassword.cloudAlwaysOnTermsConsent'))) return refused(null);
                 const added = await addAlwaysOnUnit(scope, 'managedServers', offer.managedServerAddOnUnits + 1);
                 if (added.kind !== 'done') return added;
                 addedServer = true;
