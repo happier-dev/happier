@@ -2,10 +2,10 @@ import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { afterTx, type Tx } from "@/storage/inTx";
 import { log } from "@/utils/logging/log";
 
-import { createPolarClient, readPolarConfig } from "./polarClient";
+import { createPolarClient, readPolarConfig, type PolarUnitProration } from "./polarClient";
 
 export type PolarUnitQuantityClient = Readonly<{
-    changeSubscriptionUnits(subscriptionId: string, units: number): Promise<{ units: number }>;
+    changeSubscriptionUnits(subscriptionId: string, units: number, proration?: PolarUnitProration): Promise<{ units: number }>;
 }>;
 
 /**
@@ -15,9 +15,23 @@ export type PolarUnitQuantityClient = Readonly<{
  */
 export async function syncPolarSubscriptionUnits(
     polar: PolarUnitQuantityClient,
-    subscription: Readonly<{ id: string; units: number }>,
+    subscription: Readonly<{ id: string; units: number; pending_update?: { units?: number | null } | null }>,
     desiredUnits: number,
+    decreaseAtRenewal = false,
 ): Promise<number> {
+    if (decreaseAtRenewal) {
+        const pendingUnits = subscription.pending_update?.units;
+        if (desiredUnits < subscription.units) {
+            if (pendingUnits !== desiredUnits) {
+                await polar.changeSubscriptionUnits(subscription.id, desiredUnits, "next_period");
+            }
+            return subscription.units;
+        }
+        // Reasserting the current quantity at Polar clears its pending unit decrease.
+        if (desiredUnits === subscription.units && pendingUnits != null) {
+            return (await polar.changeSubscriptionUnits(subscription.id, desiredUnits, "prorate")).units;
+        }
+    }
     if (desiredUnits === subscription.units) return subscription.units;
     return (await polar.changeSubscriptionUnits(subscription.id, desiredUnits)).units;
 }

@@ -52,12 +52,17 @@ it("repairs overdue and unverified Accounts and Team seat drift on the daily wor
     let accountPeriodEnd = expired;
     let fail = true;
     let teamUnits = 3;
+    let pendingUnits: number | null = null;
+    const decreaseRequests: unknown[] = [];
     const reads: string[] = [];
     const fetchImpl: typeof fetch = async (input, init) => {
         const url = new URL(String(input));
         if (init?.method === "PATCH" && url.pathname === "/v1/subscriptions/team-subscription") {
-            teamUnits = JSON.parse(String(init.body)).units;
-            return Response.json({ units: teamUnits });
+            const body = JSON.parse(String(init.body));
+            decreaseRequests.push(body);
+            if (decreaseRequests.length === 1) return new Response(null, { status: 503 });
+            pendingUnits = body.units;
+            return Response.json({ units: teamUnits, pending_update: { units: pendingUnits } });
         }
         const ref = url.searchParams.get("metadata[reference_id]") ?? url.searchParams.get("metadata[team_id]");
         if (!ref) return new Response(null, { status: 404 });
@@ -67,6 +72,7 @@ it("repairs overdue and unverified Accounts and Team seat drift on the daily wor
             id: "team-subscription", status: "active", product_id: teamProductId, units: teamUnits,
             current_period_end: renewed.toISOString(), metadata: { team_id: team.id },
             product: { metadata: { happier_kind: "team" } },
+            pending_update: pendingUnits === null ? null : { units: pendingUnits },
         }] : ref === archived.id ? [] : [{
             id: `subscription-${ref}`, status: "active", recurring_interval: "month",
             current_period_end: (ref === overdue.id ? accountPeriodEnd : renewed).toISOString(),
@@ -89,9 +95,9 @@ it("repairs overdue and unverified Accounts and Team seat drift on the daily wor
     const replica = startBillingReconciliationWorker({ env, fetchImpl });
     try {
         await vi.waitFor(async () => {
-            expect(await db.team.findUniqueOrThrow({ where: { id: team.id } })).toMatchObject({ paidSeats: 1, planEndsAt: renewed });
+            expect(decreaseRequests).toEqual([{ units: 1, proration_behavior: "next_period" }]);
         });
-        expect(teamUnits).toBe(1);
+        expect(await db.team.findUniqueOrThrow({ where: { id: team.id } })).toMatchObject({ paidSeats: 3 });
         expect(await db.account.findUniqueOrThrow({ where: { id: overdue.id } })).toMatchObject({ planEndsAt: renewed });
         expect(await db.account.findUniqueOrThrow({ where: { id: recovery.id } })).toMatchObject({ planSource: "polar", planEndsAt: renewed });
         expect(await db.account.findUniqueOrThrow({ where: { id: failing.id } })).toMatchObject({ planEndsAt: expired });
@@ -101,7 +107,17 @@ it("repairs overdue and unverified Accounts and Team seat drift on the daily wor
         await vi.advanceTimersByTimeAsync(DAY_MS);
         await vi.waitFor(async () => {
             expect(await db.account.findUniqueOrThrow({ where: { id: failing.id } })).toMatchObject({ planEndsAt: renewed });
+            expect(pendingUnits).toBe(1);
         });
+        expect(await db.team.findUniqueOrThrow({ where: { id: team.id } })).toMatchObject({ paidSeats: 3, planEndsAt: renewed });
+
+        teamUnits = 1;
+        pendingUnits = null;
+        await vi.advanceTimersByTimeAsync(DAY_MS);
+        await vi.waitFor(async () => {
+            expect(await db.team.findUniqueOrThrow({ where: { id: team.id } })).toMatchObject({ paidSeats: 1 });
+        });
+        expect(decreaseRequests).toHaveLength(2);
     } finally {
         await Promise.all([worker?.stop(), replica?.stop()]);
         vi.useRealTimers();

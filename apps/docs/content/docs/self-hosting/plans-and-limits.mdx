@@ -89,9 +89,10 @@ roster and quantities.
 The server uses verified Polar subscription facts to confirm a new paid seat before
 admitting the member. Seat requests await billing-owner approval by default; a
 provider failure leaves the request pending. The billing owner can reopen the
-request to retry confirmation or reject it. Removing, suspending, or demoting a
-paid member releases the seat through Polar quantity reconciliation. The optional
-`HAPPIER_TEAMS__MAX_MEMBERS` cap applies even to Teams with paid seats.
+request to retry confirmation or reject it. In 0.3 development, removing,
+suspending, or demoting a paid member schedules the billed seat decrease for
+the next billing period. The daily billing worker retries failed decreases.
+The optional `HAPPIER_TEAMS__MAX_MEMBERS` cap applies even to Teams with paid seats.
 
 ## Wallet passes
 

@@ -66,6 +66,7 @@ const PolarSubscriptionSchema = z.object({
     product_id: z.optional(z.string()),
     recurring_interval: z.nullish(z.string()),
     units: z.nullish(z.int().check(z.minimum(1))),
+    pending_update: z.nullish(z.object({ units: z.nullish(z.int().check(z.minimum(1))) })),
     current_period_end: z.nullish(z.string()),
     cancel_at_period_end: z.nullish(z.boolean()),
     started_at: z.nullish(z.string()),
@@ -170,11 +171,13 @@ export type PolarRefundClient = Readonly<{
     createRefund(input: Readonly<{ orderId: string; amountCents: number }>): Promise<PolarRefund>;
 }>;
 
+export type PolarUnitProration = "prorate" | "next_period";
+
 export type PolarTeamClient = Readonly<{
     listSubscriptionsForTeam(teamId: string): Promise<PolarUnitSubscription[]>;
     listOrdersForTeam?(teamId: string): Promise<PolarOrder[]>;
     createTeamCheckout(input: Readonly<{ teamId: string; productId: string; units: number; customerIp: string; affonsoReferral?: string }>): Promise<{ url: string }>;
-    changeTeamSubscriptionUnits(subscriptionId: string, units: number): Promise<{ units: number }>;
+    changeTeamSubscriptionUnits(subscriptionId: string, units: number, proration?: PolarUnitProration): Promise<{ units: number }>;
 }>;
 
 type PolarAccountSessionClient = Readonly<{
@@ -184,7 +187,7 @@ type PolarAccountSessionClient = Readonly<{
     createCheckout(input: Readonly<{ accountId: string; productId: string; successUrl: string; amountCents?: number; units?: number; affonsoReferral?: string }>): Promise<string>;
     createCustomerSession(accountId: string): Promise<string>;
     changeSubscriptionProduct(subscriptionId: string, productId: string, effectiveAt?: 'now' | 'renewal'): Promise<void>;
-    changeSubscriptionUnits(subscriptionId: string, units: number): Promise<{ units: number }>;
+    changeSubscriptionUnits(subscriptionId: string, units: number, proration?: PolarUnitProration): Promise<{ units: number }>;
     revokeSubscription(subscriptionId: string): Promise<void>;
     cancelSubscriptionAtPeriodEnd(subscriptionId: string): Promise<void>;
 }>;
@@ -246,9 +249,10 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
         }
     }
 
-    async function changeSubscriptionUnits(subscriptionId: string, units: number): Promise<{ units: number }> {
+    async function changeSubscriptionUnits(subscriptionId: string, units: number, proration?: PolarUnitProration): Promise<{ units: number }> {
         const parsed = PolarUnitChangeSchema.safeParse(await request(`/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
-            version: POLAR_API_VERSION, method: "PATCH", body: { units },
+            version: POLAR_API_VERSION, method: "PATCH",
+            body: { units, ...(proration ? { proration_behavior: proration } : {}) },
         }));
         if (!parsed.success) throw new PolarRequestError("Invalid Polar units response", null);
         return parsed.data;

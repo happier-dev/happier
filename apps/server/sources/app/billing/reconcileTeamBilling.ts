@@ -64,9 +64,10 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     let confirmedUnits: number;
     try {
         confirmedUnits = await syncPolarSubscriptionUnits(
-            { changeSubscriptionUnits: (id, units) => input.polar.changeTeamSubscriptionUnits(id, units) },
-            { id: subscription.id, units: subscription.units },
-            Math.max(subscription.units, desired),
+            { changeSubscriptionUnits: input.polar.changeTeamSubscriptionUnits },
+            { ...subscription, units: subscription.units },
+            subscription.pending_update?.units != null ? desired : Math.max(subscription.units, desired),
+            true,
         );
     } catch {
         return { ok: false, reason: "provider_unavailable" };
@@ -138,10 +139,11 @@ export async function reconcileTeamBilling(
     // A PATCH may have committed at Polar before its response reached us. Keep
     // that one confirmed but unpublished seat until the pending request retries.
     const desired = pendingConfirmation ? subscription.units : seated;
-    const paidSeats = await syncPolarSubscriptionUnits(
-        { changeSubscriptionUnits: (id, units) => input.polar.changeTeamSubscriptionUnits(id, units) },
-        { id: subscription.id, units: subscription.units },
+    const paidSeats = subscription.cancel_at_period_end ? subscription.units : await syncPolarSubscriptionUnits(
+        { changeSubscriptionUnits: input.polar.changeTeamSubscriptionUnits },
+        { ...subscription, units: subscription.units },
         desired,
+        true,
     );
     // Never write `planEndsAt = null` on `past_due`: keep the period end (or `now` if absent)
     // so an unpaid Team cannot stay entitled forever and downgrades cleanly after grace.
