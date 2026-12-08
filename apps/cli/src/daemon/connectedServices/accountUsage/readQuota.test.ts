@@ -75,6 +75,8 @@ describe('qualified quota read', () => {
       frontier: later, observationCount: projection.history.entries.length,
       content: sealProviderAccountUsagePageProjectionV1({ projection, accountMode, material, randomBytes }) };
     let projectionAvailable = false;
+    let projectionComplete = true;
+    let projectionContent = published.content;
     let exactPageRequests = 0;
     let tailAvailable = true;
     const http = vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -88,7 +90,10 @@ describe('qualified quota read', () => {
       } }], missingDays: [] } };
       if (pathname.endsWith('/history')) {
         const { history, projection } = JSON.parse(searchParams.get('query')!);
-        if (projection) return { status: 200, data: { projection: projectionAvailable ? published : null, complete: projectionAvailable } };
+        if (projection) return { status: 200, data: {
+          projection: projectionAvailable ? { ...published, content: projectionContent } : null,
+          complete: projectionAvailable && projectionComplete,
+        } };
         exactPageRequests++;
         if (!history.cursor) return { status: 200, data: { entries: [{ ...firstCursor, record: record(first) }], nextCursor: firstCursor } };
         return tailAvailable ? { status: 200, data: {
@@ -119,6 +124,17 @@ describe('qualified quota read', () => {
       // The exact tail is still unavailable. The covering B projection is sufficient.
       await expect(readProviderAccountUsageQuotaV4(request, options)).resolves.toEqual(result);
       expect(exactPageRequests).toBe(0);
+      if (accountMode === 'e2ee') {
+        projectionContent = sealProviderAccountUsagePageProjectionV1({ projection, accountMode,
+          material: { ...material, secret: new Uint8Array(32).fill(8) }, randomBytes });
+        projectionComplete = false;
+        tailAvailable = true;
+        await expect(readProviderAccountUsageQuotaV4(request, options)).resolves.toEqual(result);
+        expect(exactPageRequests).toBe(2);
+
+        tailAvailable = false;
+        await expect(readProviderAccountUsageQuotaV4(request, options)).rejects.toMatchObject({ code: 'provider_account_usage_content_unavailable' });
+      }
     } finally { http.mockRestore(); }
   });
 

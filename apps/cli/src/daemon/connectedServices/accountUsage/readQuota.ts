@@ -70,10 +70,11 @@ export async function readProviderAccountUsageQuotaV4(input: ConnectedServiceQuo
       const response = await requestQualifiedProviderAccountUsageHistoryV4({ ...transport, query: { recordId, projection } });
       await options.assertCurrent?.();
       if (!response) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable');
-      const stored = openProviderAccountUsagePageProjectionReadV1({ recordId, accountMode: options.accountMode, material, value: response.data });
+      const stored = openProviderAccountUsagePageProjectionReadV1({ recordId, accountMode: options.accountMode, material, value: response.data,
+        completeOnly: true });
       if (stored.projection && stored.opened) {
         assertProviderAccountUsagePageProjectionIdentityV1({ recordId, stored: stored.projection, opened: stored.opened });
-        if (stored.complete && stored.opened.range.startAtMs <= range.startAtMs) {
+        if (stored.opened.range.startAtMs <= range.startAtMs) {
           return { entries: selectProviderAccountUsageHistoryEntriesV1(stored.opened.history.entries, range), nextCursor: null };
         }
       }

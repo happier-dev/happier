@@ -308,9 +308,9 @@ describe('B page projection', () => {
       demand: { range, resolution: projection.resolution }, frontier: null, observationCount: 0,
       content: { t: 'plain', v: { v: 1, recordId: projection.recordId } } }).success).toBe(false);
     expect(() => openProviderAccountUsagePageProjectionV1({ recordId: projection.recordId, accountMode: 'plain', material, content }))
-      .toThrow('provider_account_usage_content_mode_mismatch');
+      .toThrow(expect.objectContaining({ code: 'provider_account_usage_content_mode_mismatch' }));
     expect(() => openProviderAccountUsagePageProjectionV1({ recordId: projection.recordId, accountMode: 'e2ee', material: { ...material, secret: new Uint8Array(32).fill(8) }, content }))
-      .toThrow('provider_account_usage_content_unavailable');
+      .toThrow(expect.objectContaining({ code: 'provider_account_usage_content_unavailable' }));
     const malformed = { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writeRule: 'predecessor', kind: 'provider_account_usage_page_projection',
       material, randomBytes: length => new Uint8Array(length).fill(9), payload: { v: 1, recordId: projection.recordId, encoding: PROVIDER_ACCOUNT_USAGE_PAGE_ENCODING } }) };
     expect(() => openProviderAccountUsagePageProjectionV1({ recordId: projection.recordId, accountMode: 'e2ee', material, content: malformed }))
