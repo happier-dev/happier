@@ -22,7 +22,8 @@ ${chalk.bold('Notes:')}
   • Credentials are stored per-server under ${configuration.serversDir}
   • Use --server-url for the canonical/share URL used in deep links and QR codes
   • Use --local-server-url for a local-only API URL (optional)
-  • add checks the relay answers /v1/version before saving it; --yes saves it without checking
+  • add --yes skips the pre-save reachability check. Supply --name and --server-url to skip all prompts.
+  • With those flags, add can still discover the canonical URL. Pass --use to select the profile.
   • Env vars override for one run: HAPPIER_SERVER_URL / HAPPIER_LOCAL_SERVER_URL / HAPPIER_WEBAPP_URL
 `);
 }
