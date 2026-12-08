@@ -8,6 +8,7 @@ import { useEffect } from 'react';
 import { useTheme } from '../islands/themeStore';
 import { labTag, BARS_SAY } from './editorialRenderer';
 import { armStepRail, armWalk } from './engines/step-rail.js';
+import { armCopy } from './engines/lab-shim.js';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyRec = Record<string, any>;
@@ -338,21 +339,7 @@ export function R11EditorialIsland({ slug }: { slug: string }) {
             paintIcons(t);
             marksMod.paintMarks(main, t);
 
-            // Copy buttons
-            main.querySelectorAll<HTMLButtonElement>('button[data-copy]').forEach((btn) => {
-                btn.addEventListener('click', () => {
-                    const text = btn.dataset.copy || '';
-                    void navigator.clipboard?.writeText(text).then(() => {
-                        btn.toggleAttribute('data-done', true);
-                        const lbl = btn.querySelector('.label');
-                        if (lbl) lbl.textContent = 'Copied';
-                        window.setTimeout(() => {
-                            btn.toggleAttribute('data-done', false);
-                            if (lbl) lbl.textContent = 'Copy';
-                        }, 1800);
-                    });
-                });
-            });
+            armCopy(main);
 
             // Smooth hash jump links
             const onJump = (e: MouseEvent) => {

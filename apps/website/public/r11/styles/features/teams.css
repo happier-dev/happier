@@ -182,6 +182,10 @@ html.light .ed--teams {
 .ed--teams .tsc__it:focus-visible { outline: 2px solid var(--azure); outline-offset: 1px; }
 .ed--teams .tsc__stage { position: relative; display: grid; place-items: center; min-height: 560px; padding: clamp(20px, 3.4vw, 48px); }
 .ed--teams .tss { position: relative; z-index: 1; width: min(100%, 440px); padding: 6px 0 0; }
+.ed--teams .tss-hold { position: relative; z-index: 1; width: min(100%, 440px); }
+.ed--teams .tss-hold > .tss { display: flex; flex-direction: column; width: 100%; }
+.ed--teams .tss-hold > .tss > .tss__foot { margin-top: auto; }
+.ed--teams .tss-hold > .ed-ghost > .tss { width: 100%; }
 .ed--teams .tss.is-in > * { animation: tss-in .32s var(--ease-out, ease-out) both; }
 @keyframes tss-in { from { opacity: 0; transform: translateY(4px); } }
 .ed--teams .tss__top { display: flex; align-items: center; gap: 12px; padding: 12px 18px 10px; }
@@ -301,7 +305,8 @@ html.light .ed--teams {
 .ed--teams .tfl__src { z-index: 1; margin: 0; }
 .ed--teams .tfl__event { min-height: 176px; padding: 4px 16px 10px; }
 .ed.ed--teams .tfl__shared { margin: 0; padding: 11px 16px 13px; border-top: 1px solid var(--aui-hair); font-size: 12.5px; color: var(--fg-3); font-variant-numeric: tabular-nums; }
-.ed--teams .tfl__fan { display: grid; gap: 22px; min-width: 0; }
+.ed--teams .tfl__fan { min-width: 0; }
+.ed--teams .tfl__fan-in { display: grid; align-content: start; gap: 22px; min-width: 0; }
 .ed.ed--teams .tfl__h { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 10px; margin: 0 0 8px 4px; }
 .ed--teams .tfl__h b { font-size: 13.5px; font-weight: 600; color: var(--fg); }
 .ed--teams .tfl__h small { font-size: 12px; color: var(--fg-3); }
@@ -433,6 +438,11 @@ html.light .ed--teams {
   gap: clamp(20px, 3vw, 40px);
 }
 
+.ed--teams .tsu__hold { position: relative; z-index: 1; min-width: 0; }
+.ed--teams .tsu__hold > .tsu__grid { align-items: stretch; }
+.ed--teams .tsu__hold > .tsu__grid > .tsu__win { display: flex; flex-direction: column; }
+.ed--teams .tsu__hold > .tsu__grid > .tsu__win > .tsu__kinds { flex: 1 0 auto; align-content: stretch; }
+.ed--teams .tsu__hold > .tsu__grid > .tsu__aside { align-self: start; }
 .ed--teams .tsu__win {
   min-width: 0;
   border-radius: 16px;
@@ -749,7 +759,7 @@ html.light .ed--teams {
   .ed--teams .tfl__top { gap: 8px; }
   .ed--teams .tfl__stage { padding: 8px 6px; }
   .ed--teams .tfl__map { row-gap: 14px; }
-  .ed--teams .tfl__fan { gap: 12px; }
+  .ed--teams .tfl__fan-in { gap: 12px; }
   .ed--teams .tfl__nodes { gap: 6px; }
   .ed--teams .tfl__node { padding-block: 6px; }
   .ed--teams .tfl__grp:not(.tfl__grp--off) .tfl__h, .ed--teams .tfl__event .efl__mean, .ed--teams .tfl__src .aui-head small, .ed.ed--teams .tfl__note { display: none; }
@@ -776,6 +786,21 @@ html.light .ed--teams {
   .ed--teams .tsu__htxt small { display: none; }
   .ed--teams .tsu__kind { padding-block: 7px; }
   .ed--teams .ttg__acch { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; } /* named for screen readers */
+}
+/* The composer slot holds every seat's composer in one cell (engines/reserve.js) and never grows past the window. */
+.ed--teams .ttg__comp { grid-template-columns: minmax(0, 1fr); }
+/* Phones: a viewer's locked composer stays one line, like the composer it replaces. */
+@media (max-width: 720px) {
+  .ed--teams .ttg__locked { flex-wrap: nowrap; }
+  .ed--teams .ttg__locked > span:first-child { min-width: 0; overflow: hidden; white-space: nowrap; }
+  .ed--teams .ttg__locked > .ttg__b { flex: none; }
+}
+/* Narrow phones: the command and its three answers keep one line each, so the demo, which holds its tallest seat, stays
+   within one screen. */
+@media (max-width: 380px) {
+  .ed--teams .ttg__ask code { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ed--teams .ttg__btns { flex-wrap: nowrap; gap: 6px; }
+  .ed--teams .ttg__b { padding: 0 10px; font-size: 12.5px; }
 }
 
 /* ── #team-sessions: one Team Sessions sheet; its first row opens that session's Discussion in the same cell, so the

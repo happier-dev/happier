@@ -305,14 +305,25 @@
 }
 
 /* The panel under the map: what runs on the picked computer and why you would use it. */
+/* Every computer's panel shares one cell, so the panel keeps the height of its longest computer and picking another never
+   moves the page (engines/reserve.js); the others stay laid out but invisible. */
 .ctp-detail {
+  display: grid;
   margin-top: clamp(20px, 2.4vw, 28px);
   padding-top: clamp(20px, 2.4vw, 28px);
   border-top: 1px solid var(--line);
 }
-.ctp-detail__panel[data-on] {
+.ctp-detail__panel {
+  grid-area: 1 / 1;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  min-width: 0;
+}
+.ctp-detail__panel[hidden] {
+  visibility: hidden;
+}
+.ctp-detail__panel[data-on] {
   animation: ctp-in 0.3s var(--ease-out);
 }
 .ctp-detail__scene {

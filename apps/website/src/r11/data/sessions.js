@@ -1062,13 +1062,13 @@ const biggerHTML = () => `<div class="sbj" data-sbj>
       <canvas class="art" aria-hidden="true"></canvas>
       <figure class="sbj__win" aria-label="A Code Mode script inside a session (illustration)">
         <div class="sbj__bar">${mark('claude', 16)}<b>Checkout errors</b><small>Claude Code · Code Mode</small></div>
-        <p class="sbj__you">Which open PRs touch today’s new errors, and how many machines can take a repro?</p>
+        <p class="sbj__you">Which open PRs touch the recent errors, and how many machines can take a repro?</p>
         <div class="sbj__box">
           <p class="sbj__bh"><code>{ }</code><b>Script</b><span>17 calls · 1 approval</span></p>
           <ol>${BJ_CALLS.map(([ic, call, x, st], i) => `<li data-st="${st === 'Allowed' ? 'ask' : 'done'}" style="--i:${i}">${ic}<code>${call}</code>${x ? `<small>${x}</small>` : ''}<em>${st}</em></li>`).join('')}</ol>
           <p class="sbj__log">› 212 errors × 14 PRs</p>
         </div>
-        <p class="sbj__ans">Two open PRs touch today’s errors: <b>#482</b> and <b>#491</b>. 3 machines can take a repro.</p>
+        <p class="sbj__ans">Two open PRs touch the recent errors: <b>#482</b> and <b>#491</b>. 3 machines can take a repro.</p>
       </figure>
     </div>
     <h3>Code Mode: chain every tool in one script</h3>
@@ -1169,6 +1169,10 @@ const liveHTML = () => `<div class="srt-live" data-rt-live>
     <p class="srt-live__sum"><i aria-hidden="true"></i><span data-rt-sum>Starting…</span></p>
   </div>`;
 const PIN = svg('<path d="M9 4h6l-1 6 3 3H7l3-3-1-6zM12 13v7"/>', 13);
+// The visual, its caption and both messages change with the tab; each keeps the height of its tallest version
+// (engines/reserve.js), so switching never resizes the session window. Ghost visuals carry no ids or hooks.
+const rtBodies = () => [diagramSVG(), chartSVG('bar'), liveHTML()].map((h) => `<div class="srt__body">${h.replace(/<defs>.*?<\/defs>/s, '').replace(/ data-rt-[a-z]+(="[^"]*")?/g, '')}</div>`);
+const rtFoot = (view) => `${esc(RT_FOOT[view])}${view === 'chart' ? '<span class="srt__lg"><i class="s0"></i>p95<i class="s1"></i>p50</span>' : ''}`;
 const richHTML = () => `<div class="srt" data-rt data-view="diagram">
     <div class="srt__top" data-quiet>
       <div class="srt__tabs" role="tablist" aria-label="What the reply renders">
@@ -1180,15 +1184,15 @@ const richHTML = () => `<div class="srt" data-rt data-view="diagram">
       <figure class="srt__win" aria-label="A session reply that renders a visual in the transcript (illustration)">
         <div class="sx-bar">${sxHead('claude', 'Checkout retry', 'Claude Code · shop · studio')}<span class="sx-chip">Idle</span></div>
         <div class="srt__feed">
-          <div class="sx-m sx-m--user"><p data-rt-you>${esc(RT.diagram.you)}</p></div>
-          <div class="sx-m sx-m--agent"><p class="sx-by">${mark('claude', 12)}Claude Code</p><p data-rt-say>${esc(RT.diagram.say)}</p></div>
+          <div class="sx-m sx-m--user"><p class="ed-reserve"><span data-rt-you>${esc(RT.diagram.you)}</span>${reserveHTML(Object.values(RT).map((v) => esc(v.you)))}</p></div>
+          <div class="sx-m sx-m--agent"><p class="sx-by">${mark('claude', 12)}Claude Code</p><p class="ed-reserve"><span data-rt-say>${esc(RT.diagram.say)}</span>${reserveHTML(Object.values(RT).map((v) => esc(v.say)))}</p></div>
           <article class="srt__vis">
             <header class="srt__vh"><span class="srt__kind" data-rt-kind>${RT.diagram.kind}</span><b data-rt-title>${RT.diagram.title}</b>
               <span class="srt__style" role="radiogroup" aria-label="Chart style" data-rt-style hidden>${['bar', 'line', 'area'].map((k, i) => `<button type="button" role="radio" aria-checked="${i === 0}" tabindex="${i ? -1 : 0}" data-rt-s="${k}">${k[0].toUpperCase() + k.slice(1)}</button>`).join('')}</span>
               <button type="button" class="srt__pin" data-rt-pin aria-pressed="false">${PIN}<span>Pin to Board</span></button>
             </header>
-            <div class="srt__body" data-rt-body>${diagramSVG()}</div>
-            <p class="srt__foot" data-rt-foot>Rendered in the transcript by the bundled Mermaid runtime. Nothing is fetched from a CDN.</p>
+            <div class="ed-reserve"><div class="srt__body" data-rt-body>${diagramSVG()}</div>${reserveHTML(rtBodies(), 'div')}</div>
+            <p class="srt__foot ed-reserve"><span data-rt-foot>${rtFoot('diagram')}</span>${reserveHTML(Object.keys(RT).map(rtFoot))}</p>
           </article>
         </div>
       </figure>
@@ -1242,7 +1246,7 @@ function mountRich(sec) {
     q('[data-rt-say]').textContent = v.say;
     q('[data-rt-kind]').textContent = v.kind;
     q('[data-rt-title]').textContent = v.title;
-    q('[data-rt-foot]').innerHTML = `${esc(RT_FOOT[view])}${view === 'chart' ? '<span class="srt__lg"><i class="s0"></i>p95<i class="s1"></i>p50</span>' : ''}`;
+    q('[data-rt-foot]').innerHTML = rtFoot(view);
     styleG.hidden = view !== 'chart';
     body.innerHTML = view === 'diagram' ? diagramSVG() : view === 'chart' ? chartSVG(style) : liveHTML();
     pinUI();
@@ -1587,7 +1591,7 @@ const sideChatHTML = () => `<div class="ssc" data-ssc data-page="sessions">
     </aside>
   </div>
   <ul class="ssc__facts">${SSC_FACTS.map(([t, d]) => `<li><b>${t}</b><span>${d}</span></li>`).join('')}</ul>
-  <p class="ssc__more"><a class="ed-quiet" href="/features/voice#ui-context">See how Voice uses screen context <span class="arrow" aria-hidden="true">→</span></a></p>
+  <p class="ssc__more"><a class="ed-quiet" href="/features/voice#screen-aware">See how Voice uses screen context <span class="arrow" aria-hidden="true">→</span></a></p>
 </div>`;
 
 function mountSideChat(sec) {
@@ -1699,7 +1703,7 @@ export default {
             '<b>Asynchronous questions.</b> When a worker has a sensible default, it states its assumption and keeps working. Under the <b>Important</b> follow level, assumption-backed questions stay quiet until you inspect Work or step in to steer.',
             '<b>Grouped Send.</b> When several parallel workers are waiting at once, fill in your answers in <b>Work › Needs you</b> and send them together in one gesture. Each answer routes back to its asking worker.',
           ],
-          link: { href: '/features/agents#question-chain', label: 'See how an orchestrator routes questions →' },
+          link: { href: '/features/agents#orchestrate', label: 'See how an orchestrator routes questions →' },
           pic: { html: agentQuestionsHTML, ar: 0.95, w: 460 },
         },
       ],

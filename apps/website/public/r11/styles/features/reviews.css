@@ -582,3 +582,32 @@
 /* ── Incoming pull requests (#incoming-pr): the captured head reads as an id; the privacy line closes the card quietly. ── */
 .rv-in .aui-row__meta code { font: 400 12px/1 var(--mono); color: var(--fg-2); }
 .rv-in .rv-in__note { font-size: 12.5px; line-height: 1.45; color: var(--fg-3); }
+
+/* ── R21 · Every Reviews demo keeps its size when it is operated (QA click height). ────────────────────────────────────
+   #build-a-review: the Start a review sheet keeps one height and scrolls inside, as the app's sheet does, so a filter, an
+   added step or the DeepSec acknowledgement never moves the page; beside it, the roster and the command scroll past their
+   longest common length. #decide-fix: the Review page keeps one window height and scrolls inside, with the fix dock pinned
+   to the window's foot. #walkthrough: every stop holds the same cell and the reviewer scores drop over the stop. #rounds:
+   Activity scrolls inside the findings' height (newest at the bottom), and Submit review opens over the page. Captions
+   hold their longest line (engines/reserve.js). */
+.rv-b__body { height: 656px; overflow-y: auto; scrollbar-width: thin; }
+.rv-b__conv ul { max-height: 162px; overflow-y: auto; scrollbar-width: thin; }
+.rv-b__side .ed-code pre { max-height: 258px; overflow-y: auto; scrollbar-width: thin; }
+[data-rd] .rp-page { height: 800px; overflow-y: auto; scrollbar-width: thin; }
+.rv-k__stop { grid-area: 1 / 1; }
+.ed--reviews .rv-k__main > .rv-k__stop[hidden] { display: grid !important; visibility: hidden; } /* beats .rv [hidden] */
+.rv-k__scores { position: absolute; z-index: 3; left: 0; right: 0; background: var(--bg-1); box-shadow: 0 18px 30px -22px rgba(0, 0, 0, .5); }
+[data-rr] .rr-body { position: relative; }
+[data-rr] .rr-body > .rp-log { position: absolute; inset: 18px 0 0; margin: 0; overflow-y: auto; scrollbar-width: thin; }
+[data-rr] .rr-body > .rp-log::before { display: none; }
+[data-rr] .rr-body > .rp-log li::after { content: ""; position: absolute; left: 10px; top: 0; bottom: 0; border-left: 1px solid var(--rp-hair); }
+[data-rr] .rr-body > .rp-log li:first-child::after { top: 50%; }
+[data-rr] .rr-body > .rp-log li:last-child::after { bottom: 50%; }
+[data-rr] .rr-acts { position: relative; }
+[data-rr] .rr-submit { position: absolute; z-index: 6; top: calc(100% + 8px); right: 0; width: min(560px, calc(100vw - 48px)); margin: 0; background: var(--glass-fill-menu, var(--rp-sheet)); -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter); box-shadow: var(--shadow-float), 0 0 0 1px var(--rp-edge) inset; }
+@media (max-width: 760px) {
+  .rv-b__body { height: 552px; }
+}
+@media (max-width: 720px) {
+  [data-rd] .rp-page { height: 640px; }
+}

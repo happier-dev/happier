@@ -76,7 +76,7 @@ export const SHIP_STOPS = [
     icon: 'agent',
     label: 'Agent builds it',
     title: 'An agent builds it while you watch',
-    text: 'The agent starts from the starter, writes the pages, runs the app and opens it in the browser panel beside the conversation, so you can try it and steer as it takes shape.',
+    text: 'The agent starts from the starter, writes the pages and opens the running app in the browser panel beside the conversation, so you can try it and steer.',
     vis: () =>
       journeyShot({
         ...BUILDING,
@@ -86,7 +86,7 @@ export const SHIP_STOPS = [
         narrow: {
           pair: [
             { ...BUILDING, crop: [730, 930, 1265, 600], alt: 'Claude reads the starter, edits the order page, creates the confirmation email and runs pnpm dev.' },
-            { ...BUILDING, crop: [2005, 115, 795, 760], alt: 'The browser panel beside the conversation shows the bakery order page running at localhost:3000.' },
+            { ...BUILDING, crop: [2005, 115, 795, 700], alt: 'The browser panel beside the conversation shows the bakery order page running at localhost:3000.' },
           ],
         },
         alt: 'Session Build the Rye & Co. order page: Claude edits the order page, creates the confirmation email and runs pnpm dev, while the browser panel shows the working bakery order page at localhost:3000.',

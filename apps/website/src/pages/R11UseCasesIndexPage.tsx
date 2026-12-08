@@ -1,21 +1,37 @@
 import { Island } from '../islands';
 import { R11Layout } from '../r11/components/R11Layout';
 import { R11PageBootIsland } from '../r11/components/R11PageBootIsland';
-import { USE_CASES, USE_CASE_GROUPS } from '../r11/useCases';
+import { R11PageClose } from '../r11/components/R11PageClose';
+import { USE_CASES, USE_CASE_GROUPS, type UseCaseRecord } from '../r11/useCases';
 import { extrasListHTML } from '../r11/editorialRenderer';
 import { escapeHtml } from '../r11/engines/publicWalls';
 import { STYLE } from '../r11/pages/html/features';
+import { picOf } from './R11UseCasePage';
+
+/** A story's picture: its `thumb`, else its hero, framed on the part a phone shows (`mcrop`) when the capture has one. */
+const thumbShot = (uc: UseCaseRecord) => uc.thumb ?? uc.heroShot;
+const thumbOf = (uc: UseCaseRecord) => {
+    const s = thumbShot(uc);
+    return s.kind === 'demo' ? picOf(s) : picOf({ ...s, crop: s.mcrop ?? s.crop }, undefined);
+};
+
+/** The stylesheets the HTML pictures draw with (each record names its own), so their thumbnails look like the stories. */
+const DEMO_STYLES = [...new Set(USE_CASES.filter((uc) => thumbShot(uc).kind === 'demo').flatMap((uc) => uc.styles ?? []))];
 
 /**
  * /use-cases: every story, grouped as USE_CASE_GROUPS orders them (useCases.ts, the same records the Use cases menu and each
- * use-case page read), each group drawn by the /features hub's shared feature list (editorialRenderer `extrasListHTML`) so
- * both indexes look and behave alike. Each group's section id is its anchor (`/use-cases#teams`).
+ * use-case page read), each group drawn by the /features hub's shared feature list (editorialRenderer `extrasListHTML`), here
+ * with each story's hero as its thumbnail and one sentence of outcome. Each group's section id is its anchor
+ * (`/use-cases#teams`). The page closes with the index pages' shared call to action.
  */
 export function R11UseCasesIndexPage() {
   const bySlug = new Map(USE_CASES.map((uc) => [uc.slug, uc]));
   return (
     <R11Layout activeSlug="use-cases" mood="daybreak">
       <link rel="stylesheet" href="/r11/styles/editorial.css" />
+      {DEMO_STYLES.map((name) => (
+        <link key={name} rel="stylesheet" href={`/r11/styles/${name}.css`} />
+      ))}
       {STYLE ? <style dangerouslySetInnerHTML={{ __html: STYLE }} /> : null}
       <div className="ed" id="main">
         <header
@@ -49,7 +65,7 @@ export function R11UseCasesIndexPage() {
             key={group.id}
             id={group.id}
             className="ed-sec"
-            style={{ paddingTop: i === 0 ? 48 : 72, paddingBottom: i === USE_CASE_GROUPS.length - 1 ? 96 : undefined }}
+            style={{ paddingTop: i === 0 ? 48 : 72 }}
             aria-labelledby={`ucg-${group.id}`}
           >
             <div className="wrap">
@@ -63,7 +79,7 @@ export function R11UseCasesIndexPage() {
                     group.slugs.flatMap((slug) => {
                       const uc = bySlug.get(slug);
                       return uc
-                        ? [{ icon: uc.icon, title: escapeHtml(uc.title.replace(/\.$/, '')), text: escapeHtml(uc.hint), href: `/use-cases/${uc.slug}` }]
+                        ? [{ pic: thumbOf(uc), title: escapeHtml(uc.title.replace(/\.$/, '')), text: escapeHtml(uc.summary), href: `/use-cases/${uc.slug}` }]
                         : [];
                     }),
                   ),
@@ -72,6 +88,13 @@ export function R11UseCasesIndexPage() {
             </div>
           </section>
         ))}
+
+        <R11PageClose
+          title="Pick a story and run it on your own machines."
+          text="Every workflow above runs on your own subscriptions and hardware, with Happier Cloud or a Home you host."
+          waitlist="use-cases-close"
+          secondary={{ href: '/features', label: 'Browse all features' }}
+        />
       </div>
       <Island
         name="r11-page-boot"

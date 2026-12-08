@@ -172,7 +172,11 @@ export function storeKindHint(kind: Pick<StoreKind, 'hint'>): string {
   return kind.hint;
 }
 
-/** /store opened on one kind (store.js routes #kind-<id> on load and on hash change). */
+/** Fragment shared by Store links, the filter control, and hash routing. */
+export function storeKindAnchor(id: string): string {
+  return `kind-${id}`;
+}
+
 export function storeKindHref(id: string): string {
-  return `/store#kind-${id}`;
+  return `/store#${storeKindAnchor(id)}`;
 }

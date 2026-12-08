@@ -790,7 +790,7 @@ export default {
         id: 'deploy-crawls',
         eyebrow: 'AFTER EVERY DEPLOY',
         title: 'Post-deploy SEO crawls that catch mistakes early',
-        text: 'Link a site to a deployment Environment and Happier crawls your sitemap or internal links right after each successful deploy. It checks status codes, accidental <code>noindex</code> tags, broken canonicals, missing titles or H1s, Open Graph social cards, JSON-LD, and <code>robots.txt</code> rules including AI search bots. Critical regressions surface in your Inbox so you can inspect the diff and hand it to an agent.',
+        text: 'Link a site to a deployment Environment and Happier crawls your sitemap or internal links after each successful deploy. It checks status codes, accidental <code>noindex</code> tags, broken canonicals, missing titles or H1s, Open Graph cards, JSON-LD and <code>robots.txt</code> rules including AI search bots. Critical regressions land in your Inbox to inspect and hand to an agent.',
         points: [
           'One page at a time, following <code>robots.txt</code>, from your own machine',
           'Each crawl is compared with the last one, so you see what this deploy changed',
@@ -862,7 +862,7 @@ export default {
         id: 'social-queue',
         eyebrow: 'SCHEDULE',
         title: 'Schedule posts across your connected accounts',
-        text: 'Connect Bluesky with an app password, or X and LinkedIn using your own developer app. Review upcoming posts in the Growth queue, edit or cancel before they fire, and triage replies with the same approval guardrails. Run scheduled posts from your chosen machine, or opt in to Cloud publishing for a Cloud-placed site so they can go out while every machine is offline. Cloud scheduling asks you to allow Home to read the approved post and media and use a consented publishing credential.',
+        text: 'Connect Bluesky with an app password, or X and LinkedIn with your own developer app. Review, edit or cancel queued posts and triage replies under the same approvals. Posts go out from your chosen machine or, if you opt in for a Cloud-placed site, from Home while every machine is offline, once you allow it to read the approved post and media and use a consented publishing credential.',
         points: [
           'Approving a scheduled post approves that text, account and time once',
           'Machine schedules show a missed post when their machine sleeps; Cloud schedules run on Home',

@@ -236,6 +236,10 @@
 .ed .bk__msg { min-height: calc(2.9em + 14px); margin: 0; padding: 0 18px 14px; font-size: 13.5px; line-height: 1.45; color: var(--fg-2); text-wrap: pretty; }
 .bk__draft { margin: 0 12px 14px; padding: 14px 16px; border-radius: 13px; background: var(--fill); box-shadow: 0 0 0 1px var(--line) inset; animation: ho-in .36s var(--ease-out) both; }
 .bk__draft[hidden] { display: none; }
+/* R21 · Attach opens its New Session draft as a sheet over the lower rows, just above the bar, so the window keeps its size. */
+.bk__dock { position: relative; z-index: 3; height: 0; }
+.bk__dock + .bk__bar { position: relative; z-index: 4; } /* the Action menu opens over the draft sheet */
+.bk__dock > .bk__draft { position: absolute; left: 0; right: 0; bottom: 0; margin: 0 12px; background: linear-gradient(var(--fill), var(--fill)), var(--bg-1); box-shadow: var(--shadow-window), 0 0 0 1px var(--line-2) inset; }
 .bk__chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .ed .bk__dmsg { margin: 10px 0 0; font-size: 14px; color: var(--fg); }
 
@@ -554,6 +558,26 @@
   .ex__left { border-right: 0; border-bottom: 1px solid var(--rp-hair); padding: 16px 14px; }
 }
 @media (prefers-reduced-motion: reduce) { .ex [data-ex-go] { animation: none !important; } }
+/* R21 · The window keeps one size through every mode and press: a fixed body; the session pane scrolls its feed and keeps
+   the newest rows in view; both confirmations open as sheets over the entry pane (as the app's confirm dialogs do); on a
+   phone the entry takes what it needs and the session pane the rest. */
+.ex__body { height: 560px; min-height: 0; }
+.ex__left { position: relative; min-height: 0; overflow: hidden; }
+.ex__right { min-height: 0; }
+.ex__right > .ex__feed { flex: 1 1 0; height: auto; min-height: 0; }
+.ex__confirm2 { position: absolute; z-index: 2; left: 16px; right: 16px; bottom: 16px; margin: 0; background: color-mix(in srgb, var(--rp-amber) 10%, var(--rp-page)); box-shadow: 0 0 0 1px var(--rp-edge) inset, 0 18px 40px -12px rgb(0 0 0 / .45); animation: rp-in .24s var(--ease-out) both; }
+.ex__user .ed-reserve > .ex__userv { align-content: start; }
+.ex__send { display: grid; align-content: start; }
+.ex__send .ex__h { margin-top: 0; }
+.ed .ex__sendf { margin: 12px 2px 0; font-size: 12.5px; line-height: 1.45; color: var(--fg-3); }
+@media (max-width: 820px) {
+  .ex__body { height: 820px; grid-template-rows: auto minmax(0, 1fr); }
+}
+@media (max-width: 720px) {
+  .ex__body { height: 760px; }
+  .ex[data-mode="evidence"] .ex__lead, .ex[data-mode="evidence"] .ex__occ2 small { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .ex__confirm2 { animation: none; } }
 
 /* ── R13: Choose evidence, the fixed set the insert confirmation names (no per-field toggles), and the reveal-to-you row ── */
 .ex__fixed li { display: flex; align-items: flex-start; gap: 10px; }

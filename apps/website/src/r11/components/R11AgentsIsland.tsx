@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { useTheme } from '../../islands/themeStore';
+import { armCopy } from '../engines/lab-shim.js';
 
 /**
  * Lightweight client island for /agents and /agents/<slug>:
@@ -26,21 +27,7 @@ export function R11AgentsIsland() {
         };
         pills.forEach((btn) => btn.addEventListener('click', () => onFilter(btn)));
 
-        // Wire copy buttons
-        root.querySelectorAll<HTMLButtonElement>('button[data-copy]').forEach((btn) => {
-            btn.addEventListener('click', () => {
-                const text = btn.dataset.copy || '';
-                void navigator.clipboard?.writeText(text).then(() => {
-                    btn.toggleAttribute('data-done', true);
-                    const lbl = btn.querySelector('.label');
-                    if (lbl) lbl.textContent = 'Copied';
-                    window.setTimeout(() => {
-                        btn.toggleAttribute('data-done', false);
-                        if (lbl) lbl.textContent = 'Copy';
-                    }, 1800);
-                });
-            });
-        });
+        armCopy(root);
 
         // A use case's #journey: the shared walkthrough (editorialRenderer walkHTML), armed by the step rail's owner.
         const cleanups: Array<() => void> = [];
