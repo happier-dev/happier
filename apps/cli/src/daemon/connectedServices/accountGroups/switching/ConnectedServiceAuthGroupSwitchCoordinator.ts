@@ -224,6 +224,7 @@ type ConnectedServiceAuthGroupSwitchRequest<TServiceIdentity> = Readonly<{
     retryAtMs?: number | null;
     retryAfterMs?: number | null;
     resetsAtMs?: number | null;
+    replayedFailureObservedAtMs?: number;
     limitCategory?: string | null;
     quotaScope?: string | null;
     providerLimitId?: string | null;
@@ -736,6 +737,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
             retryAtMs?: number | null;
             retryAfterMs?: number | null;
             resetsAtMs?: number | null;
+            replayedFailureObservedAtMs?: number;
             limitCategory?: string | null;
             quotaScope?: string | null;
             providerLimitId?: string | null;
@@ -1421,6 +1423,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         retryAtMs?: number | null;
         retryAfterMs?: number | null;
         resetsAtMs?: number | null;
+        replayedFailureObservedAtMs?: number;
         limitCategory?: string | null;
         quotaScope?: string | null;
         providerLimitId?: string | null;
@@ -1448,6 +1451,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                     retryAtMs: input.retryAtMs,
                     retryAfterMs: input.retryAfterMs,
                     resetsAtMs: input.resetsAtMs,
+                    replayedFailureObservedAtMs: input.replayedFailureObservedAtMs,
                     limitCategory: input.limitCategory,
                     quotaScope: input.quotaScope,
                     providerLimitId: input.providerLimitId,
@@ -1600,7 +1604,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
         observedProfileId: string | null;
         modelId?: string | null;
         failure?: Pick<ConnectedServiceAuthGroupSwitchRequest<TServiceIdentity>,
-            'reason' | 'retryAtMs' | 'retryAfterMs' | 'resetsAtMs' | 'limitCategory' | 'quotaScope' | 'providerLimitId' | 'planType'>;
+            'reason' | 'retryAtMs' | 'retryAfterMs' | 'resetsAtMs' | 'replayedFailureObservedAtMs' | 'limitCategory' | 'quotaScope' | 'providerLimitId' | 'planType'>;
     }>): Promise<ConnectedServiceAuthGroupSwitchResult> {
         const startedAtMs = this.deps.nowMs();
         let initial = await this.deps.loadState(input);
@@ -1789,6 +1793,7 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                     retryAtMs: input.retryAtMs,
                     retryAfterMs: input.retryAfterMs,
                     resetsAtMs: input.resetsAtMs,
+                    replayedFailureObservedAtMs: input.replayedFailureObservedAtMs,
                     limitCategory: input.limitCategory,
                     quotaScope: input.quotaScope,
                     providerLimitId: input.providerLimitId,

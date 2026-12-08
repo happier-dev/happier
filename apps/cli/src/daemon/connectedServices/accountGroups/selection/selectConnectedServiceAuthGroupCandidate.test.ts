@@ -543,6 +543,22 @@ describe('resolveConnectedServiceAuthGroupSoftSwitchSourceEvidence measured quot
 });
 
 describe('selectConnectedServiceAuthGroupCandidate', () => {
+  it('reports the active failed member’s reset without selecting it on initial recovery', () => {
+    const result = selectConnectedServiceAuthGroupCandidate({
+      activeProfileId: 'active',
+      nowMs: 1_000,
+      reason: 'usage_limit',
+      policy: { ...basePolicy, strategy: 'priority' },
+      members: [member('active', 0, 0), member('backup', 1, 1)],
+      memberStatesByProfileId: new Map([
+        ['active', { quotaExhaustedUntilMs: 120_000 }],
+        ['backup', { quotaExhaustedUntilMs: 240_000 }],
+      ]),
+    });
+    expect(result.selected).toBeNull();
+    expect(result.excluded).toContainEqual({ profileId: 'active', reason: 'current_active', retryAtMs: 120_000 });
+  });
+
   it('does not treat the active profile as a meaningfully better soft-switch target', () => {
     expect(isConnectedServiceAuthGroupSoftSwitchCandidateMeaningfullyBetter({
       activeProfileId: 'active',

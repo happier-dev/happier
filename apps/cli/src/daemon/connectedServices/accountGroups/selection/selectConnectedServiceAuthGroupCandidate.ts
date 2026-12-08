@@ -772,7 +772,9 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
       continue;
     }
     if (!params.allowCurrentProfileRetry && params.activeProfileId === member.profileId) {
-      exclude('current_active');
+      const retryAtMs = params.reason === 'usage_limit' || params.reason === 'rate_limit'
+        ? resolveQuotaRuntimeExhaustion(effectiveState, params.nowMs) : null;
+      exclude('current_active', retryAtMs ?? undefined);
       continue;
     }
     const probeRetryAtMs = params.quotaProbeDeferredUntilMsByProfileId?.get(member.profileId);

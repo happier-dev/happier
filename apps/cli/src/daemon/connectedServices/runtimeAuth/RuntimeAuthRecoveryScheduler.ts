@@ -1110,7 +1110,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
               : await continueAfterReset(intent, { probeRequired })
             : await deps.recover({
                 sessionId: intent.sessionId,
-                classification: intent.classification,
+                classification: { ...intent.classification, replayedFailureObservedAtMs: intent.armedAtMs },
                 resumePromptMode: intent.resumePromptMode === 'off' || intent.resumePromptMode === 'custom'
                   ? intent.resumePromptMode
                   : 'standard',

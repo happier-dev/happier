@@ -33,6 +33,8 @@ export type ConnectedServiceRuntimeFailureClassification =
   AgentConnectedAccountRuntimeFailureClassificationV1 & Readonly<{
     /** Host association with the exact accepted public runtime issue. */
     runtimeIssueFingerprint?: string | null;
+    /** Original observation time carried by the durable retry, including manual wakes. */
+    replayedFailureObservedAtMs?: number;
     /** Declared provider output needs the selected member's quota confirmation. */
     pendingQuotaScope?: 'account';
   }>;

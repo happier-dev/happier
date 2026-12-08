@@ -367,6 +367,7 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
                 input.observedProfileId?.trim()
                 || input.loaded.activeProfileId;
             if (!observedAccountId) return;
+            const observedAtMs = input.replayedFailureObservedAtMs ?? params.nowMs();
             await updateConnectedServiceAuthGroupRuntimeStateWithRetry<
                 QualifiedConnectedAccountServiceRef,
                 QualifiedConnectedAccountGroupV4,
@@ -414,7 +415,6 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
                         ),
                     );
                     if (!member) return null;
-                    const observedAtMs = params.nowMs();
                     return {
                         expectedIncarnation: group.incarnation,
                         observedMemberIsInactive: group.activeConnectedAccountId !== observedAccountId,

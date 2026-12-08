@@ -813,6 +813,7 @@ async function continueRuntimeAuthRecoveryOnCurrentGroup(input: Readonly<{
       && input.classification.quotaScope === 'provider' ? {} : { failure: {
         reason: input.classification.kind, retryAfterMs: input.classification.retryAfterMs,
         resetsAtMs: input.classification.resetsAtMs, limitCategory: input.classification.limitCategory,
+        replayedFailureObservedAtMs: input.classification.replayedFailureObservedAtMs,
         quotaScope: input.classification.quotaScope, providerLimitId: input.classification.providerLimitId,
         planType: input.classification.planType,
       } }),

@@ -360,6 +360,7 @@ export async function handleConnectedServiceRuntimeAuthFailure(input: Readonly<{
         observedProfileId: classification.profileId,
         retryAfterMs: classification.retryAfterMs,
         resetsAtMs: classification.resetsAtMs,
+        replayedFailureObservedAtMs: classification.replayedFailureObservedAtMs,
         limitCategory: classification.limitCategory,
         quotaScope: classification.quotaScope,
         providerLimitId: classification.providerLimitId,

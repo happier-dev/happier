@@ -4,6 +4,18 @@ import {
     buildConnectedServiceAuthGroupObservedFailureMemberState,
 } from './buildConnectedServiceAuthGroupObservedFailureMemberState';
 
+it('restores a missing usage limiter without replacing a newer rate-limit observation', () => {
+    const existing = { v: 1 as const, lastFailureKind: 'rate_limit', lastFailureProviderLimitId: 'session',
+        lastObservedAtMs: 20_000, rateLimitedUntilMs: 40_000 };
+    const failure = {
+        reason: 'usage_limit', providerLimitId: 'weekly', planType: null,
+        observedAtMs: 10_000, retryAtMs: 30_000, cooldownMs: 60_000,
+    };
+    const recovered = buildConnectedServiceAuthGroupObservedFailureMemberState({ ...failure, existing });
+    expect(recovered).toMatchObject({ ...existing, quotaExhaustedUntilMs: 30_000 });
+    expect(buildConnectedServiceAuthGroupObservedFailureMemberState({ ...failure, existing: recovered })).toEqual(recovered);
+});
+
 describe('buildConnectedServiceAuthGroupObservedFailureMemberState', () => {
     it('records the failed limiter and removes stale window metadata on later unqualified failures', () => {
         const failed = buildConnectedServiceAuthGroupObservedFailureMemberState({ existing: {},

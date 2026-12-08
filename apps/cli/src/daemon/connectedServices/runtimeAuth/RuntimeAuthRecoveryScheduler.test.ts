@@ -346,6 +346,7 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     let nowMs = 1_000;
     let publishFreshEvidence = false;
     const probes: ReadonlyArray<string>[] = [];
+    const failureObservationTimes: Array<number | undefined> = [];
     const classification = usageLimitClassification({ groupId: 'team', profileId: 'primary', groupGeneration: 1,
       expectedCredentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', resetsAtMs: 604_800_000 });
     let current: ConnectedServiceAuthGroupSwitchState = {
@@ -371,6 +372,9 @@ describe('RuntimeAuthRecoveryScheduler', () => {
           ...(remainingPercent === 0 ? { quotaExhaustedUntilMs: 180_000 } : {}),
         }]]) };
         return undefined;
+      },
+      recordObservedFailureState: async ({ replayedFailureObservedAtMs }) => {
+        failureObservationTimes.push(replayedFailureObservedAtMs);
       },
       commitSwitch: async () => { throw new Error('Observation must not select another member'); },
       applyGeneration: async () => { throw new Error('Observation must not reapply a switch'); },
@@ -403,6 +407,7 @@ describe('RuntimeAuthRecoveryScheduler', () => {
       publishFreshEvidence = true;
       await vi.advanceTimersByTimeAsync(30_000);
       expect(probes).toEqual([['backup'], ['backup']]);
+      expect(failureObservationTimes).toEqual([1_000, 1_000]);
       expect(continuations).toBe(remainingPercent > 0 ? 1 : 0);
       expect(scheduler.read('quota-recheck')).toMatchObject(remainingPercent > 0
         ? { status: 'resumed_awaiting_proof', pendingTargetProfileId: 'backup', nextRetryAtMs: null }
@@ -1649,7 +1654,7 @@ describe('RuntimeAuthRecoveryScheduler', () => {
 
     expect(recover).toHaveBeenCalledWith({
       sessionId: 'sess_1',
-      classification,
+      classification: { ...classification, replayedFailureObservedAtMs: 1_000 },
       resumePromptMode: 'standard',
       recoveryInvocationSource: 'scheduler_retry',
       signal: expect.any(AbortSignal),
