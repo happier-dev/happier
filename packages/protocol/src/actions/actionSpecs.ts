@@ -1848,7 +1848,7 @@ export const ACTION_SPECS: readonly ActionSpec[] = Object.freeze([
     safety: 'safe',
     approval: APPROVAL_RESULT_OPTIONAL_DEFERRED,
     placements: ['command_palette', 'session_info', 'voice_panel'],
-    bindings: { voiceClientToolName: 'openSession', mcpToolName: 'session_open' },
+    bindings: { voiceClientToolName: 'openSession' },
     examples: {
       voice: { argsExample: '{"sessionTitle":"Session Setup"}' },
     },
@@ -1858,7 +1858,7 @@ export const ACTION_SPECS: readonly ActionSpec[] = Object.freeze([
       voice_tool: true,
       voice_action_block: true,
       session_agent: false,
-      mcp: true,
+      mcp: false,
       cli: false,
     },
     inputHints: {
@@ -2093,7 +2093,7 @@ export const ACTION_SPECS: readonly ActionSpec[] = Object.freeze([
     safety: 'safe',
     approval: APPROVAL_RESULT_REQUIRED,
     placements: ['voice_panel'],
-    bindings: { voiceClientToolName: 'listServers', mcpToolName: 'servers_list' },
+    bindings: { voiceClientToolName: 'listServers' },
     examples: {
       voice: { argsExample: '{"limit":50}' },
     },
