@@ -890,6 +890,19 @@ export async function bundledPluginCompileFindings({ repo, base, tree }) {
   ];
 }
 
+/** Compare only candidate TypeScript sources touched by a generator repair. */
+export async function generatorRepairCompileFindings({ repo, head, tree }) {
+  const paths = commitChangedPaths({ repo, base: head, tree })
+    .filter(({ path, status }) => status !== 'D' && TYPESCRIPT_SOURCE.test(path)).map(({ path }) => path);
+  if (!paths.length) return [];
+  const { fresh, unowned } = await compileDiagnostics({ repo, base: head, tree, paths });
+  const touched = new Set(paths);
+  return [
+    ...fresh.filter(row => touched.has(row.file)).map(row => `${row.file}:${row.line}:${row.column} TS${row.code} ${row.text}`),
+    ...unowned.map(path => `${path}: changed TypeScript source has no compiler project`),
+  ];
+}
+
 /** Prove the exact packet removes diagnostics from current HEAD without adding any. */
 export async function verifyCommitTypeRestoration({ repo, head, tree }) {
   const changed = commitChangedPaths({ repo, base: head, tree });

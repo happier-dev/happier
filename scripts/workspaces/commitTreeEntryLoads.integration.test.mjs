@@ -680,6 +680,37 @@ test('entry graph generation and workspace resolution stay inside the judged tre
   assert.deepEqual(result.results.map(row => row.status), ['passed'], JSON.stringify(result));
 });
 
+test('an archived gate runner launches capped entry loads using the exact worktree',
+  { skip: process.platform !== 'linux' }, async t => {
+    const { GIT_WORKER_TOOL_PATHS } = await import('./commitPackageTypecheck.mjs');
+    const runner = fs.mkdtempSync(path.join(os.tmpdir(), 'p03-archived-entry-runner-'));
+    t.after(() => fs.rmSync(runner, { recursive: true, force: true }));
+    for (const relativePath of GIT_WORKER_TOOL_PATHS) {
+      const destination = path.join(runner, relativePath);
+      fs.mkdirSync(path.dirname(destination), { recursive: true });
+      fs.cpSync(path.join(real, relativePath), destination, { recursive: true, filter: source => path.basename(source) !== 'node_modules' });
+    }
+    fs.symlinkSync(path.join(real, 'node_modules'), path.join(runner, 'node_modules'), 'junction');
+    const { commitTreeEntryLoads } = await import(pathToFileURL(path.join(runner, 'scripts/workspaces/commitTreeEntryLoads.mjs')).href);
+    const entry = 'packages/sample/src/index.mjs';
+    const { repo, tree } = miniatureRevision(t, {
+      'apps/stack/scripts/perf/entry-graphs.mjs': `export const ENTRY_GRAPHS = [{ id: 'archive', entry: '${entry}' }];`,
+      'apps/stack/scripts/perf/entry-load.mjs': `
+        export { ENTRY_GRAPHS } from './entry-graphs.mjs';
+        export const loadEntryGraph = async ({ id, entry }) => {
+          await import(new URL('../../../../' + entry, import.meta.url));
+          return { graph: id, entry, status: 'passed', elapsedMs: 1 };
+        };
+      `,
+      'apps/stack/scripts/build/source_revision.mjs': 'export async function deriveRevisionGeneratedInputs() {}',
+      'packages/cli-common/registerSourceRuntime.mjs': '',
+      'packages/sample/package.json': '{"name":"@fixture/sample"}',
+      [entry]: 'export const value = "exact";',
+    });
+    const result = await commitTreeEntryLoads({ repo, base: tree, tree, graphIds: ['archive'], installDir: real });
+    assert.deepEqual(result.results.map(({ graph, status }) => [graph, status]), [['archive', 'passed']], JSON.stringify(result));
+  });
+
 test('overlaps the daemon and CLI probes only when admission covers both', async t => {
   const harness = 'apps/stack/scripts/perf/entry-load.mjs';
   const graphIds = ['daemon', 'cli', 'voice-inference-worker'];

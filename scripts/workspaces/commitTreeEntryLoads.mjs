@@ -481,17 +481,18 @@ async function withEntryLoadScratch(env, cacheRoot, run) {
   }
 }
 
-async function entryLoadPayload() {
+async function entryLoadPayload(installDir) {
   const launchSpec = { filePath: process.execPath, args: [self, '--entry-load-admitted'] };
   if (process.platform !== 'linux') return [launchSpec.filePath, ...launchSpec.args];
 
   // The cap contains unanticipated descendants of archived code, including
   // raw compiler binaries. Admission remains the independent capacity check.
-  const { createCliSourceLoader } = await import(new URL('packages/cli-common/cliSourceLoader.mjs', tooling).href);
+  const cliRoot = existsSync(join(installDir, 'apps/cli/tsconfig.runtime.json')) ? installDir : fileURLToPath(tooling);
+  const { createCliSourceLoader } = await import(pathToFileURL(join(cliRoot, 'packages/cli-common/cliSourceLoader.mjs')).href);
   const loader = await createCliSourceLoader('happier-commit-entry-load-governor');
   try {
-    const { buildSystemdUserScopedLaunchSpec } = await loader.import(new URL(
-      'apps/cli/src/daemon/platform/linux/systemdUserResourceGovernor.ts', tooling).href, import.meta.url);
+    const { buildSystemdUserScopedLaunchSpec } = await loader.import(pathToFileURL(join(
+      cliRoot, 'apps/cli/src/daemon/platform/linux/systemdUserResourceGovernor.ts')).href, import.meta.url);
     const scope = buildSystemdUserScopedLaunchSpec({ launchSpec, expandEnvironment: false,
       // Stack's native launcher recognizes this as an existing per-job scope,
       // so a nested launcher inherits the limit instead of creating a sibling.
@@ -506,7 +507,7 @@ async function entryLoadPayload() {
 async function admitEntryLoads(request, { env, signal, admissionClass }) {
   return await withEntryLoadScratch(env, request.root, async admittedEnv => {
     const child = await spawnEntryLoadCommand({ ...request, projects: request.selected, signal, admissionClass,
-      payload: await entryLoadPayload(),
+      payload: await entryLoadPayload(request.installDir),
       env: { ...admittedEnv, HAPPIER_COMMIT_ENTRY_LOAD: request.phase === 'report' ? '' : '1',
         HAPPIER_COMMIT_ENTRY_LOAD_REQUEST: JSON.stringify(request) },
       stdio: ['ignore', 'pipe', 'inherit'] });
@@ -792,6 +793,13 @@ const WEBSITE_ACTION_CATALOG_PATHS = [WEBSITE_ACTION_CATALOG_ENTRY, 'apps/websit
   'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts',
   'apps/cli/assets/bundled-plugin-manifests'];
 
+const PROTOCOL_EXPORTS_ENTRY = 'packages/protocol/scripts/generate-exports.mjs';
+const WORKFLOW_STARTERS_ENTRY = 'apps/website/scripts/generate-workflow-starters.mjs';
+const WORKFLOW_STARTERS_OUTPUT = 'apps/website/src/r11/generated/workflow-starters.js';
+const WORKFLOW_STARTERS_INPUTS = [WORKFLOW_STARTERS_ENTRY, 'apps/website/scripts/writeChangedFile.mjs',
+  WORKFLOW_STARTERS_OUTPUT, 'packages/protocol/src/workflows/builtins',
+  'apps/ui/sources/text/translations/workflowExamplesTranslations.shared.ts'];
+
 const SDK_ROOT = 'packages/plugin-sdk';
 const SDK_TOOLCHAIN_ENTRY = `${SDK_ROOT}/scripts/generatePublicToolchainCompatibility.mjs`;
 const SDK_TOOLCHAIN_OUTPUT = `${SDK_ROOT}/src/ui/build/publicToolchainCompatibility.generated.ts`;
@@ -986,7 +994,11 @@ function selectGeneratedOutputChecks(paths, hasWorkspace) {
     `${SDK_ROOT}/scripts/shareActionDtoStructures.mjs`, `${SDK_ROOT}/scripts/shareWorkflowDtoStructures.mjs`,
     `${SDK_ROOT}/package.json`, 'packages/protocol/package.json', 'pnpm-lock.yaml']))
     && hasWorkspace(`${SDK_ROOT}/package.json`);
-  return { website, api, toolchain, dto };
+  const protocolExports = sourceTouched(['packages/protocol', 'packages/plugin-sdk', 'packages/plugin-ui',
+    'packages/plugins', 'apps/cli/package.json', ...PROTOCOL_POLICY_INPUTS])
+    && hasWorkspace(PROTOCOL_EXPORTS_ENTRY);
+  const workflowStarters = sourceTouched(WORKFLOW_STARTERS_INPUTS) && hasWorkspace(WORKFLOW_STARTERS_ENTRY);
+  return { website, api, toolchain, dto, protocolExports, workflowStarters };
 }
 
 export function isLightCommitPreparation(paths) {
@@ -1001,24 +1013,30 @@ export async function checkCommitGeneratedOutputFreshness(options) {
   return await (await prepareCommitGeneratedOutputFreshness(options))();
 }
 
-export async function prepareCommitGeneratedOutputFreshness({ repo, tree, paths, env, recordInputs }) {
+export async function prepareCommitGeneratedOutputFreshness({ repo, tree, paths, env, recordInputs, recordGeneratorVerdict,
+  protocolParity, protocolOnly = false }) {
   const git = gitAt(repo);
-  const { website, api, toolchain, dto } = selectGeneratedOutputChecks(paths, path => {
+  const selected = selectGeneratedOutputChecks(paths, path => {
     recordInputs?.([path]);
     return git(['ls-tree', '--name-only', tree, '--', path]).length > 0;
   });
-  if (!website && !api && !toolchain && !dto) return () => [];
+  const { website, api, toolchain, dto, protocolExports, workflowStarters } = protocolOnly
+    ? { protocolExports: selected.protocolExports } : selected;
+  if (!website && !api && !toolchain && !dto && !protocolExports && !workflowStarters) return () => [];
   const { workspaceSourcePackageClosure } = await import(new URL('packages/cli-common/sourceRuntimeEntries.mjs', tooling).href);
   const packages = treeWorkspacePackages(git, tree);
   const roots = ['@happier-dev/cli-common', '@happier-dev/protocol',
     ...(website ? ['@happier-dev/deployment-protocol', '@happier-dev/brand'] : []),
-    ...(api || toolchain || dto ? ['@happier-dev/plugin-sdk'] : [])];
+    ...(api || toolchain || dto || protocolExports ? ['@happier-dev/plugin-sdk'] : []),
+    ...(protocolExports ? ['@happier-dev/plugin-ui', ...bundledPluginWorkspaceNames(packages)] : [])];
   const closure = [...workspaceSourcePackageClosure(packages, roots)].map(name => packages.get(name).root);
   const capturePaths = [...new Set([...closure, ...PROTOCOL_POLICY_INPUTS, 'package.json', 'pnpm-workspace.yaml',
     ...(website ? [...WEBSITE_ACTION_CATALOG_PATHS, 'apps/website/package.json', 'apps/cli/package.json'] : []),
     ...(api ? ['scripts/api-governance', 'scripts/workspaces'] : []),
     ...(toolchain ? SDK_TOOLCHAIN_MANIFESTS : []),
-    ...(dto ? ['scripts/workspaces', 'apps/stack/scripts/utils/proc/runtimeImportProbe.mjs'] : [])])];
+    ...(dto ? ['scripts/workspaces', 'apps/stack/scripts/utils/proc/runtimeImportProbe.mjs'] : []),
+    ...(protocolExports ? ['scripts/workspaces', 'apps/stack/scripts/utils/paths', 'apps/cli/package.json'] : []),
+    ...(workflowStarters ? WORKFLOW_STARTERS_INPUTS : [])])];
   recordInputs?.(capturePaths);
   // Some candidate fixture trees lack optional root config. An absent checked output
   // is different: its producer must see the absence and return a drift finding.
@@ -1035,6 +1053,31 @@ export async function prepareCommitGeneratedOutputFreshness({ repo, tree, paths,
       args, cwd: dir, env: treeEnvironment(dir, env), ...options,
     });
     const findings = [];
+    let pendingProtocolDrift;
+    const drift = (check, paths) => {
+      recordGeneratorVerdict?.({ check, paths });
+      findings.push(...paths);
+    };
+    const generated = async (check, entry, parseDrift) => {
+      const result = await run(entry, ['--check']);
+      if (result.status === 'passed') { drift(check, []); return; }
+      const detail = (result.loadError?.message ?? 'No producer diagnostic').replaceAll(`${dir}/`, '');
+      const paths = result.exitCode === 1 && !result.signal && parseDrift(detail);
+      if (!paths?.length) throw new Error(`${check} did not complete (${result.signal ?? result.exitCode}): ${detail}`);
+      if (protocolParity && entry === PROTOCOL_EXPORTS_ENTRY) pendingProtocolDrift = { check, paths };
+      else drift(check, paths);
+    };
+    if (protocolExports) {
+      await generated('Protocol check:exports', PROTOCOL_EXPORTS_ENTRY, detail => {
+        const stale = /^Protocol exports are stale \(package\.json exports or the generated Plugin UI host modules\)\.(?: Stale files: (.+)\.)? Run pnpm --filter @happier-dev\/protocol generate:exports\.$/u.exec(detail);
+        if (!stale) return [];
+        return stale[1]?.split(', ').map(path => `packages/protocol/${path}`) ?? ['packages/protocol: exports or Plugin UI host projections'];
+      });
+    }
+    if (workflowStarters) {
+      await generated('Website workflow starters', WORKFLOW_STARTERS_ENTRY, detail =>
+        detail === 'workflow-starters.js is stale: re-run the generator.' ? [WORKFLOW_STARTERS_OUTPUT] : []);
+    }
     if (website) {
       const result = await run(WEBSITE_ACTION_CATALOG_ENTRY, ['--check']);
       if (result.status !== 'passed') {
@@ -1043,18 +1086,18 @@ export async function prepareCommitGeneratedOutputFreshness({ repo, tree, paths,
         if (!stale || result.exitCode !== 1 || result.signal) {
           throw new Error(`website catalog writer did not complete (${result.signal ?? result.exitCode}): ${detail}`);
         }
-        findings.push(...stale.split(', ').map(path => `apps/website/${path}`));
-      }
+        drift('Website actions catalog', stale.split(', ').map(path => `apps/website/${path}`));
+      } else drift('Website actions catalog', []);
     }
     if (api) {
       const result = await run(`${SDK_ROOT}/scripts/apiSurfaceCli.mjs`, ['--check-source-projections']);
-      if (result.status !== 'passed') findings.push(...sdkGeneratedOutputFindings(result, dir));
+      drift('Plugin SDK API projections', result.status === 'passed' ? [] : sdkGeneratedOutputFindings(result, dir));
     }
     if (toolchain) {
       const result = await run(SDK_TOOLCHAIN_ENTRY, ['--check-source-output']);
-      if (result.status !== 'passed') findings.push(...sdkGeneratedOutputFindings(result, dir));
+      drift('Plugin SDK toolchain projection', result.status === 'passed' ? [] : sdkGeneratedOutputFindings(result, dir));
     }
-    if (dto && findings.length === 0) {
+    if (dto && (recordGeneratorVerdict || findings.length === 0)) {
       const graph = ENTRY_GRAPHS.find(graph => graph.id === ACTION_DTO_GRAPH);
       const checked = await loadWithActionDtoVerdict(context, [graph.id], async () => {
         const now = performance.now();
@@ -1064,7 +1107,24 @@ export async function prepareCommitGeneratedOutputFreshness({ repo, tree, paths,
         return { failures: failure ? [failure] : [], results: [{ graph: graph.id, status: result.status,
           elapsedMs: Math.round(performance.now() - now), ...(failure ? { failureKey: failure.key } : {}) }] };
       });
-      findings.push(...checked.failures.map(failure => failure.key));
+      drift('Plugin SDK Action DTOs', checked.failures.map(failure => failure.key));
+    }
+    if (pendingProtocolDrift) {
+      // The old generator lists no changed outputs. Compare its exact repair
+      // bytes after all other checks have read the untouched candidate.
+      const owner = await import(pathToFileURL(join(dir, 'packages/protocol/scripts/hostProvidedModules.mjs')).href);
+      const outputs = ['package.json', owner.HOST_PROVIDED_SUBPATHS_FILE, owner.HOST_PROVIDED_MODULES_FILE,
+        owner.HOST_PROVIDED_MODULE_LOADERS_FILE].map(path => 'packages/protocol/' + path);
+      const readOutputs = () => outputs.map(path => readFileIfPresent(join(dir, path)));
+      const before = readOutputs();
+      const rendered = await run(PROTOCOL_EXPORTS_ENTRY, ['--write']);
+      if (rendered.status !== 'passed') throw new Error('Protocol exports projection did not complete: ' + (rendered.loadError?.message ?? rendered.exitCode));
+      const changes = readOutputs().flatMap((text, index) => text === before[index] ? [] : [[outputs[index], before[index], text]]);
+      if (!changes.length) throw new Error('Protocol exports check reported drift but the owning writer changed no outputs');
+      const digest = createHash('sha256').update(JSON.stringify(changes)).digest('hex');
+      if (!await protocolParity({ digest, paths: changes.map(([path]) => path) })) {
+        drift(pendingProtocolDrift.check, pendingProtocolDrift.paths);
+      }
     }
     return findings;
   });

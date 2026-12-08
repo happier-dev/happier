@@ -722,30 +722,109 @@ for (const scenario of ['verified repair', 'new diagnostic', 'invalid syntax', '
   });
 }
 
-test('an unavailable compiler comparison retries on the same writer ticket',
+for (const newDiagnostic of [false, true]) {
+  test(`Restores-HEAD generator freshness: ${newDiagnostic ? 'refuses a new diagnostic' : 'publishes a verified repair'}`,
+    { skip: !hasFlock, timeout: 25_000 }, async t => {
+      const { repo, git } = await writerFixture(t);
+      const write = async (path, text) => {
+        await mkdir(dirname(join(repo, path)), { recursive: true });
+        await writeFile(join(repo, path), text);
+      };
+      const input = 'packages/protocol/src/example.ts';
+      const output = 'packages/protocol/src/plugins/ui/hostProvidedProtocolModules.generated.ts';
+      await write('package.json', '{"type":"module","private":true}');
+      await write('pnpm-workspace.yaml', 'packages:\n  - "packages/*"\n');
+      await write('packages/protocol/package.json', '{"name":"@happier-dev/protocol"}');
+      await write('packages/cli-common/package.json', '{"name":"@happier-dev/cli-common"}');
+      await write('packages/cli-common/registerSourceRuntime.mjs', 'export {};');
+      await write('packages/protocol/scripts/generate-embedded-feature-policies.mjs', 'export async function writeEmbeddedFeaturePolicies() {}');
+      await write('packages/protocol/scripts/generate-exports.mjs', `
+        import { readFileSync } from 'node:fs';
+        if (readFileSync(${JSON.stringify(input)}, 'utf8') !== readFileSync(${JSON.stringify(output)}, 'utf8')) {
+          throw new Error('Protocol exports are stale (package.json exports or the generated Plugin UI host modules).${newDiagnostic ? ' Stale files: src/plugins/ui/hostProvidedProtocolModules.generated.ts.' : ''} Run pnpm --filter @happier-dev/protocol generate:exports.');
+        }
+      `);
+      await write(input, 'export const value = 2;\n');
+      await write(output, 'export const value = 1;\n');
+      git('add', '.');
+      git('commit', '-qm', 'stale protocol projection');
+      const base = git('rev-parse', 'HEAD');
+      await write(output, 'export const value = 2;\n');
+      git('add', '--', output);
+      const tree = git('write-tree');
+      const message = 'fix(protocol): regenerate projection\n\nRestore the Protocol check:exports output.\n\nRestores-HEAD: generator-freshness';
+      const candidate = git('commit-tree', tree, '-p', base, '-m', message);
+      await write('packet.patch', git('diff', '--binary', base, tree) + '\n');
+      await write('message.txt', message + '\n');
+      await write('compiler-boundary.mjs', `
+        if (process.argv[1]?.endsWith('/checkCommitTypeCoherence.mjs')) {
+          const fresh = process.argv.some(arg => arg.startsWith('--diagnostic-roots=')) && ${newDiagnostic}
+            ? [{ file: ${JSON.stringify(output)}, line: 1, column: 1, code: 2322, text: 'incompatible value' }]
+            : [{ file: 'packages/plugins/example/src/other.ts', line: 1, column: 1, code: 2322, text: 'unrelated error' }];
+          const targeted = process.argv.some(arg => arg.startsWith('--diagnostic-roots='));
+          const result = { fresh: targeted === ${newDiagnostic} ? fresh : [], resolved: [], unowned: [] };
+          await new Promise(resolve => process.stdout.write(JSON.stringify(result), resolve));
+          process.exit(0);
+        }
+      `);
+      const result = spawnSync(process.execPath, [gate, `--ref=${git('symbolic-ref', 'HEAD')}`, `--candidate=${candidate}`,
+        `--packet=${join(repo, 'packet.patch')}`, `--message=${join(repo, 'message.txt')}`], {
+        cwd: repo, env: { ...process.env, NODE_OPTIONS: [process.env.NODE_OPTIONS, '--import=' + join(repo, 'compiler-boundary.mjs')].filter(Boolean).join(' ') },
+        encoding: 'utf8', timeout: 20_000,
+      });
+      assert.equal(result.status, newDiagnostic ? COMMIT_GATE_EXIT.refused : 0, result.stderr);
+      assert.equal(git('rev-parse', 'HEAD'), newDiagnostic ? base : candidate);
+    });
+}
+
+for (const check of ['compiler comparison', 'tree entry loads']) {
+  test(`an unavailable ${check} retries on the same writer ticket`,
   { skip: !hasFlock, timeout: 35_000 }, async t => {
     const { repo, git } = await writerFixture(t);
+    const entry = check === 'tree entry loads';
+    const changed = entry ? 'packages/protocol/src/example.ts' : 'packages/plugin-sdk/src/example.ts';
+    if (entry) {
+      const files = {
+        'package.json': '{"private":true}',
+        'pnpm-workspace.yaml': 'packages:\n  - "packages/*"\n',
+        'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+        [changed]: 'export const value: number = "broken";\n',
+        'apps/stack/scripts/perf/entry-graphs.mjs': 'export const ENTRY_GRAPHS = ' + JSON.stringify([{ id: 'fixture', entry: changed }]),
+      };
+      for (const [path, content] of Object.entries(files)) {
+        await mkdir(dirname(join(repo, path)), { recursive: true });
+        await writeFile(join(repo, path), content);
+      }
+      git('add', '.');
+      git('commit', '-qm', 'broken entry source');
+    }
     const base = git('rev-parse', 'HEAD');
-    const changed = 'packages/plugin-sdk/src/example.ts';
     await mkdir(dirname(join(repo, changed)), { recursive: true });
     await writeFile(join(repo, changed), 'export const value = 1;\n');
     git('add', '--', changed);
     const tree = git('write-tree');
     const subject = 'fix(tooling): retain an unevaluated packet';
-    const candidate = git('commit-tree', tree, '-p', base, '-m', subject);
+    const commitMessage = entry ? `${subject}\n\nRestores-HEAD: ${base}` : subject;
+    const candidate = git('commit-tree', tree, '-p', base, '-m', commitMessage);
     const patch = join(repo, 'packet.patch');
     const message = join(repo, 'message.txt');
     const compilerReady = join(repo, 'compiler-ready');
     const preload = join(repo, 'compiler-boundary.mjs');
     await writeFile(patch, git('diff', '--binary', base, tree) + '\n');
-    await writeFile(message, subject + '\n');
+    await writeFile(message, commitMessage + '\n');
     await writeFile(preload, `
       import { existsSync } from 'node:fs';
       if (process.argv[1]?.endsWith('/checkCommitTypeCoherence.mjs')) {
-        if (!existsSync(${JSON.stringify(compilerReady)})) process.exit(75);
-        process.stdout.write(JSON.stringify({ fresh: [], unowned: [] }));
+        if (!${entry} && !existsSync(${JSON.stringify(compilerReady)})) process.exit(75);
+        process.stdout.write(JSON.stringify({ fresh: [], unowned: [], resolved: ${JSON.stringify(entry ? [{ file: changed, line: 1, column: 1, code: 2322, text: 'incompatible value' }] : [])} }));
         process.exitCode = 0;
         await new Promise(resolve => process.stdout.write('', resolve));
+        process.exit(0);
+      }
+      if (${entry} && process.argv.includes('--entry-load-admitted')) {
+        if (!existsSync(${JSON.stringify(compilerReady)})) process.exit(75);
+        const result = { findings: [], results: [{ graph: 'fixture', status: 'passed' }], timings: {} };
+        await new Promise(resolve => process.stdout.write('HAPPIER_COMMIT_ENTRY_LOAD_RESULT ' + JSON.stringify(result) + '\\n', resolve));
         process.exit(0);
       }
     `);
@@ -765,12 +844,12 @@ test('an unavailable compiler comparison retries on the same writer ticket',
     let stderr = '';
     writer.stderr.setEncoding('utf8').on('data', chunk => {
       stderr += chunk;
-      if (stderr.includes('waiting for compiler comparison')) waiting.resolve(true);
+      if (stderr.includes(`waiting for ${check}`)) waiting.resolve(true);
     });
     assert.equal(await Promise.race([waiting.promise, closed.then(() => false)]), true, stderr);
     const queue = commitGateLockPath(repo) + '.writers';
     const [ticket] = (await readdir(queue)).filter(name => /^\d/u.test(name));
-    assert.match(ticket, new RegExp(`^${String(arrival).padStart(16, '0')}-`));
+    assert.match(ticket, new RegExp(entry ? `^0{16}-${String(arrival).padStart(16, '0')}` : `^${String(arrival).padStart(16, '0')}-`));
     assert.equal(git('rev-parse', 'HEAD'), base);
     await writeFile(compilerReady, '');
     const [status] = await closed;
@@ -779,6 +858,7 @@ test('an unavailable compiler comparison retries on the same writer ticket',
     const ledger = await readFile(join(repo, '.project/tmp/commit-tree-gate/queue-head.jsonl'), 'utf8');
     assert.deepEqual(ledger.trim().split('\n').map(line => JSON.parse(line).ticket), [ticket]);
   });
+}
 
 test('a writer keeps its ticket below the disk floor and publishes below the old floor',
   { skip: !hasFlock, timeout: 35_000 }, async t => {

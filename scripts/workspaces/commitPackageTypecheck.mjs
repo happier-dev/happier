@@ -2555,7 +2555,9 @@ export async function workerPrepareCommitGate(argv, entry) {
   const toolingTree = option('tooling-tree');
   if (!slug || !/^[A-Za-z0-9._-]+$/u.test(slug) || slug === '.' || slug === '..' || !acceptsExactWorkerRef(ref, GATE_PREPARATION_LANE)
     || !/^[a-f0-9]{40,64}$/u.test(toolingTree ?? '') || !process.env.HAPPIER_GIT_WORKER_REQUEST) return 75;
-  const compileBearing = JSON.parse(readFileSync(process.env.HAPPIER_GIT_WORKER_REQUEST, 'utf8')).compileBearing === true;
+  const request = JSON.parse(readFileSync(process.env.HAPPIER_GIT_WORKER_REQUEST, 'utf8'));
+  const compileBearing = request.compileBearing === true;
+  const entryTree = request.priority?.proof?.compile ? request.priority.proof.tree : toolingTree;
   const slugState = join(homedir(), WORKER_STATE, slug);
   const repo = join(slugState, 'repo.git');
   const pool = join(slugState, `lane-${COHERENCE_LANE}`);
@@ -2564,7 +2566,10 @@ export async function workerPrepareCommitGate(argv, entry) {
   try {
     return await withExactGateWorktree(pool, async (state, coherenceSlot) => {
       const dependencyEntry = join(dirname(entry), 'commitPackageTypecheck.mjs');
-      const worktree = await prepareExactGateWorktree({ repo, state, ref, tree: toolingTree, entry: dependencyEntry });
+      const worktree = await prepareExactGateWorktree({ repo, state, ref, tree: entryTree, entry: dependencyEntry });
+      if (entryTree !== toolingTree && readFileSync(join(state, 'worktree-tree'), 'utf8') !== entryTree) {
+        moveWorktree({ repo, state, worktreeRev: ref, log: console.error }, entryTree);
+      }
       symlinkSync(join(worktree, 'node_modules'), join(runner, 'node_modules'), 'dir');
       const launcher = join(runner, 'apps/stack/bin/hstack-exec');
       const child = spawn(launcher, ['--heavyweight-admission', '--class=gate-entry-loads', '--machine=worker',

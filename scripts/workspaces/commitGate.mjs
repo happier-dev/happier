@@ -34,6 +34,7 @@ export { commitGateLockPath, withCommitLock } from './commitWriterLock.mjs';
 export { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
 
 const BUNDLED_PLUGIN_COMPILE = 'bundled plugin source compile';
+const TREE_ENTRY_LOADS = 'tree entry loads';
 
 class CommitGateUnavailable extends Error {
   constructor(check, cause) {
@@ -41,6 +42,7 @@ class CommitGateUnavailable extends Error {
     this.check = check;
     this.unavailable = true;
     this.exitCode = COMMIT_GATE_EXIT.unavailable;
+    if (check === TREE_ENTRY_LOADS) this.preparationUnavailable = TREE_ENTRY_LOADS;
     if (cause?.code === COMMIT_GATE_DISK_LOW) this.code = cause.code;
     if (check === BUNDLED_PLUGIN_COMPILE && cause?.exitCode === COMMIT_GATE_EXIT.unavailable) {
       this.compilerUnavailable = true;
@@ -141,7 +143,7 @@ async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env, observe
       if (findings.length) return refused(check, findings);
     }
     if (freshness === undefined) {
-      checkedFreshness = await judgeGeneratedFreshness({ repo, base, tree, paths, env, notes, reportFreshnessInputs });
+      checkedFreshness = await judgeGeneratedFreshness({ repo, base, tree, paths, env, notes, reportFreshnessInputs, compileRepair });
       if (checkedFreshness.gate) return checkedFreshness.gate;
     } else {
       reportFreshnessInputs?.(checkedFreshness.inputs);
@@ -153,8 +155,8 @@ async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env, observe
       if (closure.findings.length) return refused('producer closure', closure.findings);
       const boundary = await judge('plugin import boundary', () => commitExtensionBoundaries({ repo, base, tree }));
       if (boundary.findings.length) return refused('plugin import boundary', boundary.findings);
-      const loads = await judge('tree entry loads', () => commitTreeEntryLoads({ repo, base, tree, env, phase: 'commit' }));
-      if (loads.findings.length) return refused('tree entry loads', loads.findings);
+      const loads = await judge(TREE_ENTRY_LOADS, () => commitTreeEntryLoads({ repo, base, tree, env, phase: 'commit' }));
+      if (loads.findings.length) return refused(TREE_ENTRY_LOADS, loads.findings);
     }
     if (observe && !compileRepair) {
       // The former disjoint-publication path also checked this broader closure.
@@ -170,14 +172,23 @@ async function judgeFastCommit({ repo, base, tree, cacheDir, phase, env, observe
     producerClosureChecked: Boolean(observe) };
 }
 
-async function judgeGeneratedFreshness({ repo, base, tree, paths, env, notes, reportFreshnessInputs }) {
+async function judgeGeneratedFreshness({ repo, base, tree, paths, env, notes, reportFreshnessInputs, compileRepair }) {
   const inputs = new Set();
   const freshness = { repo, tree, paths: paths.map(({ path }) => path), env,
     recordInputs: captured => captured.forEach(path => inputs.add(path)) };
   const judge = (check, run) => measureCheck(notes, check, run);
   const refused = (check, findings) => ({ gate: { verdict: 'refused', check, findings, notes } });
   const inheritedManifestDrift = [];
-  const generatedCheck = reportFreshnessInputs && await prepareCommitGeneratedOutputFreshness(freshness);
+  const protocolParity = compileRepair ? async ({ digest, paths: outputs }) => {
+    if (outputs.some(path => freshness.paths.includes(path))) return false;
+    let inherited = false;
+    await checkCommitGeneratedOutputFreshness({ ...freshness, tree: base, protocolOnly: true,
+      protocolParity: previous => { inherited = previous.digest === digest; return inherited; } });
+    if (inherited) notes.push('pre-existing Protocol exports drift: ' + outputs.join(', '));
+    return inherited;
+  } : undefined;
+  const generatedFreshness = { ...freshness, protocolParity };
+  const generatedCheck = reportFreshnessInputs && await prepareCommitGeneratedOutputFreshness(generatedFreshness);
   const manifests = await judge('bundled plugin manifest freshness',
     () => checkCommitBundledPluginManifestFreshness({ ...freshness, base, measure: judge,
       reportCandidateInputs: reportFreshnessInputs && (() => reportFreshnessInputs([...inputs])),
@@ -188,7 +199,7 @@ async function judgeGeneratedFreshness({ repo, base, tree, paths, env, notes, re
       },
     }));
   if (manifests.length) return refused('bundled plugin manifest freshness', manifests);
-  const generated = await judge('generated output freshness', generatedCheck ?? (() => checkCommitGeneratedOutputFreshness(freshness)));
+  const generated = await judge('generated output freshness', generatedCheck ?? (() => checkCommitGeneratedOutputFreshness(generatedFreshness)));
   if (generated.length) return refused('generated output freshness', [
     ...generated, 'Run the owning generator and include the updated files in the candidate.',
   ]);
@@ -334,6 +345,9 @@ async function checkPreparedPacket({ repo, git, head, packet, exact, message, pr
   }
   const proof = priority?.proof;
   const compileRepair = Boolean(proof?.compile && proofMatches(git, { head, tree: exact.tree }, proof));
+  if (compileRepair && proof.diagnostics?.length) {
+    return { gate: { verdict: 'refused', check: 'generator repair compile diagnostics', findings: proof.diagnostics, notes: [] } };
+  }
   const gate = await runFastCommitGate({ ...basis, observe, freshness, reportDisjointInputs, compileRepair });
   for (const note of gate.notes) console.error(`commit gate: ${note}`);
   return gate.verdict === 'pass'
@@ -350,6 +364,28 @@ function frozenCandidate(git, candidate) {
 function proofMatches(git, { head, tree }, proof) {
   return proof && proof.tree === tree && (proof.head === head
     || proof.headTree === git(['rev-parse', `${head}^{tree}`]).trim());
+}
+
+const GENERATOR_FRESHNESS_CLAIM = 'generator-freshness';
+
+async function verifyGeneratorRestoration({ repo, head, tree, message }) {
+  const paths = commitChangedPaths({ repo, base: head, tree }).map(({ path }) => path);
+  const read = async revision => {
+    const verdicts = new Map();
+    await checkCommitGeneratedOutputFreshness({ repo, tree: revision, paths, env: process.env,
+      recordGeneratorVerdict: ({ check, paths }) => verdicts.set(check, paths) });
+    return verdicts;
+  };
+  const current = await read(head);
+  const named = [...current].filter(([check, paths]) => paths.length && message.includes(check));
+  if (!named.length) return;
+  const candidate = await read(tree);
+  if ([...candidate].some(([check, paths]) => paths.some(path => !current.get(check)?.includes(path)))) return;
+  const cleared = named.filter(([check]) => candidate.get(check)?.length === 0);
+  if (!cleared.length) return;
+  const { generatorRepairCompileFindings } = await import('./checkCommitTypeCoherence.mjs');
+  const diagnostics = await generatorRepairCompileFindings({ repo, head, tree });
+  return { name: cleared.map(([check]) => check).join(', '), paths: cleared.flatMap(([, paths]) => paths), diagnostics };
 }
 
 async function verifyFreshnessRestoration({ repo, breaking, parent = gitIn(repo)(['rev-list', '--parents', '-1', breaking]).trim().split(' ')[1], head, tree }) {
@@ -410,25 +446,32 @@ async function waitForLocalDisk(request, shortage, beforeAdmission) {
   }
 }
 
-async function proveExactHeadRestoration({ repo, git, ref, breaking, head, tree, replayScratchRoot, generatedOutputs, writerPriority }) {
+async function proveExactHeadRestoration({ repo, git, ref, breaking, head, tree, replayScratchRoot, generatedOutputs, writerPriority, message }) {
   const proof = { head, tree, headTree: git(['rev-parse', `${head}^{tree}`]).trim(), matched: false };
-  try { git(['merge-base', '--is-ancestor', breaking, head]); }
-  catch (error) {
-    if (error.status === 1) return proof;
-    throw error;
-  }
-  if (!generatedOutputs.length && verifyHeadImportRepair({ repo, breaking, head, tree })) {
-    return { ...proof, matched: true };
+  const generator = breaking === GENERATOR_FRESHNESS_CLAIM;
+  if (!generator) {
+    try { git(['merge-base', '--is-ancestor', breaking, head]); }
+    catch (error) {
+      if (error.status === 1) return proof;
+      throw error;
+    }
+    if (!generatedOutputs.length && verifyHeadImportRepair({ repo, breaking, head, tree })) {
+      return { ...proof, matched: true };
+    }
   }
   const freshness = await prepareAdmittedPacket({ repo, ref, replayScratchRoot, writerPriority,
-    freshnessRepair: { breaking, head, tree } });
+    freshnessRepair: { breaking, head, tree, ...(generator && { message }) } });
   if (freshness.diskLow || freshness.preparationUnavailable) return freshness;
   if (freshness.freshnessProof) {
-    const { name, paths } = freshness.freshnessProof;
-    console.error(`commit gate: Restores-HEAD verified ${name} repair: ${paths.join(', ')}`);
-    return { ...proof, matched: true };
+    const { name, paths, diagnostics } = freshness.freshnessProof;
+    if (diagnostics?.length) {
+      console.error(`commit gate: Restores-HEAD ${name} is fresh but adds compile diagnostics`);
+    } else {
+      console.error(`commit gate: Restores-HEAD verified ${name} repair: ${paths.join(', ')}`);
+    }
+    return { ...proof, matched: true, ...(generator && { compile: true, diagnostics }) };
   }
-  if (!generatedOutputs.length) {
+  if (!generator && !generatedOutputs.length) {
     const compiled = await prepareAdmittedPacket({ repo, ref, replayScratchRoot, writerPriority,
       compileRestoration: { head, tree } });
     if (compiled.diskLow || compiled.unavailable) return compiled;
@@ -461,11 +504,11 @@ async function identifyHeadRestoration({ repo, git, ref, packet, message, replay
   if (!claimsRestoration) return;
   const trailers = git(['interpret-trailers', '--parse'], { input: message });
   const claims = trailers.split('\n').filter(line => /^Restores-HEAD:/iu.test(line));
-  const requested = claims.length === 1 && /^Restores-HEAD:\s+([a-f0-9]{7,64})$/iu.exec(claims[0])?.[1];
+  const requested = claims.length === 1 && /^Restores-HEAD:\s+([a-f0-9]{7,64}|generator-freshness)$/iu.exec(claims[0])?.[1].toLowerCase();
   if (!requested) return;
   let breaking;
   try {
-    breaking = git(['rev-parse', '--verify', `${requested}^{commit}`]).trim();
+    breaking = requested === GENERATOR_FRESHNESS_CLAIM ? requested : git(['rev-parse', '--verify', `${requested}^{commit}`]).trim();
   } catch (error) {
     console.error(`commit gate: Restores-HEAD claim uses ordinary publication (${error.message})`);
     return;
@@ -543,10 +586,14 @@ async function preparePacketOnWorker({ repo, ref, packet, message, priority, pre
   };
   let request;
   if (freshnessRepair) {
-    const { breaking, tree } = freshnessRepair;
-    const parent = git(['rev-list', '--parents', '-1', breaking]).trim().split(' ')[1];
-    if (!parent) return {};
-    request = { freshnessRepair: { breaking: treeOf(breaking), parent: treeOf(parent), head: headTree, tree: treeOf(tree) } };
+    const { breaking, tree, message } = freshnessRepair;
+    if (breaking === GENERATOR_FRESHNESS_CLAIM) {
+      request = { freshnessRepair: { breaking, head: headTree, tree: treeOf(tree), message }, compileBearing: true };
+    } else {
+      const parent = git(['rev-list', '--parents', '-1', breaking]).trim().split(' ')[1];
+      if (!parent) return {};
+      request = { freshnessRepair: { breaking: treeOf(breaking), parent: treeOf(parent), head: headTree, tree: treeOf(tree) } };
+    }
   } else if (compileRestoration) {
     request = { compileRestoration: { head: headTree, tree: treeOf(compileRestoration.tree) }, compileBearing: true };
   } else {
@@ -731,7 +778,10 @@ async function preparePacket({ repo, ref, head: requestedHead, packet, message, 
   const diskLow = localDiskShortage({ repo, replayScratchRoot });
   if (diskLow) return { diskLow };
   if (freshnessRepair) {
-    try { return { freshnessProof: await verifyFreshnessRestoration({ repo, ...freshnessRepair }) }; }
+    try {
+      const verify = freshnessRepair.breaking === GENERATOR_FRESHNESS_CLAIM ? verifyGeneratorRestoration : verifyFreshnessRestoration;
+      return { freshnessProof: await verify({ repo, ...freshnessRepair }) };
+    }
     catch (error) {
       return error.code === COMMIT_GATE_DISK_LOW ? { diskLow: error.message } : { unavailable: error.message };
     }
@@ -776,7 +826,8 @@ async function preparePacket({ repo, ref, head: requestedHead, packet, message, 
       return { head, tree: exact.tree, timing, generated: exact.generated, message: regeneratedMessage, ...result };
     } finally { timing.recheckMs += performance.now() - checkAt; }
   } catch (error) {
-    return error.code === COMMIT_GATE_DISK_LOW ? { diskLow: error.message } : { head, timing, unavailable: error.message, compilerUnavailable: error.compilerUnavailable };
+    return error.code === COMMIT_GATE_DISK_LOW ? { diskLow: error.message } : { head, timing, unavailable: error.message, compilerUnavailable: error.compilerUnavailable,
+      preparationUnavailable: error.preparationUnavailable };
   }
 }
 
@@ -799,7 +850,7 @@ async function prepareAdmittedPacket(request, reportDisjointInputs) {
       '--identity-arg=node', '--identity-arg=scripts/workspaces/commitGate.mjs', '--exec-admitted',
       '--', process.execPath, fileURLToPath(import.meta.url), '--prepare-packet',
     ], { cwd: repo, env: { ...process.env,
-      HAPPIER_COMMIT_GATE_COMPILE: (request.compileRestoration || request.packet
+      HAPPIER_COMMIT_GATE_COMPILE: (request.freshnessRepair?.breaking === GENERATOR_FRESHNESS_CLAIM || request.compileRestoration || request.packet
         && touchesBundledPluginCompilerInputs(commitChangedPaths({ repo, ...request.packet }))) ? '1' : '',
       HAPPIER_COMMIT_GATE_WRITER_PRIORITY: request.writerPriority ? '1' : '' },
       stdio: ['pipe', 'pipe', 'pipe'], ownedProcessGroup: true });
@@ -946,7 +997,7 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
   const proveRestoration = async (breaking, { head, tree }, { locked = false, writerPriority = false } = {}) => {
     const started = performance.now();
     try {
-      return await proveExactHeadRestoration({ repo, git, ref, breaking, head, tree, replayScratchRoot, generatedOutputs, writerPriority });
+      return await proveExactHeadRestoration({ repo, git, ref, breaking, head, tree, replayScratchRoot, generatedOutputs, writerPriority, message });
     } finally {
       const durationMs = Math.round(performance.now() - started);
       try {
@@ -1030,7 +1081,8 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
         return recordResult(beforeLock ? await reproveOutside(prepared, Boolean(priority?.breaking)) : prepared);
       } catch (error) {
         if (!beforeLock) throw error;
-        return { head, unavailable: error.message, compilerUnavailable: error.compilerUnavailable };
+        return { head, unavailable: error.message, compilerUnavailable: error.compilerUnavailable,
+          preparationUnavailable: error.preparationUnavailable };
       } finally {
         timing[beforeLock ? 'applyMs' : 'publicationApplyMs'] += phase.applyMs;
         timing[beforeLock ? 'recheckMs' : 'publicationChecksMs'] += phase.recheckMs;
@@ -1068,7 +1120,8 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
       stopAfterOffQueueRetry: generatedOutputs.length > 0,
       lane, onQueueHead, waitForDisk, ...writerReload, initialDiskShortage: localDiskShortage(request),
       waitForPreparation: !dry && (async ({ unavailable, preparationUnavailable }) => {
-        const check = preparationUnavailable ? 'routed preparation' : 'compiler comparison';
+        const check = preparationUnavailable === TREE_ENTRY_LOADS ? TREE_ENTRY_LOADS
+          : preparationUnavailable ? 'routed preparation' : 'compiler comparison';
         console.error(`commit gate: waiting for ${check} (${unavailable}); keeping writer arrival ${arrival}`);
         await delay(CAPACITY_RETRY_MS);
       }),
