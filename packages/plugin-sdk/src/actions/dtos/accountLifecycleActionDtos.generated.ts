@@ -25,7 +25,10 @@ export type AccountLifecycleActionResultById = {
         homeSignOut?: 'unconfirmed' | undefined;
     };
     readonly "account.credentials.forgetAll": {
-        status: 'cancelled' | 'forgotten';
+        status: 'cancelled';
+    } | {
+        status: 'forgotten';
+        unconfirmedServerIds?: string[] | undefined;
     };
     readonly "account.delete": {
         status: 'cancelled' | 'deleted_cleanup_pending';

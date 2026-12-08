@@ -24,11 +24,11 @@ export type ProvidersActionInputById = {
     };
     readonly "providers.connections.create_contribution": {
         machineId?: string | undefined;
+        savedSecretId: null | string;
         displayName: null | string;
         action: 'createContribution';
         contributionKey: string;
         connectionId: string;
-        savedSecretId: null | string;
         enable: boolean;
         authoringReview?: undefined | {
             candidateId: null | string;
@@ -41,10 +41,10 @@ export type ProvidersActionInputById = {
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
     };
     readonly "providers.connections.create_custom": {
+        savedSecretId: null | string;
         action: 'createCustom';
         connectionId: string;
         template: ActionDtoShape_606eac3cdd2b56d4;
-        savedSecretId: null | string;
         enable: boolean;
         manualModels?: undefined | ActionDtoShape_971b63ef35e394f2[];
         machineId?: string | undefined;
@@ -108,9 +108,9 @@ export type ProvidersActionInputById = {
     };
     readonly "providers.connections.secrets.bind": {
         scope: 'account' | 'machine';
+        savedSecretId: null | string;
         action: 'bindSecret';
         connectionId: string;
-        savedSecretId: null | string;
         credentialSlotId: string;
         machineId?: string | undefined;
     };
@@ -120,10 +120,10 @@ export type ProvidersActionInputById = {
     };
     readonly "providers.models.projection": {
         mode?: 'management' | 'picker' | undefined;
+        application?: ActionDtoShape_fedb09e60fd0dcff;
         agentTargetKey: string;
         connectedServices?: ActionDtoShape_545fef31e0a5b41d;
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
-        application?: ActionDtoShape_fedb09e60fd0dcff;
         nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
         currentSelection?: ActionDtoShape_56c0264516797c5f;
         includeDirectMaterialization?: true | undefined;

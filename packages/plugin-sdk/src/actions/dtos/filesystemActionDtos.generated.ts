@@ -57,8 +57,8 @@ export type FilesystemActionInputById = {
             sha256: string;
         } | {
             path: string;
-            serverId: string;
             machineId: string;
+            serverId: string;
             rootPath: string;
             sourceId: string;
             sizeBytes: number;
@@ -140,6 +140,7 @@ export type FilesystemActionInputById = {
         rootPath: string;
         workspace?: ActionDtoShape_f86d76cba23faf3b;
         query?: string | undefined;
+        glob?: string | undefined;
         includeHidden?: boolean | undefined;
         limit?: number | undefined;
         resultType?: 'file' | 'folder' | undefined;

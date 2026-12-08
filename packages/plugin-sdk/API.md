@@ -2518,6 +2518,7 @@
 | `./machine-provisioners` | `MACHINE_PROVISIONER_DIMENSIONS_V1` | value | any |
 | `./machine-provisioners` | `MACHINE_PROVISIONER_NATIVE_STDERR_MAX_LENGTH_V1` | value | any |
 | `./machine-provisioners` | `MACHINE_PROVISIONER_SIZE_DIMENSIONS_V1` | value | any |
+| `./machine-provisioners` | `MANAGED_PREPARED_INPUT_UNAVAILABLE_V1` | value | any |
 | `./machine-provisioners` | `MachineProvisionerAcquireResultV1` | type | any |
 | `./machine-provisioners` | `MachineProvisionerAcquireResultV1Schema` | value | any |
 | `./machine-provisioners` | `MachineProvisionerApiKeyAccountDefinition` | type | any |
