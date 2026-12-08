@@ -120,22 +120,27 @@ async function branches(input: Scope, context: Context) {
   if (!Array.isArray(response)) return failure('provider_response_invalid');
   return response.map(value => branch(value, projectRef));
 }
-async function options(input: Scope & Operands<'provision-options'>, context: Context) {
+async function availableRegions(input: Scope & Pick<Operands<'provision-options'>, 'desiredInstanceSize' | 'continent'>, context: Context) {
   const organization = account(input);
   const query = new URLSearchParams({ organization_slug: organization });
   if (input.desiredInstanceSize) query.set('desired_instance_size', input.desiredInstanceSize);
   if (input.continent) query.set('continent', input.continent);
-  const [available, entitlementResult] = await Promise.all([
-    request(context, `/v1/projects/available-regions?${query}`), request(context, `/v1/organizations/${encode(organization)}/entitlements`),
-  ]);
+  const available = await request(context, `/v1/projects/available-regions?${query}`);
   if (!object(available) || !object(available.all) || !Array.isArray(available.all.smartGroup)
-    || !Array.isArray(available.all.specific) || !object(entitlementResult) || !Array.isArray(entitlementResult.entitlements)) return failure('provider_response_invalid');
-  const regions = [...available.all.smartGroup, ...available.all.specific].map(value => {
+    || !Array.isArray(available.all.specific)) return failure('provider_response_invalid');
+  return [...available.all.smartGroup, ...available.all.specific].map(value => {
     if (!object(value) || !text(value.code) || !text(value.name) || !['specific', 'smartGroup'].includes(String(value.type))
       || value.type === 'specific' && !text(value.provider)) return failure('provider_response_invalid');
     return { code: value.code, name: value.name, type: String(value.type), ...(text(value.provider) ? { provider: value.provider } : {}),
       ...(text(value.status) ? { status: value.status } : {}) };
   });
+}
+async function options(input: Scope & Operands<'provision-options'>, context: Context) {
+  const organization = account(input);
+  const [regions, entitlementResult] = await Promise.all([
+    availableRegions(input, context), request(context, `/v1/organizations/${encode(organization)}/entitlements`),
+  ]);
+  if (!object(entitlementResult) || !Array.isArray(entitlementResult.entitlements)) return failure('provider_response_invalid');
   // Subscription is fixed by the organization. Entitlements are not a price
   // quote and their open provider payload is never copied into Action output.
   return { organizationSlug: organization, regions, subscription: 'organization', price: 'unknown',
@@ -143,8 +148,8 @@ async function options(input: Scope & Operands<'provision-options'>, context: Co
 }
 async function provision(input: Scope & Operands<'projects-provision'>, context: Context): Promise<JsonValue> {
   const organization = account(input);
-  const current = await options(input, context);
-  if (!current.regions.some(value => value.type === input.regionSelection.type && value.code === input.regionSelection.code && value.status !== 'unavailable')) return failure('deployment_conflict');
+  const regions = await availableRegions(input, context);
+  if (!regions.some(value => value.type === input.regionSelection.type && value.code === input.regionSelection.code && value.status !== 'unavailable')) return failure('deployment_conflict');
   const password = await readPassword(input.password, context);
   if (!password) return { status: 'unavailable', code: 'database_password_required' };
   let response: unknown;

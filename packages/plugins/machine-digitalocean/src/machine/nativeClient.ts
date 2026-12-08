@@ -215,23 +215,33 @@ export function createDigitalOceanNativeClient(options: { token: string; fetch?:
       if (observed.kind !== 'absent') return { kind: 'incomplete', resource, remainingVolumeIds: resource.ownedVolumeIds, dropletAbsent: false,
         ...(observed.kind === 'unavailable' ? { reason: observed.reason } : {}),
         ...(observed.kind === 'unavailable' && observed.nativeCause ? { nativeCause: observed.nativeCause } : {}) } as const;
+      const volumeResults = await Promise.all(resource.ownedVolumeIds.map(async (id) => {
+        if (continuing) {
+          const current = await request(`/volumes/${encodeURIComponent(id)}`, 'GET', undefined, true);
+          if (current.kind === 'unavailable') return { id, remaining: true as const, reason: current.reason, nativeCause: current.nativeCause };
+          if (current.status === 404) return { id, remaining: false as const };
+        }
+        const volume = await request(`/volumes/${encodeURIComponent(id)}`, 'DELETE', undefined, true);
+        if (volume.kind === 'unavailable') return { id, remaining: true as const, reason: volume.reason, nativeCause: volume.nativeCause };
+        if (volume.status === 404) return { id, remaining: false as const };
+        const absent = await request(`/volumes/${encodeURIComponent(id)}`, 'GET', undefined, true);
+        if (absent.kind !== 'response' || absent.status !== 404) {
+          return {
+            id,
+            remaining: true as const,
+            ...(absent.kind === 'unavailable' ? { reason: absent.reason, nativeCause: absent.nativeCause } : {}),
+          };
+        }
+        return { id, remaining: false as const };
+      }));
       const remainingVolumeIds: string[] = [];
       let nativeCause: MachineProvisionerNativeCauseV1 | undefined;
       let reason: string | undefined;
-      for (const id of resource.ownedVolumeIds) {
-        if (continuing) {
-          const current = await request(`/volumes/${encodeURIComponent(id)}`, 'GET', undefined, true);
-          if (current.kind === 'unavailable') { reason ??= current.reason; nativeCause ??= current.nativeCause; remainingVolumeIds.push(id); continue; }
-          if (current.status === 404) continue;
-        }
-        const volume = await request(`/volumes/${encodeURIComponent(id)}`, 'DELETE', undefined, true);
-        if (volume.kind === 'unavailable') { reason ??= volume.reason; nativeCause ??= volume.nativeCause; remainingVolumeIds.push(id); continue; }
-        if (volume.status === 404) continue;
-        const absent = await request(`/volumes/${encodeURIComponent(id)}`, 'GET', undefined, true);
-        if (absent.kind !== 'response' || absent.status !== 404) {
-          if (absent.kind === 'unavailable') { reason ??= absent.reason; nativeCause ??= absent.nativeCause; }
-          remainingVolumeIds.push(id);
-        }
+      for (const entry of volumeResults) {
+        if (!entry.remaining) continue;
+        reason ??= entry.reason;
+        nativeCause ??= entry.nativeCause;
+        remainingVolumeIds.push(entry.id);
       }
       return remainingVolumeIds.length ? { kind: 'incomplete' as const, resource, remainingVolumeIds, dropletAbsent: true,
         ...(reason ? { reason } : {}),
