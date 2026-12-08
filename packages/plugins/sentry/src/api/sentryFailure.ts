@@ -21,6 +21,7 @@ import {
 import { readSentryRateLimitSnapshot, resolveSentryRetryNotBeforeMs } from './sentryRateLimit.js';
 
 export type SentrySettledResponseV1 = Readonly<{
+  requestId?: string;
   status: number;
   headers: Readonly<Record<string, string>>;
   bodyText: string;
@@ -53,6 +54,12 @@ function isInvalidSearchQueryBody(bodyText: string): boolean {
 }
 
 export function classifySentryFailure(input: SentryFailureInputV1): SentryFailureV1 {
+  const failure = classifyFailure(input);
+  return input.kind !== 'status' || input.response.requestId === undefined ? failure
+    : Object.freeze({ ...failure, requestId: input.response.requestId });
+}
+
+function classifyFailure(input: SentryFailureInputV1): SentryFailureV1 {
   switch (input.kind) {
     case 'transport':
       return Object.freeze({

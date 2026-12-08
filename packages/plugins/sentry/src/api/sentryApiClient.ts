@@ -10,7 +10,7 @@
  */
 
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-export type SentrySourceContext = Pick<PluginAccountActionContext, 'signal'> & Readonly<{
+export type SentrySourceContext = Pick<PluginAccountActionContext, 'signal' | 'requestId'> & Readonly<{
     services: Pick<PluginAccountActionContext['services'], 'http' | 'connectedAccounts'>;
 }>;
 import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -38,6 +38,7 @@ export type SentryIssueUpdateV1 =
   | Readonly<{ assignedTo: `user:${string}` | `team:${string}` | null }>;
 
 export type SentryApiResponseV1 = Readonly<{
+  requestId?: string;
   status: number;
   headers: Readonly<Record<string, string>>;
   bodyText: string;
@@ -81,10 +82,6 @@ export type SentryApiClientInputV1 = Readonly<{
  */
 const FORBIDDEN_QUERY_PARAMETERS = Object.freeze(['llmFormat']);
 
-function failed(failure: SentryFailureV1): SentryApiOutcomeV1 {
-  return Object.freeze({ kind: 'failed' as const, failure });
-}
-
 function isAbortError(error: unknown): boolean {
   return error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError');
 }
@@ -119,6 +116,10 @@ export async function createSentryApiClient(
   context: SentrySourceContext,
   input: SentryApiClientInputV1,
 ): Promise<SentryApiClientV1> {
+  function failed(failure: SentryFailureV1): SentryApiOutcomeV1 {
+    return Object.freeze({ kind: 'failed', failure: context.requestId === undefined || failure.requestId !== undefined
+      ? failure : Object.freeze({ ...failure, requestId: context.requestId }) });
+  }
   const { origin } = input.deployment;
   const signal = input.signal ?? context.signal;
   let authorization: string | SentryFailureV1 | undefined;
@@ -152,6 +153,7 @@ export async function createSentryApiClient(
     const outcome = await materializeTriageSourceAuthorizationV1({
       connectedAccounts: context.services.connectedAccounts,
       purpose: SENTRY_CONNECTED_ACCOUNT_PURPOSE,
+      ...(context.requestId === undefined ? {} : { requestId: context.requestId }),
       account: input.account,
       origin,
       signal,
@@ -227,6 +229,7 @@ export async function createSentryApiClient(
       return Object.freeze({
         kind: 'response' as const,
         response: Object.freeze({
+          ...(context.requestId === undefined ? {} : { requestId: context.requestId }),
           status: response.status,
           headers: response.headers,
           bodyText: new TextDecoder().decode(response.body),

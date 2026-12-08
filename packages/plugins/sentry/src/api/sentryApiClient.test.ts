@@ -4,6 +4,7 @@ import issuesListPage1 from '../fixtures/issuesListPage1.json' with { type: 'jso
 import issuesListRateLimited from '../fixtures/issuesListRateLimited.json' with { type: 'json' };
 
 import { SENTRY_CONNECTED_ACCOUNT_PURPOSE, SENTRY_SELF_HOSTED_UNSUPPORTED_CODES } from '../sentryContracts.js';
+import { decodeSentryResponse } from './sentryResponse.js';
 import { createSentryApiClient } from './sentryApiClient.js';
 import { toTriageFailure } from '../source/observation.js';
 
@@ -22,6 +23,7 @@ function createContext(overrides: Readonly<{
   materialize?: ReturnType<typeof vi.fn>;
   request?: ReturnType<typeof vi.fn>;
   signal?: AbortSignal;
+  requestId?: string;
 }> = {}) {
   const materialize = overrides.materialize ?? vi.fn(async () => ({
     kind: 'httpHeaders' as const,
@@ -52,6 +54,7 @@ async function createClient(overrides: Parameters<typeof createContext>[0] = {})
   const client = await createSentryApiClient({
     // The client consumes only the two host services it needs.
     signal: harness.context.signal,
+    ...(overrides.requestId === undefined ? {} : { requestId: overrides.requestId }),
     services: harness.context.services,
   } as never, {
     account: ACCOUNT as never,
@@ -75,7 +78,7 @@ describe('createSentryApiClient', () => {
     expect(result.kind).toBe('failed');
     if (result.kind !== 'failed') throw new Error('Expected refused request');
     expect(toTriageFailure(result.failure)).toEqual({
-      class: classification, code, detail: 'Happier Request ID: sentry-host-refusal',
+      class: classification, code, detail: 'Happier Request ID: sentry-host-refusal', requestId: 'sentry-host-refusal',
     });
     expect(request).not.toHaveBeenCalled();
   });
@@ -177,8 +180,9 @@ describe('createSentryApiClient', () => {
     expect(request).not.toHaveBeenCalled();
   });
 
-  it('classifies a 429 into the typed rate-limit failure with the response deadline', async () => {
+  it('classifies a 429 with the originating request identity through the typed source projection', async () => {
     const { client } = await createClient({
+      requestId: 'originating-sentry-read',
       request: vi.fn(async () => ({
         status: issuesListRateLimited.status,
         finalUrl: issuesListRateLimited.request.url,
@@ -195,6 +199,8 @@ describe('createSentryApiClient', () => {
     expect(outcome.kind).toBe('response');
     if (outcome.kind !== 'response') return;
     expect(outcome.response.status).toBe(429);
+    const decoded = decodeSentryResponse(outcome.response, 'issuesList', 1_786_000_000_000);
+    expect(decoded).toMatchObject({ ok: false, failure: { requestId: 'originating-sentry-read' } });
   });
 
   it('reports a transport throw as a transient failure without echoing its message', async () => {

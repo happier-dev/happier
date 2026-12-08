@@ -14,6 +14,7 @@ export function decodeSentryResponse(
   try {
     return { ok: true, body: JSON.parse(response.bodyText) as unknown };
   } catch {
-    return { ok: false, failure: classifySentryFailure({ kind: 'unparseable', operation }) };
+    return { ok: false, failure: { ...classifySentryFailure({ kind: 'unparseable', operation }),
+      ...(response.requestId === undefined ? {} : { requestId: response.requestId }) } };
   }
 }
