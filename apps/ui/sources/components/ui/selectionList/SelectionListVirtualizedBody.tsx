@@ -10,7 +10,7 @@
  */
 
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
@@ -93,6 +93,17 @@ const styles = StyleSheet.create(() => ({
         flexDirection: 'column',
     },
 }));
+
+/**
+ * The declared `maxHeight` as the virtualized body's viewport. On web it is a ceiling: the list's own spacer
+ * gives the host its content height, so a short list (a two-choice machine picker) ends at its last row and a
+ * long one stops at the cap and scrolls. Native keeps the cap as the height: its popovers already size to the
+ * measured rows (`measuredToMaxHeight`), and a content-sized host is unproven under Yoga.
+ */
+function resolveVirtualizedViewportStyle(viewportHeight: number | undefined): ViewStyle | null {
+    if (viewportHeight === undefined) return null;
+    return Platform.OS === 'web' ? { height: 'auto', maxHeight: viewportHeight } : { height: viewportHeight };
+}
 
 /**
  * RV-9 / FRESH-3 — Flat-row representation of the render plan consumed by
@@ -917,7 +928,7 @@ function SelectionListBodyFlattenedVirtualized(props: SelectionListBodyVirtualiz
     return (
         <View
             testID={measureMode ? undefined : selectionListTestId(props.rootTestID, 'body')}
-            style={[styles.body, styles.virtualizedHost, props.viewportHeight === undefined ? null : { height: props.viewportHeight }]}
+            style={[styles.body, styles.virtualizedHost, resolveVirtualizedViewportStyle(props.viewportHeight)]}
             {...(measureMode || props.listboxAria === null
                 ? {}
                 : (props.listboxAria as unknown as Record<string, never>))}
@@ -1110,7 +1121,7 @@ function SelectionListBodyDirectVirtualizedSource(props: SelectionListBodyVirtua
     return (
         <View
             testID={measureMode ? undefined : selectionListTestId(props.rootTestID, 'body')}
-            style={[styles.body, styles.virtualizedHost, props.viewportHeight === undefined ? null : { height: props.viewportHeight }]}
+            style={[styles.body, styles.virtualizedHost, resolveVirtualizedViewportStyle(props.viewportHeight)]}
             {...(measureMode || props.listboxAria === null
                 ? {}
                 : (props.listboxAria as unknown as Record<string, never>))}
