@@ -401,6 +401,21 @@ happier --server-url https://api.company.example --webapp-url https://app.compan
   `happier auth logout`.
 </Callout>
 
+## Machine inventory
+
+Development builds with `happier machine list` show the machines registered to
+your account on the selected server, including offline machines. Sign in to that
+server before listing its machines.
+
+```bash
+happier machine list
+happier machine list --server company --json
+```
+
+`--server` selects a profile for this invocation. JSON mode emits a single
+`machine_list` result containing each machine's ID, online status, and server.
+An unreachable server returns an error.
+
 ## Daemon (background mode)
 
 For always-on background sessions, remote control, and headless servers, see [Daemon](/apps/daemon).

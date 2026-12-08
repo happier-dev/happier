@@ -2,6 +2,10 @@ import { reloadConfiguration, configuration } from '@/configuration';
 import { addServerProfile, getServerProfile, useServerProfile } from '@/server/serverProfiles';
 import { deriveServerIdFromUrl } from '@/server/serverId';
 
+function invalidSelectionArguments(message: string) {
+  return Object.assign(new Error(message), { code: 'invalid_arguments' as const });
+}
+
 function takeFlagValue(args: string[], name: string): { value: string | null; rest: string[] } {
   const rest: string[] = [];
   let value: string | null = null;
@@ -11,7 +15,7 @@ function takeFlagValue(args: string[], name: string): { value: string | null; re
     if (a === name) {
       const next = String(args[i + 1] ?? '');
       if (!next || next.startsWith('--')) {
-        throw new Error(`Missing value for ${name}`);
+        throw invalidSelectionArguments(`Missing value for ${name}`);
       }
       value = next;
       i += 1;
@@ -19,7 +23,7 @@ function takeFlagValue(args: string[], name: string): { value: string | null; re
     }
     if (a.startsWith(`${name}=`)) {
       const v = a.slice(`${name}=`.length);
-      if (!v) throw new Error(`Missing value for ${name}`);
+      if (!v) throw invalidSelectionArguments(`Missing value for ${name}`);
       value = v;
       continue;
     }
@@ -68,13 +72,13 @@ function takePrefixFlagValue(args: string[], name: string): { value: string | nu
   if (a0 === name) {
     const next = String(args[1] ?? '');
     if (!next || next.startsWith('--')) {
-      throw new Error(`Missing value for ${name}`);
+      throw invalidSelectionArguments(`Missing value for ${name}`);
     }
     return { value: next, consumed: 2 };
   }
   if (a0.startsWith(`${name}=`)) {
     const v = a0.slice(`${name}=`.length);
-    if (!v) throw new Error(`Missing value for ${name}`);
+    if (!v) throw invalidSelectionArguments(`Missing value for ${name}`);
     return { value: v, consumed: 1 };
   }
   return { value: null, consumed: 0 };
@@ -141,13 +145,13 @@ export async function applyEphemeralServerSelectionFromPrefixArgs(argsRaw: strin
   }
 
   if (server && serverUrl) {
-    throw new Error('Cannot use --server and --server-url together');
+    throw invalidSelectionArguments('Cannot use --server and --server-url together');
   }
   if (server && localServerUrl) {
-    throw new Error('Cannot use --server and --local-server-url together');
+    throw invalidSelectionArguments('Cannot use --server and --local-server-url together');
   }
   if (webappUrl && !serverUrl) {
-    throw new Error('Cannot use --webapp-url without --server-url');
+    throw invalidSelectionArguments('Cannot use --webapp-url without --server-url');
   }
 
   // Compatibility: legacy `--public-server-url` (canonical) + legacy `--server-url` (local).
@@ -213,7 +217,7 @@ export async function applyEphemeralServerSelectionFromPrefixArgs(argsRaw: strin
     return args.slice(i);
   }
 
-  throw new Error('Cannot use --local-server-url without --server-url');
+  throw invalidSelectionArguments('Cannot use --local-server-url without --server-url');
 }
 
 /**
@@ -247,11 +251,11 @@ export async function applyServerSelectionFromArgs(argsRaw: string[]): Promise<s
   args = noPersist.rest;
 
   if (server.value && (serverUrl.value || publicServerUrl.value)) {
-    throw new Error('Cannot use --server and --server-url together');
+    throw invalidSelectionArguments('Cannot use --server and --server-url together');
   }
 
   if (server.value && localServerUrl.value) {
-    throw new Error('Cannot use --server and --local-server-url together');
+    throw invalidSelectionArguments('Cannot use --server and --local-server-url together');
   }
 
   const selectedServerUrl = publicServerUrl.value ?? serverUrl.value;
@@ -260,14 +264,14 @@ export async function applyServerSelectionFromArgs(argsRaw: string[]): Promise<s
     : localServerUrl.value;
 
   if (webappUrl.value && !selectedServerUrl) {
-    throw new Error('Cannot use --webapp-url without --server-url');
+    throw invalidSelectionArguments('Cannot use --webapp-url without --server-url');
   }
   if (selectedLocalServerUrl && !selectedServerUrl) {
-    throw new Error('Cannot use --local-server-url without --server-url');
+    throw invalidSelectionArguments('Cannot use --local-server-url without --server-url');
   }
 
   if (persist.present && noPersist.present) {
-    throw new Error('Cannot use --persist and --no-persist together');
+    throw invalidSelectionArguments('Cannot use --persist and --no-persist together');
   }
 
   const shouldPersistProfileSelection = noPersist.present ? false : true;
