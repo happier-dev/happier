@@ -239,6 +239,10 @@ async function context(respond: Parameters<typeof serveAccountHomes>[0]['route']
               if (!cancelled) controller.enqueue(encoder.encode(JSON.stringify({ index, kind, value }) + '\n'));
             };
             void Promise.all(queries.map(async (query, index) => {
+              if (!('source' in query || 'recordId' in query)) {
+                send(index, 'read_failed', undefined);
+                return;
+              }
               let recordId: string;
               if ('source' in query) {
                 const resolved = await read('/v4/connect/qualified/provider-account-usage/sources/resolve', 'source', query.source);

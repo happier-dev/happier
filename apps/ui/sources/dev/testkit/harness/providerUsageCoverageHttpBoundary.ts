@@ -10,8 +10,8 @@ import {
 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { ServedHomeRequest } from './actionHomesHttpHarness';
 
-type FrameValue<K extends ProviderAccountUsageDaySummaryBatchFrameV1['kind']> =
-    Extract<ProviderAccountUsageDaySummaryBatchFrameV1, { kind: K }>['value'];
+type ValuedFrame = Extract<ProviderAccountUsageDaySummaryBatchFrameV1, { value: unknown }>;
+type FrameValue<K extends ValuedFrame['kind']> = Extract<ValuedFrame, { kind: K }>['value'];
 type CoverageQuery = Extract<ProviderAccountUsageDaySummaryBatchQueryV1, { source: unknown } | { recordId: string }>;
 type RecordBody = Extract<FrameValue<'record'>, { status: 'resolved' }>['body'];
 type RecordRead = RecordBody | 'read_failed' | null;

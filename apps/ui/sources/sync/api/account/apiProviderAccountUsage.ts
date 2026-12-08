@@ -256,7 +256,8 @@ export async function getProviderAccountUsageQuota(credentials: AuthCredentials,
     let current = resolution && recordJson !== null
         ? openProviderAccountUsageRecordV4({ recordId: resolution.recordId, enteredMonthlyPrice, accountMode, material, record: recordJson })
         : retainedCurrent;
-    if (current && resolution?.providerAccountId !== undefined && current.recordKey.accountSubjectId !== resolution.providerAccountId) {
+    if (current && resolution && 'providerAccountId' in resolution
+        && current.recordKey.accountSubjectId !== resolution.providerAccountId) {
         throw new ProviderAccountUsageReadErrorV1('provider_account_usage_identity_mismatch');
     }
     const projectedRecordId = resolution?.recordId ?? retainedCurrent?.recordId;

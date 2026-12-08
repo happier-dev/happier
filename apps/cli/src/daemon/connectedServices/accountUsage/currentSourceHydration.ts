@@ -2,7 +2,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { createProtocolStoredReadSchema } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { ConnectedServiceUsageSourceV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
-import { QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountProfileV4Schema, QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { isOwnedQualifiedConnectedAccountGroupMemberV4, QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountProfileV4Schema, QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { QualifiedConnectedServiceUsageSourceV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { ConnectedServiceUsageSourceV1, ProviderAccountUsageRecordId, QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4, QualifiedConnectedAccountRef, QualifiedConnectedAccountServiceRef, QualifiedConnectedServiceUsageSourceV4 } from '@happier-dev/protocol';
 
@@ -140,7 +140,7 @@ function buildCurrentSources(input: Readonly<{
       throw new Error('Qualified connected-account group inventory returned a mismatched service');
     }
     for (const member of group.members) {
-      if (!member.enabled) continue;
+      if (!member.enabled || !isOwnedQualifiedConnectedAccountGroupMemberV4(member)) continue;
       sources.push(QualifiedConnectedServiceUsageSourceV4Schema.parse({
         ref: {
           service: qualifiedService,

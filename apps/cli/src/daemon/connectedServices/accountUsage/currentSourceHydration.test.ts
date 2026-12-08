@@ -250,7 +250,7 @@ describe('hydrateProviderAccountUsageStoreFromConnectedServiceInventory', () => 
     }
   });
 
-  it('uses the V4 account/group inventory and source-record owner through both atomic passes', async () => {
+  it('hydrates owned sources in a mixed pool through both atomic passes', async () => {
     const snapshot = createSnapshot();
     const accountSource: QualifiedConnectedServiceUsageSourceV4 = {
       ref: { service: qualifiedService, accountId: 'work' },
@@ -267,8 +267,21 @@ describe('hydrateProviderAccountUsageStoreFromConnectedServiceInventory', () => 
       accounts: [{ ...createProfile(), retiredProfileField: true,
         ref: { ...createProfile().ref, retiredRefField: true } }],
     }));
-    const listGroups = vi.fn(async () => ({ groups: [{ ...createGroup(), retiredGroupField: true,
-      members: createGroup().members.map(member => ({ ...member, retiredMemberField: true })) }] }));
+    const listGroups = vi.fn(async () => {
+      const group = createGroup();
+      const borrowedMember: QualifiedConnectedAccountGroupV4['members'][number] = {
+        v: 1,
+        memberKey: 'work',
+        teamCredential: { teamId: 'upstream-team', resourceId: 'upstream-share' },
+        priority: 2,
+        enabled: true,
+        state: {},
+        createdAt: 1,
+        updatedAt: 1,
+      };
+      return { groups: [{ ...group, retiredGroupField: true,
+        members: [...group.members, borrowedMember].map(member => ({ ...member, retiredMemberField: true })) }] };
+    });
     const resolveSource = vi.fn(async ({ source }: { source: typeof accountSource | typeof groupSource }) => ({
       source: { ...source, retiredSourceField: true, ref: { ...source.ref, retiredRefField: true } },
       recordId: snapshot.recordId,
