@@ -1,4 +1,5 @@
 import type { Fastify } from "@/app/api/types";
+import { createServerAuthPurposeKeyReader, readLegacyServerMasterSecret } from '@/modules/serverKeyring';
 import { scopedLocalServiceViewerTokenCookie } from '@/app/local/services/viewerCookie';
 import { eventRouter } from '@/app/events/connectionEventRouter';
 import { publishLocalServicePublicPreviewChange } from '@/app/local/services/public/changes';
@@ -136,20 +137,21 @@ function resolveLocalServicePublicDnsTlsValid(env: NodeJS.ProcessEnv): boolean {
     }).ok;
 }
 
+const readPreviewSigningKeys = createServerAuthPurposeKeyReader('local-service-private-preview');
+const readPublicSigningKeys = createServerAuthPurposeKeyReader('local-service-public-preview');
+
 function resolvePreviewTokenSecret(env: NodeJS.ProcessEnv): string | null {
     return firstNonEmpty(
         env.HAPPIER_LOCAL_SERVICES_PREVIEW_TOKEN_SECRET,
         env.HAPPIER_LOCAL_SERVICES_TOKEN_SECRET,
-        env.HANDY_MASTER_SECRET,
-    );
+    ) ?? readPreviewSigningKeys(env)?.active.toString('base64url') ?? readLegacyServerMasterSecret(env) ?? null;
 }
 
 function resolvePublicTokenSecret(env: NodeJS.ProcessEnv): string | null {
     return firstNonEmpty(
         env.HAPPIER_LOCAL_SERVICES_PUBLIC_PREVIEW_TOKEN_SECRET,
         env.HAPPIER_LOCAL_SERVICES_TOKEN_SECRET,
-        env.HANDY_MASTER_SECRET,
-    );
+    ) ?? readPublicSigningKeys(env)?.active.toString('base64url') ?? readLegacyServerMasterSecret(env) ?? null;
 }
 
 export function createLocalServiceRouteRuntimes(env: NodeJS.ProcessEnv): LocalServiceRouteRuntimes {

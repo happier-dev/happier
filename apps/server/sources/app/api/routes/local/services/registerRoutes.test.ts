@@ -242,6 +242,30 @@ async function exchangePreviewTokenForCookie(input: Readonly<{
 }
 
 describe("local service API route composition", () => {
+    it('issues private and public links on a Home configured with only the auth keyring', async () => {
+        const { createLocalServiceRouteRuntimes } = await import('./registerRoutes');
+        const runtimes = createLocalServiceRouteRuntimes({
+            HAPPIER_SERVER_AUTH_KEYRING: JSON.stringify({ active: { id: 'test-key', secret: 'auth-keyring-secret' } }),
+            HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
+            [FEATURE_ENV_KEYS.localServicesPreviewHostOriginDomain]: 'preview.other.test',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: '1',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: '1',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: 'secret_link',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: '60000',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__DNS_TLS_REQUIRED: '0',
+            [FEATURE_ENV_KEYS.localServicesPublicPreviewAllowTestAuditSink]: '1',
+            [FEATURE_ENV_KEYS.localServicesPublicPreviewRateLimitProfileIds]: 'default',
+            [FEATURE_ENV_KEYS.localServicesPublicPreviewAllowTestRateLimitChecker]: '1',
+        });
+        expect(runtimes.preview.registerPreview({ resource: preview, accountId: 'user_1' })).toMatchObject({
+            ok: true, accessUrl: expect.stringContaining('https://preview-1.preview.other.test/'),
+        });
+        expect(runtimes.public.createExposure({ preview, requestedMode: 'secret_link', requestedTtlMs: 60_000,
+            actorId: 'user_1', sessionAuthorized: true, dnsTlsValid: true, rateLimitProfileId: 'default' })).toMatchObject({
+            ok: true,
+        });
+    });
+
     it('keeps raw local-service public and private links isolated despite stored-content subpath opt-in', async () => {
         const mod = await loadLocalServiceRoutesModule();
         if (!mod) throw new Error('Local-service route owner unavailable');

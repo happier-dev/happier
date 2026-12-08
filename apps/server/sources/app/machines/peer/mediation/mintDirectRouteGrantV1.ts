@@ -9,6 +9,7 @@ import { type AuthorizedPeerEndpointRouteKindV1 } from '@happier-dev/protocol/ma
 import { type PeerFlowKindV1 } from '@happier-dev/protocol/machines/peer/mediation/flowKind';
 
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
+import { createServerAuthPurposeKeyReader, readLegacyServerMasterSecret } from "@/modules/serverKeyring";
 import {
     createEd25519PublicKeyId,
     createEd25519SigningKeyPairFromSeed,
@@ -16,13 +17,15 @@ import {
 } from "@/app/crypto/derivedEd25519SigningKey";
 
 const PEER_MEDIATION_ROUTE_GRANT_SIGNING_DOMAIN = "happier.machine-route-grant.v1";
+const readPurposeKeys = createServerAuthPurposeKeyReader(PEER_MEDIATION_ROUTE_GRANT_SIGNING_DOMAIN);
 
-type MemoizedMasterSecretSigningConfig = Readonly<{
-    masterSecret: string;
+type SigningKeyCapability = Readonly<{
     keyId: string;
-    secretKey: Uint8Array;
-    publicKeyBase64Url: string;
+    publicKey: string;
+    expiresAt: number | null;
 }>;
+
+type SigningConfig = Extract<PeerMediationGrantSigningConfig, { ok: true }>;
 
 type MemoizedExplicitSigningKey = Readonly<{
     privateKey: string;
@@ -31,7 +34,11 @@ type MemoizedExplicitSigningKey = Readonly<{
 }>;
 
 // Single-entry caches keyed by exact secret material so rotated secrets are dropped immediately.
-let memoizedMasterSecretSigningConfig: MemoizedMasterSecretSigningConfig | null = null;
+let memoizedDerivedSigningConfig: Readonly<{
+    ring: ReturnType<typeof readPurposeKeys>;
+    legacy: string | undefined;
+    signing: SigningConfig;
+}> | undefined;
 let memoizedExplicitSigningKey: MemoizedExplicitSigningKey | null = null;
 
 export type PeerMediationGrantSigningConfig =
@@ -39,11 +46,8 @@ export type PeerMediationGrantSigningConfig =
         ok: true;
         keyId: string;
         secretKey: Uint8Array;
-        capability: Readonly<{
-            keyId: string;
-            publicKey: string;
-            expiresAt: number | null;
-        }>;
+        capability: SigningKeyCapability;
+        retainedCapabilities?: readonly SigningKeyCapability[];
     }>
     | Readonly<{
         ok: false;
@@ -152,6 +156,43 @@ function parseOptionalPositiveInt(raw: string | undefined):
     return { ok: true, value: parsed };
 }
 
+function deriveGrantSigner(seed: Uint8Array) {
+    const keyPair = createEd25519SigningKeyPairFromSeed(seed);
+    const capability = {
+        keyId: createEd25519PublicKeyId(keyPair.publicKey),
+        publicKey: toBase64Url(keyPair.publicKey),
+        expiresAt: null,
+    };
+    return { secretKey: keyPair.secretKey, capability };
+}
+
+function readDerivedSigningConfig(env: NodeJS.ProcessEnv): SigningConfig | undefined {
+    const ring = readPurposeKeys(env);
+    const legacy = readLegacyServerMasterSecret(env);
+    if (!ring && !legacy) {
+        memoizedDerivedSigningConfig = undefined;
+        return undefined;
+    }
+    if (memoizedDerivedSigningConfig && memoizedDerivedSigningConfig.ring === ring && memoizedDerivedSigningConfig.legacy === legacy) {
+        return memoizedDerivedSigningConfig.signing;
+    }
+    const legacySeed = legacy && deriveEd25519SigningSeed(legacy, PEER_MEDIATION_ROUTE_GRANT_SIGNING_DOMAIN);
+    const activeSeed = ring?.active || legacySeed;
+    if (!activeSeed) return undefined;
+    const { secretKey, capability } = deriveGrantSigner(activeSeed);
+    const retained = new Map<string, SigningKeyCapability>();
+    for (const seed of [...(ring?.previous ?? []), ...(ring && legacySeed ? [legacySeed] : [])]) {
+        const previous = deriveGrantSigner(seed).capability;
+        if (previous.keyId !== capability.keyId) retained.set(previous.keyId, previous);
+    }
+    const signing: SigningConfig = {
+        ok: true, keyId: capability.keyId, secretKey, capability,
+        ...(retained.size > 0 ? { retainedCapabilities: [...retained.values()] } : {}),
+    };
+    memoizedDerivedSigningConfig = { ring, legacy, signing };
+    return signing;
+}
+
 export function resolvePeerMediationGrantSigningConfig(
     env: NodeJS.ProcessEnv,
     nowMs: number = Date.now(),
@@ -164,35 +205,10 @@ export function resolvePeerMediationGrantSigningConfig(
     ];
     if (explicitFields.every((value) => value === undefined)) {
         memoizedExplicitSigningKey = null;
-        const masterSecret = (env.HANDY_MASTER_SECRET ?? "").trim();
-        if (masterSecret) {
-            let resolved = memoizedMasterSecretSigningConfig;
-            if (!resolved || resolved.masterSecret !== masterSecret) {
-                const keyPair = createEd25519SigningKeyPairFromSeed(
-                    deriveEd25519SigningSeed(masterSecret, PEER_MEDIATION_ROUTE_GRANT_SIGNING_DOMAIN),
-                );
-                resolved = {
-                    masterSecret,
-                    keyId: createEd25519PublicKeyId(keyPair.publicKey),
-                    secretKey: keyPair.secretKey,
-                    publicKeyBase64Url: toBase64Url(keyPair.publicKey),
-                };
-                memoizedMasterSecretSigningConfig = resolved;
-            }
-            return {
-                ok: true,
-                keyId: resolved.keyId,
-                secretKey: new Uint8Array(resolved.secretKey),
-                capability: {
-                    keyId: resolved.keyId,
-                    publicKey: resolved.publicKeyBase64Url,
-                    expiresAt: null,
-                },
-            };
-        }
-        memoizedMasterSecretSigningConfig = null;
+        const signing = readDerivedSigningConfig(env);
+        if (signing) return { ...signing, secretKey: new Uint8Array(signing.secretKey) };
     } else {
-        memoizedMasterSecretSigningConfig = null;
+        memoizedDerivedSigningConfig = undefined;
     }
 
     const keyId = env[FEATURE_ENV_KEYS.peerMediationRouteGrantSigningKeyId]?.trim() ?? "";

@@ -13,6 +13,7 @@ import {
     resolvePeerMediationGrantSigningConfig,
 } from "./mintDirectRouteGrantV1";
 import { resolveAccountDirectorySigningKeyPair } from "@/app/accountDirectory/accountDirectorySigner";
+import { readPeerMediationFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 
 function toBase64Url(bytes: Uint8Array): string {
     return Buffer.from(bytes).toString("base64url");
@@ -431,6 +432,22 @@ describe("mintDirectRouteGrantV1", () => {
         } as NodeJS.ProcessEnv).publicKey;
 
         expect(routeGrantPublicKey).not.toEqual(accountDirectoryPublicKey);
+    });
+
+    it("issues with the active key and still advertises trust roots for pre-rotation grants", () => {
+        const previous = { id: 'previous', secret: 'older-peer-signing-secret' };
+        const active = { id: 'active', secret: 'current-peer-signing-secret' };
+        const legacyEnv = { HANDY_MASTER_SECRET: 'legacy-peer-signing-secret' };
+        const previousEnv = { ...legacyEnv, HAPPIER_SERVER_AUTH_KEYRING: JSON.stringify({ active: previous }) };
+        const currentEnv = { ...legacyEnv, HAPPIER_SERVER_AUTH_KEYRING: JSON.stringify({ active, previous: [previous] }) };
+        const legacy = resolvePeerMediationGrantSigningConfig(legacyEnv);
+        const older = resolvePeerMediationGrantSigningConfig(previousEnv);
+        const current = resolvePeerMediationGrantSigningConfig(currentEnv);
+        if (!legacy.ok || !older.ok || !current.ok) throw new Error('Expected peer signing keys');
+        expect(new Set([current.keyId, older.keyId, legacy.keyId]).size).toBe(3);
+        expect(readPeerMediationFeatureEnv(currentEnv).grantSigningKeys).toEqual([
+            current.capability, older.capability, legacy.capability,
+        ]);
     });
 
     it("keeps explicit route-grant signing config authoritative over a generic Home's master secret", () => {
