@@ -1,4 +1,5 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { logger } from '@/ui/logger';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { createPlatformFailureEnrollmentForHost } from './platformFailureEnrollment';
@@ -283,3 +284,102 @@ it.each([
         expect(authored).toEqual([0, 1].map(() => ({ kind: 'checkpointedPull', watcherMaterializationRef: fixture.caller })));
     } finally { await app.close(); }
 });
+
+it.each(['enrolled', 'refused'] as const)(
+    'preserves the %s observer outcome and reports lease-release cleanup failure beside it',
+    async outcome => {
+        const fixture = createPlatformFailureNoticeFixture(true);
+        const environment = await fixture.host.readEnvironment();
+        const scope = { serverId: 'home', projectSourceId: environment.environment.projectSourceId, environmentId: environment.environment.id };
+        const refusalCause = { phase: 'platform_failure.setup.read', errorClass: 'Error' as const, errorCode: 'EACCES', httpStatus: 403 };
+        const releaseError = Object.assign(new Error('private disposal failure body'), { code: 'EIO' });
+        const app = fastify();
+        let sequence = 0;
+        app.post<{ Body: { actionId: string; input: { action?: { localId: string } } } }>('/child', async request => {
+            const { actionId, input } = request.body;
+            if (outcome === 'refused') {
+                return { ok: false, errorCode: 'plugin_action_execution_placement_unavailable',
+                    error: 'private child refusal body', failureCause: refusalCause };
+            }
+            if (actionId === 'action.invoke') {
+                return { ok: true, result: PluginEventAutomationSetupResultV1Schema.parse({
+                    v: 1, sourceContractVersion: 1, sourceInstanceId: input.action?.localId, displayLabel: 'Receipt Event',
+                    sourceConfig: { v: 1, serverId: 'home', environmentId: scope.environmentId, targetLinkId: 'target-link',
+                        credentialPrincipal: fixture.credentialPrincipal, observingSince: 1 },
+                }) };
+            }
+            sequence++;
+            const trigger = WorkflowTriggerAddRequestV1Schema.parse(input).trigger;
+            if (trigger.kind !== 'pluginEvent' || 'triggerDefinitionEnvelope' in trigger) throw new Error('Expected authored Event');
+            const id = `trigger-${sequence}`;
+            return { ok: true, result: { triggerId: id, triggerDefinition: { triggerId: id, definition: { v: 1,
+                sourceInstanceId: trigger.sourceInstanceId, sourceConfig: trigger.sourceConfig, displayLabel: trigger.displayLabel,
+                filter: null, maximumObservationAgeMs: null } },
+            set: { automationId: `automation-${sequence}`, revision: 1, enabled: true, health: 'available', triggers: [
+                AutomationTriggerDetailSchema.parse({ kind: 'pluginEvent', id, revision: 0, enabled: true, createdAt: 1, updatedAt: 1,
+                    eventRef: trigger.eventRef, sourceSelectorId: '00000000-0000-4000-8000-000000000001',
+                    sourceContractVersion: trigger.sourceContractVersion,
+                    observation: { kind: 'checkpointedPull', watcher: { ...fixture.caller, machineInstallationId: 'fixture-installation' } },
+                    sourceStatus: null, sourceCatalogStatus: null, triggerDefinitionEnvelope: '{}' }),
+            ], observationOnly: { kind: 'observationOnly', templateVersion: 1, deploymentEnvironment: scope } } } };
+        });
+        let releaseCalls = 0;
+        const warn = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+        try {
+            const enrollment = createPlatformFailureEnrollmentForHost({ ...fixture.host,
+                async acquirePluginRuntimeRegistryLease() {
+                    const lease = await fixture.host.acquirePluginRuntimeRegistryLease();
+                    return {
+                        ...lease,
+                        resolveCurrentPluginMaterializationRef: () => fixture.caller,
+                        async release() {
+                            releaseCalls++;
+                            await lease.release();
+                            if (releaseCalls >= 2) throw releaseError;
+                        },
+                    };
+                },
+            });
+            const input = { environmentId: scope.environmentId, role: 'runtime', source: environment.targetLinks[0]!.targetLink.source };
+            const plan = await enrollment.prepare(input, {});
+            if (!plan) throw new Error('Expected receipt enrollment');
+            const context = { hostReviewedChild: createHostReviewedChildPortV1({ actionId: 'deployments.targets.link', input: {}, context: {}, plan,
+                async execute(child, _context, actionId) {
+                    return ActionExecuteResultSchema.parse((await app.inject({ method: 'POST', url: '/child', payload: { actionId, input: child } })).json());
+                },
+            }) };
+            const linked = { ok: true as const, environmentId: scope.environmentId, revision: environment.environment.revision,
+                targetLinkId: 'target-link', targetLinkRevision: 1 };
+            const result = DeploymentTargetLinkResultV1Schema.parse(await enrollment.completeLink(linked, input, context));
+            if (outcome === 'enrolled') {
+                expect(result, JSON.stringify(result)).toMatchObject({ ...linked, failureObserver: { status: 'enrolled',
+                    deploymentEnvironment: scope, targetLinkId: 'target-link',
+                    sources: [
+                        { automationId: 'automation-1', triggerId: 'trigger-1', eventRef: { localId: 'deployment-failed' } },
+                        { automationId: 'automation-2', triggerId: 'trigger-2', eventRef: { localId: 'deployment-succeeded' } },
+                    ] } });
+            } else {
+                expect(result, JSON.stringify(result)).toEqual({ ...linked, failureObserver: { status: 'unavailable',
+                    errorCode: 'plugin_action_execution_placement_unavailable',
+                    failureCause: refusalCause,
+                    requiredFact: 'deploymentActionResult',
+                    remedy: readDeploymentFailureRecoveryV1('failure_observer_unavailable').remedy } });
+            }
+            expect(warn).toHaveBeenCalledTimes(1);
+            expect(warn).toHaveBeenCalledWith(
+                expect.stringContaining('lease release'),
+                expect.objectContaining({
+                    failureCause: expect.objectContaining({
+                        phase: 'target_link.failure_observer.lease_release',
+                        errorCode: 'EIO',
+                    }),
+                }),
+            );
+            expect(JSON.stringify(result)).not.toContain('private disposal failure body');
+            expect(JSON.stringify(warn.mock.calls)).not.toContain('private disposal failure body');
+        } finally {
+            warn.mockRestore();
+            await app.close();
+        }
+    },
+);

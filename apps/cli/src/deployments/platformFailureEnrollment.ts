@@ -14,6 +14,7 @@ import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workfl
 import type { DeploymentEnvironmentDetailV1, DeploymentTargetV1 } from '@happier-dev/deployments/contracts/v1';
 import type { ResolvedAutomationEligibleEvent } from '@/plugins/projection/registry/types';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
+import { logger } from '@/ui/logger';
 import { readDeploymentTargetV1 } from './targets/deploymentTargetCatalog';
 
 export { PLATFORM_FAILURE_SETUP_ROLE } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -129,7 +130,14 @@ export function createPlatformFailureEnrollmentForHost(host: Readonly<{
                 return event;
             });
             return await run(events, lease, descriptor.statusIntervalMs);
-        } finally { await atStep('lease_release', () => lease.release()); }
+        } finally {
+            try { await lease.release(); }
+            catch (error) {
+                logger.warnLocalFile('[Deployment] Platform failure observer lease release failed', {
+                    failureCause: normalizeActionExecutorThrownError(error, phase('lease_release')).failureCause,
+                });
+            }
+        }
     }
     async function enroll(input: LinkEnrollmentInput, context: ActionExecutorContext,
         onEnrolled?: (readBack: PlatformFailureEnrollmentReadBackV1) => void,
@@ -177,7 +185,7 @@ export function createPlatformFailureEnrollmentForHost(host: Readonly<{
         enroll,
         /** Observer setup is a follow-up: its failure cannot undo the persisted Link. */
         async completeLink(linked: LinkSuccess, input: Omit<LinkEnrollmentInput, 'targetLinkId'>, context: ActionExecutorContext): Promise<LinkSuccess> {
-            // A later refusal or lease-release failure does not undo sources already enrolled.
+            // A later refusal does not undo sources already enrolled.
             let readBack: PlatformFailureEnrollmentReadBackV1 | undefined;
             try {
                 const enrolled = await enroll({ ...input, targetLinkId: linked.targetLinkId }, context, value => { readBack = value; });
