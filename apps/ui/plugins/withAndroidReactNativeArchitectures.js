@@ -1,4 +1,4 @@
-const { withGradleProperties } = require('@expo/config-plugins');
+const { withGradleProperties, withAppBuildGradle } = require('@expo/config-plugins');
 
 function readCsvEnv(name) {
   const raw = String(process.env[name] ?? '').trim();
@@ -30,6 +30,15 @@ function applyReactNativeArchitecturesToGradleProperties(props, archs) {
   return props;
 }
 
+// APK splits do not restrict the AAB's native library set. Keep its ABIs under
+// reactNativeArchitectures; only the direct-download APK selects a single ABI.
+function applyApkArchitecturesToAppBuildGradle(contents, archs) {
+  const marker = /\n\/\/ Happier APK architectures\nandroid\.splits\.abi \{[\s\S]*?\n\}\n/g;
+  const source = contents.replace(marker, '');
+  if (archs.length === 0) return source;
+  return `${source}\n// Happier APK architectures\nandroid.splits.abi {\n    enable true\n    reset()\n    include ${archs.map((arch) => JSON.stringify(arch)).join(', ')}\n    universalApk false\n}\n`;
+}
+
 /**
  * Configure the ABIs that React Native builds into Android artifacts by setting the
  * Gradle project property `reactNativeArchitectures` in `android/gradle.properties`.
@@ -39,6 +48,11 @@ function applyReactNativeArchitecturesToGradleProperties(props, archs) {
  * the download size.
  */
 const withAndroidReactNativeArchitectures = (config) => {
+  config = withAppBuildGradle(config, (gradleConfig) => {
+    const archs = readCsvEnv('HAPPIER_ANDROID_APK_ARCHS');
+    gradleConfig.modResults.contents = applyApkArchitecturesToAppBuildGradle(gradleConfig.modResults.contents, archs);
+    return gradleConfig;
+  });
   return withGradleProperties(config, (propsConfig) => {
     const archs = readCsvEnv('HAPPIER_ANDROID_BUILD_ARCHS');
     if (archs.length === 0) {

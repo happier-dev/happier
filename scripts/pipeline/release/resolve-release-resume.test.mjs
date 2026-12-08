@@ -198,6 +198,14 @@ test('combined release resume reuses only exact-source, channel-scoped successfu
     .replace('deploy_ui / Mobile native (local runner) / ', 'Publish native store builds / ')
     .replace('deploy_ui / Mobile APK release (local runner) / ', 'Publish native APK / ') }));
   assert.deepEqual(resolveReleaseResume({ ...input, jobs: parallelJobs }).uiCompleted, complete);
+  for (const combinedJobs of [jobs, parallelJobs]) {
+    const combined = combinedJobs.map((job, index) => index === 3 ? { ...job, name: job.name
+      .replace('Mobile APK release (local runner)', 'Mobile native (local runner)')
+      .replace('Publish native APK', 'Publish native store builds') } : job);
+    assert.deepEqual(resolveReleaseResume({ ...input, jobs: combined }).uiCompleted, complete);
+    const failedSigner = combined.map((job, index) => index === 3 ? { ...job, conclusion: 'failure' } : job);
+    assert.equal(resolveReleaseResume({ ...input, jobs: failedSigner }).uiCompleted.apk, false);
+  }
 
   assert.equal(resolveReleaseResume(input).resumeInputs.deployUi.expoAction, 'full', 'reuse does not reduce the approved release intent');
   assert.deepEqual(resolveReleaseResume({ ...input, jobs: undefined }).uiCompleted, incomplete);

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 
 const repoRoot = path.resolve(import.meta.dirname, '..', '..');
 
@@ -33,4 +35,28 @@ test('dev APK publishing uses a fresh write-scoped App token after the native bu
   assert.match(publish.run, /scripts\/pipeline\/expo\/publish-apk-release\.mjs/);
   assert.match(publish.run, /--target-sha "\$AUTHORIZED_SHA"/);
   assert.match(publish.run, /--release-message(?:=|\s+)"\$RELEASE_MESSAGE"/);
+});
+
+test('legacy local fingerprint admission reads with the existing read token and unchanged builds skip APK publication', () => {
+  const workflow = YAML.parse(fs.readFileSync(path.join(repoRoot, '.github/workflows/publish-ui-mobile-dev.yml'), 'utf8'));
+  const steps = workflow.jobs.publish.steps;
+  const readToken = steps.find(step => step.id === 'app_token');
+  const localBuild = steps.find(step => step.run?.includes('--native-local-runtime dagger'));
+  const publish = steps.find(step => step.name === 'Publish built dev APK');
+  assert.equal(readToken.with['permission-contents'], 'read');
+  assert.equal(localBuild.env.GH_TOKEN, '${{ steps.app_token.outputs.token }}');
+  assert.match(publish.run, /--build-json "\/tmp\/eas_build\.json"/);
+  const root = fs.mkdtempSync(path.join(tmpdir(), 'dev-native-skip-'));
+  try {
+    const result = path.join(root, 'build.json');
+    const summary = path.join(root, 'summary');
+    fs.writeFileSync(result, JSON.stringify({ mode: 'local', platform: 'android', skipped: true }));
+    const run = spawnSync('bash', ['-c', publish.run.replaceAll('/tmp/eas_build.json', result)], {
+      cwd: root, env: { ...process.env, GITHUB_STEP_SUMMARY: summary, EAS_BUILDER: 'eas_local' }, encoding: 'utf8',
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(fs.readFileSync(summary, 'utf8'), /fingerprint unchanged/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

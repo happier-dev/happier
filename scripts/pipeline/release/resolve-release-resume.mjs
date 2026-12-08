@@ -147,7 +147,8 @@ function resolveUiFlowCompletion(value, identity) {
   if (['native', 'native_submit', 'full'].includes(identity.expoAction)) {
     completed.nativeIos = accepted('Mobile native (local runner) / Build (ios)', ['EAS build (pipeline)'], 'Publish native store builds / Build (ios)');
     completed.nativeAndroid = accepted('Mobile native (local runner) / Build (android)', ['EAS build (pipeline)'], 'Publish native store builds / Build (android)');
-    completed.apk = accepted('Mobile APK release (local runner) / Sign and publish Android APK', ['Sign and publish APK with trusted control'], 'Publish native APK / Sign and publish Android APK');
+    completed.apk = accepted('Mobile APK release (local runner) / Sign and publish Android APK', ['Sign and publish APK with trusted control'], 'Publish native APK / Sign and publish Android APK')
+      || accepted('Mobile native (local runner) / Sign and publish Android APK', ['Sign and publish APK with trusted control'], 'Publish native store builds / Sign and publish Android APK');
   }
   return completed;
 }

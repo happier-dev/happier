@@ -25,6 +25,14 @@ function ensureFlag(parts, flag, predicate = (candidate) => candidate === flag) 
  */
 export function createEasLocalBuildEnv(opts) {
   const env = { ...opts.baseEnv };
+  // EAS CLI/build-tools 18.0.1 expose these optional metadata/eager-bundle phases.
+  // The pipeline owns the native fingerprint; Gradle and Fastlane still produce the release JS bundle.
+  if (!Object.prototype.hasOwnProperty.call(env, 'EAS_SKIP_AUTO_FINGERPRINT')) {
+    env.EAS_SKIP_AUTO_FINGERPRINT = '1';
+  }
+  if (!Object.prototype.hasOwnProperty.call(env, 'EAS_BUILD_DISABLE_BUNDLE_JAVASCRIPT_STEP')) {
+    env.EAS_BUILD_DISABLE_BUNDLE_JAVASCRIPT_STEP = '1';
+  }
   if (!Object.prototype.hasOwnProperty.call(env, 'EAS_BUILD_DISABLE_EXPO_DOCTOR_STEP')) {
     env.EAS_BUILD_DISABLE_EXPO_DOCTOR_STEP = '1';
   }

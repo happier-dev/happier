@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { androidElfFixture } from '../pipeline/expo/fixtures/android-elf.mjs';
 
 const repoRoot = path.resolve(import.meta.dirname, '..', '..');
 const PIPELINE_TEST_TIMEOUT_MS = 120_000;
@@ -287,4 +288,50 @@ test('expo native-build treats local builds as successful when EAS cleanup fails
   assert.equal(parsed.mode, 'local');
   assert.equal(parsed.platform, 'android');
   assert.equal(parsed.profile, 'preview-apk');
+});
+
+
+test('local Android exports the AAB and APK separately from one EAS invocation', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'happier-combined-android-'));
+  try {
+    const bin = path.join(dir, 'bin');
+    fs.mkdirSync(bin);
+    // EAS 18.0.1 local-build-plugin exports APPLICATION_ARCHIVE and BUILD_ARTIFACTS
+    // separately. Its --output overrides both destinations, so it must be omitted.
+    writeExecutable(path.join(bin, 'npx'), `#!/usr/bin/env bash
+set -eu
+if [[ "$*" == *fingerprint:generate* ]]; then
+  echo '{"hash":"combined-test","sources":[],"fileHookTransformConfig":{}}'
+  exit 0
+fi
+[[ "$*" != *--output* ]]
+[[ -n "\${EAS_LOCAL_BUILD_ARTIFACTS_DIR:-}" ]]
+echo invoked >> "$COMBINED_BUILD_LOG"
+cp "$AAB_FIXTURE" "$EAS_LOCAL_BUILD_ARTIFACTS_DIR/build-1.aab"
+printf apk > "$EAS_LOCAL_BUILD_ARTIFACTS_DIR/build-2.apk"
+`);
+    const aab = path.join(dir, 'app.aab');
+    const apk = path.join(dir, 'app.apk');
+    const json = path.join(dir, 'native.json');
+    const fixture = path.join(dir, 'fixture.aab');
+    fs.writeFileSync(path.join(dir, 'libfixture.so'), androidElfFixture('16k'));
+    execFileSync('python3', ['-c', `import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], 'w') as archive:
+ archive.write(sys.argv[2], 'base/lib/arm64-v8a/libfixture.so')
+ archive.writestr('BundleConfig.pb', bytes.fromhex('1206120408011002'))
+ archive.writestr('fixture-padding', bytes(2*1024*1024))`, fixture, path.join(dir, 'libfixture.so')]);
+    for (const command of ['pnpm', 'yarn']) writeExecutable(path.join(bin, command), `#!/bin/sh\nprintf '%s\\n' '{"hash":"combined-test","sources":[]}'\n`);
+    execFileSync(process.execPath, [path.join(repoRoot, 'scripts/pipeline/expo/native-build.mjs'),
+      '--platform', 'android', '--profile', 'production', '--out', json,
+      '--build-mode', 'local', '--artifact-out', aab, '--apk-artifact-out', apk], {
+      cwd: repoRoot, env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CI: 'true', HAPPIER_PIPELINE_STAGE_EAS_LOCAL_BUILD: '0', AAB_FIXTURE: fixture, COMBINED_BUILD_LOG: path.join(dir, 'calls') },
+      stdio: 'pipe', timeout: PIPELINE_TEST_TIMEOUT_MS,
+    });
+    assert.deepEqual(fs.readFileSync(aab), fs.readFileSync(fixture));
+    assert.equal(fs.readFileSync(apk, 'utf8'), 'apk');
+    assert.equal(fs.readFileSync(path.join(dir, 'calls'), 'utf8'), 'invoked\n');
+    const result = JSON.parse(fs.readFileSync(json));
+    assert.equal(result.artifactPath, aab);
+    assert.equal(result.apkArtifactPath, apk);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
