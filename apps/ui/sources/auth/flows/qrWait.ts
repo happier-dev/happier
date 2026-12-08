@@ -18,6 +18,8 @@ import {
     enrollmentPollingBackoffMs,
 } from '@/auth/enrollment/enrollmentPollingBackoff';
 import { trackAuthEnrollmentTransientRetry } from '@/track';
+import { openContextualXWingBox } from '@/sync/encryption/nativeCryptoWorker/openContextualXWingBox';
+import { NativeCryptoWorkerUnavailableError } from '@/sync/encryption/nativeCryptoWorker/types';
 
 export type { AuthCredentials } from '@/auth/storage/tokenStorage';
 export type { HomeQrEnrollmentTarget } from './qrStart';
@@ -30,7 +32,8 @@ export type AuthQrWaitTerminalReason =
     | 'rejected'
     | 'wrong_target'
     | 'malformed_response'
-    | 'update_required';
+    | 'update_required'
+    | NativeCryptoWorkerUnavailableError['code'];
 
 export type AuthQrWaitResult =
     | Readonly<{ ok: true; credentials: AuthCredentials; homeServerIdentityId: string | null }>
@@ -254,7 +257,10 @@ export async function authQRWait(
                             envelope,
                             recipient: keypair,
                             maxPlaintextBytes,
-                        }).catch(() => null);
+                        }, input => openContextualXWingBox(input, signal)).catch(error => {
+                            if (error instanceof NativeCryptoWorkerUnavailableError) throw error;
+                            return null;
+                        });
                         if (signal?.aborted || shouldCancel?.()) return terminal('cancelled');
                         if (Date.now() >= context.expiresAtMs) return terminal('expired');
                         if (!isRuntimeActive()) continue;
@@ -288,9 +294,10 @@ export async function authQRWait(
                     return terminal('malformed_response');
                 }
             }
-        } catch {
+        } catch (error) {
             if (signal?.aborted || shouldCancel?.()) return terminal('cancelled');
             if (expiresAtMs !== undefined && Date.now() >= expiresAtMs) return terminal('expired');
+            if (error instanceof NativeCryptoWorkerUnavailableError) return terminal(error.code);
             // Polling is long-lived; transport failures must not discard an otherwise
             // valid pairing. Payload-level problems above return terminal results
             // directly instead of throwing.

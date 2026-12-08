@@ -76,6 +76,30 @@ import Foundation
         ) == [nil], "OTHER opened with the wrong recipient or purpose")
       }
     }
+    for vector in xWing["contextualEnvelopes"] as! [[String: Any]] {
+      let kem = kemVectors[vector["kemVector"] as! Int]
+      let body = fromHex(kem["ct"]! + (vector["secretbox"] as! String))
+      let plaintext = fromHex(vector["plaintext"] as! String)
+      let context = Data((vector["contextUtf8"] as! String).utf8)
+      let material = ["otherRecipientSeedBase64": fromHex(kem["seed"]!).base64EncodedString(),
+                      "otherRecipientPublicKeyBase64": fromHex(kem["pk"]!).base64EncodedString(),
+                      "otherPurpose": vector["purpose"] as! String]
+      let encoded = body.base64EncodedString()
+      let opened = HappierCryptoWorkerOtherDataKeyEnvelope.openBox(encoded, material: material,
+        contextBase64: context.base64EncodedString(), plaintextBytes: plaintext.count)
+      precondition(opened == plaintext.base64EncodedString(), "native contextual X-Wing vector failed")
+      for wrongContext in [Data(), context + Data([0])] {
+        precondition(HappierCryptoWorkerOtherDataKeyEnvelope.openBox(encoded, material: material,
+          contextBase64: wrongContext.base64EncodedString(), plaintextBytes: plaintext.count) == nil,
+          "X-Wing opened with the wrong context")
+      }
+      precondition(HappierCryptoWorkerOtherDataKeyEnvelope.openBox(encoded, material: material,
+        contextBase64: context.base64EncodedString(), plaintextBytes: plaintext.count + 1) == nil)
+      var wrongRecipient = material
+      wrongRecipient["otherRecipientPublicKeyBase64"] = "AA=="
+      precondition(HappierCryptoWorkerOtherDataKeyEnvelope.openBox(encoded, material: wrongRecipient,
+        contextBase64: context.base64EncodedString(), plaintextBytes: plaintext.count) == nil)
+    }
     let keyBytes = Data(base64Encoded: key)!
     let nonceBytes = Data(repeating: 7, count: 12)
     for invalidFrame in [Data([2]), Data([1, 1, 2, 3]), Data([0, 0xff])] {

@@ -111,10 +111,15 @@ export const MachineAccessMutationResultV1Schema = lazyZodSchema(() => z.discrim
   MachineAccessRefusalV1Schema,
 ]));
 export type MachineAccessMutationResultV1 = z.infer<typeof MachineAccessMutationResultV1Schema>;
+/** A Home refusal, or this device's required native crypto worker failing to open the key. */
+export const MachineKeyPreparationUnavailableCodeV1Schema = lazyZodSchema(() => z.union([
+  MachineAccessRefusalCodeV1Schema, z.literal('native_crypto_worker_unavailable'),
+]));
+export type MachineKeyPreparationUnavailableCodeV1 = z.infer<typeof MachineKeyPreparationUnavailableCodeV1Schema>;
 export const MachineKeyPreparationResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('prepared') }), z.strictObject({ kind: z.literal('pending_holder') }),
   z.strictObject({ kind: z.literal('recipient_incompatible') }),
-  z.strictObject({ kind: z.literal('unavailable'), code: MachineAccessRefusalCodeV1Schema }),
+  z.strictObject({ kind: z.literal('unavailable'), code: MachineKeyPreparationUnavailableCodeV1Schema }),
 ]));
 export type MachineKeyPreparationResultV1 = z.infer<typeof MachineKeyPreparationResultV1Schema>;
 

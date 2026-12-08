@@ -91,13 +91,25 @@ internal object HappierCryptoWorker {
     }
   }
 
-  fun decryptOtherDataKeyEnvelopeV1Batch(bodies: List<String>, material: Map<String, String>): List<String?> {
+  fun decryptOtherDataKeyEnvelopeV1Batch(bodies: List<String>, material: Map<String, String>): List<String?> =
+    openXWingBodies(bodies, material, byteArrayOf(), 32)
+
+  fun openXWingBoxV1(body: String, material: Map<String, String>, context: String, plaintextBytes: Int): String? {
+    val contextBytes = HappierCryptoWorkerBase64.decode(context) ?: return null
+    val publicKey = HappierCryptoWorkerBase64.decode(material["otherRecipientPublicKeyBase64"]) ?: return null
+    return openXWingBodies(listOf(body), material, contextBytes, plaintextBytes, publicKey).firstOrNull()
+  }
+
+  private fun openXWingBodies(
+    bodies: List<String>, material: Map<String, String>, context: ByteArray, plaintextBytes: Int,
+    publicKey: ByteArray? = null,
+  ): List<String?> {
     val purpose = material["otherPurpose"] ?: return bodies.map { null }
     val seed = HappierCryptoWorkerBase64.decode(material["otherRecipientSeedBase64"]) ?: return bodies.map { null }
     val label = "happier:box-other:xwing-draft11:v1\u0000${purpose}\u0000".toByteArray(Charsets.UTF_8)
     try {
       val openings = HappierCryptoWorkerNative.openOtherDataKeyEnvelopeV1Batch(
-        bodies.map { HappierCryptoWorkerBase64.decode(it) }.toTypedArray(), seed, label,
+        bodies.map { HappierCryptoWorkerBase64.decode(it) }.toTypedArray(), seed, label, context, plaintextBytes, publicKey,
       )
       return openings.map { opened ->
         opened?.let {

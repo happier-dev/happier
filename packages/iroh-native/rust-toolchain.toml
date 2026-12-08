@@ -1,6 +1,6 @@
 [toolchain]
 # The Iroh native and WASM carriers are compiled by Gradle's `preBuild` task and
-# the CocoaPods `prepare_command`, which call `cargo` directly from this package
+# the app's iOS prebuild plugin, which call `cargo` directly from this package
 # — no pipeline step wraps them. Pinning the channel here is what makes those
 # builds use the release compiler on every image.
 #

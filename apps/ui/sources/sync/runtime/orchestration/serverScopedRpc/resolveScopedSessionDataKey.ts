@@ -21,6 +21,7 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionEncryption } from '@/sync/encryption/sessionEncryption';
 import type { EncryptionScopeInput } from '@/sync/encryption/encryption';
 import { createSessionEncryptionUnavailableError } from '@/sync/encryption/sessionEncryptionUnavailableError';
+import { NativeCryptoWorkerUnavailableError } from '@/sync/encryption/nativeCryptoWorker/types';
 
 import { createServerRequestForExplicitServerScope } from './createServerRequestWithServerScope';
 import type { CapturedServerReadTransport } from './capturedServerReadTransport';
@@ -146,7 +147,8 @@ async function fetchSessionCryptoContext(params: Readonly<SessionAddress & {
       credentials: params.credentials, decryptEncryptionKey: params.decryptEncryptionKey,
       isCurrent: () => !params.signal?.aborted });
   } catch (error) {
-    if (isTerminalAuthError(error)) {
+    // A shipped phone without its required native worker keeps that typed cause.
+    if (isTerminalAuthError(error) || error instanceof NativeCryptoWorkerUnavailableError) {
       throw error;
     }
     return { encryptionMode: 'unknown', sessionDataKey: null };

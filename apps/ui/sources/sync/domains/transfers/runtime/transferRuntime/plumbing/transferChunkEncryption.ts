@@ -5,9 +5,12 @@ import { createFiniteTransferEncryption } from '@happier-dev/transfers';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { openAes256GcmBytes, sealAes256GcmBytes } from '@/encryption/aes256GcmBytes';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { openContextualXWingBox } from '@/sync/encryption/nativeCryptoWorker/openContextualXWingBox';
 
 export const { createFiniteTransferRecipient, startFiniteTransfer, openFiniteTransfer, createFiniteUploadSender } =
-    createFiniteTransferEncryption({ randomBytes: getRandomBytes, openAes256GcmBytes, sealAes256GcmBytes });
+    createFiniteTransferEncryption({
+        randomBytes: getRandomBytes, openAes256GcmBytes, sealAes256GcmBytes, openXWingBox: openContextualXWingBox,
+    });
 
 // Chunk encryption is transfer-plumbing and should stay scoped to transferRuntime/plumbing/**
 // so feature code cannot bypass the canonical bulk transfer entrypoints.

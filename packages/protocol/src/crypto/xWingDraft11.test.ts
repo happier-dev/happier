@@ -19,6 +19,22 @@ describe('locked draft-11 X-Wing provider', () => {
     });
   });
 
+  it.each(xWingFixture.contextualEnvelopes)('matches the contextual $purpose envelope', async (vector) => {
+    const source = xWingFixture.kem[vector.kemVector];
+    const recipient = await createXWingDraft11Recipient(fromHex(source.seed));
+    const kem = await loadXWingDraft11();
+    const purpose = vector.purpose as 'transfer-key' | 'qr-token';
+    const context = new TextEncoder().encode(vector.contextUtf8);
+    const plaintext = fromHex(vector.plaintext);
+    const envelope = sealXWingBoxV1({
+      plaintext, recipientPublicKey: recipient.publicKey, purpose, context, kem,
+      randomBytes: () => fromHex(source.eseed),
+    });
+    expect(envelope).toEqual(fromHex('02' + source.ct + vector.secretbox));
+    expect(openXWingBoxV1({ envelope, recipient, purpose, context, kem })).toEqual(plaintext);
+    expect(openXWingBoxV1({ envelope, recipient, purpose, context: new Uint8Array(), kem })).toBeNull();
+  });
+
   it('rejects a malformed public key and refuses to authenticate corrupted encapsulation', async () => {
     const vector = xWingFixture.kem[0];
     const recipient = await createXWingDraft11Recipient(fromHex(vector.seed));

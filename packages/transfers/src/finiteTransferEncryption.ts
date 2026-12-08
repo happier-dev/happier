@@ -2,7 +2,6 @@ import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } fr
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import {
   decodeEncryptedDataKeyEnvelopeV1Base64,
-  openEncryptedDataKeyEnvelopeV1,
   readEncryptedDataKeyEnvelopeV1Tag,
   sealEncryptedDataKeyEnvelopeV1,
 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -13,7 +12,7 @@ import {
   XWING_DRAFT11_PUBLIC_KEY_BYTES,
   XWING_DRAFT11_SEED_BYTES,
 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import type { XWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { openXWingBoxV1WithPortableKem, type XWingBoxOpenInput, type XWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingBoxV1';
 
 import { TRANSFER_CHUNK_HARD_MAX_BYTES } from './node/transferChunkSizeLimit.js';
 
@@ -96,6 +95,7 @@ function captureAdmission(context: FiniteTransferContextV1, manifest: FiniteTran
 /** The carrier supplies independently admitted context and owns the manifest lifetime. */
 export function createFiniteTransferEncryption(runtime: Readonly<{
   randomBytes: RandomBytes;
+  openXWingBox?(input: XWingBoxOpenInput, signal?: AbortSignal): Promise<Uint8Array | null>;
   sealAes256GcmBytes(params: AesGcmMaterial & Readonly<{ plaintext: Uint8Array }>): AesGcmResult;
   openAes256GcmBytes(params: AesGcmMaterial & Readonly<{ ciphertext: Uint8Array }>): AesGcmResult;
 }>) {
@@ -149,6 +149,7 @@ export function createFiniteTransferEncryption(runtime: Readonly<{
       context: FiniteTransferContextV1;
       manifest: EncryptedFiniteTransferManifestV1;
       recipient: FiniteTransferRecipient;
+      signal?: AbortSignal;
     }>) {
       const admission = captureAdmission(input.context, input.manifest);
       const encryptedDataKeyEnvelopeBase64 = input.manifest.encryptedDataKeyEnvelopeBase64;
@@ -157,12 +158,11 @@ export function createFiniteTransferEncryption(runtime: Readonly<{
       if (!envelope || readEncryptedDataKeyEnvelopeV1Tag(envelope) !== ENCRYPTED_DATA_KEY_OTHER_TAG) {
         throw new Error('Finite transfer key unavailable');
       }
-      const { loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
-      const kem = await loadXWingDraft11();
-      const key = openEncryptedDataKeyEnvelopeV1({
-        envelope, recipient: input.recipient.keyPair, purpose: 'transfer-key', context: admission.context, kem,
-      });
-      if (!key) throw new Error('Finite transfer key unavailable');
+      const openBox = runtime.openXWingBox ?? openXWingBoxV1WithPortableKem;
+      const key = await openBox({
+        envelope, recipient: input.recipient.keyPair, purpose: 'transfer-key', context: admission.context,
+      }, input.signal);
+      if (key?.length !== ENCRYPTED_DATA_KEY_V1_BYTES) throw new Error('Finite transfer key unavailable');
       const manifest = Object.freeze({ ...admission.manifest, encryptedDataKeyEnvelopeBase64 });
 
       return {

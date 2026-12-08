@@ -165,6 +165,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     beforeEach(() => {
+        vi.stubGlobal('__DEV__', true);
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `home_login_approval_${Date.now()}_${Math.random()}`;
         secureStoreValues.clear();
         localStorageHandle!.store.clear();
@@ -191,6 +192,7 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     });
 
     afterEach(() => {
+        vi.unstubAllGlobals();
         if (previousScope === undefined) delete process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE;
         else process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = previousScope;
         secureStoreWriteError = null;
@@ -208,6 +210,25 @@ describe('Home login approval continuation (explicit target, Home-authoritative)
     afterAll(() => {
         localStorageHandle?.restore();
         localStorageHandle = null;
+    });
+
+    it('reports an unavailable shipped phone worker before adopting a protected Home credential', async () => {
+        vi.stubGlobal('__DEV__', false);
+        endpointFetchMock.mockResolvedValueOnce(json(200, {
+            v: 1,
+            homeServerIdentityId: HOME_B.homeServerIdentityId,
+            homeAccountId: 'home-account',
+            sealedHomeTokenBase64Url: sealCredentialPayload('home-b-session-token', keyPair.publicKey),
+            issuedAtMs: Date.now() - 500,
+            expiresAtMs: Date.now() + 120_000,
+        }));
+
+        await expect(continueHomeLoginEnrollment({
+            home: HOME_B,
+            clientSecretKey: keyPair.secretKey,
+            assertion: ASSERTION,
+        })).resolves.toEqual({ kind: 'failed', reason: 'native_crypto_worker_unavailable' });
+        await expectHomeCredential(null);
     });
 
     it('preserves the same assertion and approval id in an explicit resume operation', async () => {

@@ -1,4 +1,4 @@
-import type { MachineAccessRecipientCensusResponseV1, MachineAccessRefusalCodeV1, MachineKeyPreparationResultV1, MachineRecipientKeyEnvelopeCommitInputV1, MachineRecipientKeyEnvelopeCommitResponseV1, MachineRecipientKeyEnvelopeInputV1 } from './machineAccessV1.js';
+import type { MachineAccessRecipientCensusResponseV1, MachineKeyPreparationResultV1, MachineKeyPreparationUnavailableCodeV1, MachineRecipientKeyEnvelopeCommitInputV1, MachineRecipientKeyEnvelopeCommitResponseV1, MachineRecipientKeyEnvelopeInputV1 } from './machineAccessV1.js';
 import { isMachinePublishedContentSafeV1 } from './machinePublishedContentV1.js';
 import { computeContentPublicKeyFingerprint } from './identity/contentPublicKeyFingerprint.js';
 import { isMachineReplaced } from './identity/canonicalMachineId.js';
@@ -9,7 +9,7 @@ import { runSessionDataKeyPreparationPass } from '../sessions/encryption/session
 import { MachinePublishedRowV1Schema } from './machineContentKeyTransitionV1.js';
 
 export class MachineDataKeyPreparationErrorV1 extends Error {
-  constructor(readonly code: MachineAccessRefusalCodeV1) { super(code); this.name = 'MachineDataKeyPreparationErrorV1'; }
+  constructor(readonly code: MachineKeyPreparationUnavailableCodeV1) { super(code); this.name = 'MachineDataKeyPreparationErrorV1'; }
 }
 
 export type MachineDataKeyEnvelopeTransportV1 = Readonly<{

@@ -304,9 +304,9 @@ async function completeEnrollment(input: AccountPostAuthInput, homeServerIdentit
     if (shouldCancel() || result.kind === 'cancelled') return stopped(input);
     if (result.kind === 'enrolled') return await completeMaterial(input, homeServerIdentityId, selection, shouldCancel);
     if (result.kind === 'approval_required') return { kind: 'approval_required', homeServerIdentityId, expiresAtMs: result.expiresAtMs };
-    if (result.kind === 'failed' && result.reason === 'account_mismatch') {
+    if (result.kind === 'failed' && result.reason) {
         return failure('enroll', { source: 'home', code: 'failed', reason: result.reason },
-            'use_home_auth', false, homeServerIdentityId);
+            result.reason === 'account_mismatch' ? 'use_home_auth' : 'stop', false, homeServerIdentityId);
     }
     if (result.kind === 'failed' && 'error' in result && result.error) return projectFailure('enroll', result.error, false, homeServerIdentityId);
     return failure('enroll', { source: 'home', code: result.kind },

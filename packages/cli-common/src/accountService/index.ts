@@ -20,6 +20,7 @@ import {
 } from '@happier-dev/protocol/crypto/homeEnrollmentTokenOther';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openBoxBundleWithSecretKey } from '@happier-dev/protocol/crypto/boxBundle';
+import type { XWingBoxOpener } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { readHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import type { HomeTargetInput } from '../homeTarget/homeTarget.js';
 import { CredentialRequestRedirectError } from '../homeTarget/credentialRequestRedirectPolicy.js';
@@ -351,30 +352,32 @@ export async function openDirectoryHomeLoginToken(input: Readonly<{
   assertion: HomeLoginAssertionV1;
   admission?: HomeEnrollmentTokenAdmission;
   secretKey: Uint8Array;
-}>) {
+}>, openBox?: XWingBoxOpener) {
   const recipient = readHomeEnrollmentTokenRecipient(input.assertion.clientBoxPublicKeyBase64);
   if (!recipient) return null;
+  const maxPlaintextBytes = ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES;
+  const encodedToken = input.redemption.sealedHomeTokenBase64Url;
+  let protectedPlaintext: Uint8Array | null = null;
+  if (recipient.profile === 'xwing-other') {
+    if (!input.admission) return null;
+    const envelope = decodeHomeEnrollmentTokenOtherEnvelope(encodedToken, 'base64url', maxPlaintextBytes);
+    if (!envelope) return null;
+    const opening = openHomeEnrollmentTokenOther({
+      purpose: 'home-directory-approval',
+      admission: input.admission,
+      recipient: { publicKey: recipient.publicKey, secretKey: input.secretKey },
+      envelope,
+      maxPlaintextBytes,
+    }, openBox);
+    // Platform worker failures belong to the caller. The portable decoder keeps its null result.
+    protectedPlaintext = await (openBox ? opening : opening.catch(() => null));
+  }
+
   try {
-    const maxPlaintextBytes = ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES;
-    const encodedToken = input.redemption.sealedHomeTokenBase64Url;
-    let plaintext: Uint8Array | null;
-    if (recipient.profile === 'xwing-other') {
-      if (!input.admission) return null;
-      const envelope = decodeHomeEnrollmentTokenOtherEnvelope(encodedToken, 'base64url', maxPlaintextBytes);
-      if (!envelope) return null;
-      plaintext = await openHomeEnrollmentTokenOther({
-        purpose: 'home-directory-approval',
-        admission: input.admission,
-        recipient: { publicKey: recipient.publicKey, secretKey: input.secretKey },
-        envelope,
-        maxPlaintextBytes,
-      });
-    } else {
-      plaintext = openBoxBundleWithSecretKey({
-        bundle: decodeBase64(encodedToken, 'base64url'),
-        recipientSecretKey: input.secretKey,
-      });
-    }
+    const plaintext = recipient.profile === 'xwing-other' ? protectedPlaintext : openBoxBundleWithSecretKey({
+      bundle: decodeBase64(encodedToken, 'base64url'),
+      recipientSecretKey: input.secretKey,
+    });
     if (!plaintext || plaintext.byteLength === 0 || plaintext.byteLength > maxPlaintextBytes) return null;
     const payload: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(plaintext));
     const parsed = HomeLoginCredentialPayloadV1Schema.safeParse(payload);

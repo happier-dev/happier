@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import type { FileDownloadResultV1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { RegistrySkillFilesPayloadV1Schema } from '@happier-dev/protocol/registries';
@@ -103,6 +104,53 @@ describe('directTransferExportDownload', () => {
                 ? { ...lease, kind, localOrigin: 'http://127.0.0.1:46001' }
                 : { ...lease, kind, request } })).resolves.toEqual({ ok: true, payload: { finite: true } });
         expect(phases).toEqual(['open', '0', '1']);
+    });
+
+    it.each(['web', 'android'] as const)('opens a finite manifest through the admitted worker policy on %s', async (platform) => {
+        const originalPlatform = Platform.OS;
+        Platform.OS = platform;
+        vi.stubGlobal('__DEV__', false);
+        try {
+            writerActivation.enabled = true;
+            const transferId = 'finite-export';
+            const admission = { homeId: 'home', accountId: 'account', grantId: 'verified-carrier-grant' };
+            const payload = new TextEncoder().encode('{"finite":true}');
+            const manifest = { transferId, totalChunks: 2, sizeBytes: payload.length, manifestHash: await createManifestHash(payload) };
+            let sender: Awaited<ReturnType<typeof startFiniteTransfer>> | undefined;
+            const phases: string[] = [];
+            const expiresAt = Date.now() + 60_000;
+            callGuardedMachineRpcWithPolicyMock.mockResolvedValue({ success: true, transferId, sizeBytes: payload.length,
+                expiresAt, endpointCandidates: [{ kind: 'http', url: 'http://127.0.0.1:46001/machine-transfers/direct/ZmluaXRlLWV4cG9ydA',
+                    authorizationToken: 'export-token', expiresAt }] });
+            const result = await downloadBulkJsonPayloadViaDirectExport({ machineId: 'machine', request: { t: 'prompt_asset_download_v1', path: '/finite' },
+                parsePayload: value => value, acquirePreparedCarrier: async () => ({ kind: 'browser_stream', finiteAdmission: admission,
+                    release: async () => {}, request: async (target: RequestInfo | URL, init?: RequestInit) => {
+                        const phase = new URL(String(target)).pathname.split('/').pop()!;
+                        phases.push(phase);
+                        const recipient = new Headers(init?.headers).get('x-happier-transfer-recipient-public-key');
+                        if (phase === 'open') {
+                            sender = await startFiniteTransfer({ context: { ...admission, transferId, direction: 'download' }, manifest,
+                                recipientPublicKeyBase64: recipient ?? '' });
+                            return Response.json(sender.manifest);
+                        }
+                        expect(recipient).toBeNull();
+                        if (!sender) throw new Error('Missing finite manifest');
+                        const sequence = Number(phase);
+                        const bytes = sequence === 0 ? payload.subarray(0, 5) : payload.subarray(5);
+                        return Response.json({ transferId, sequence, kind: 'chunk', payloadBase64: await sender.sealChunk(sequence, bytes) });
+                    } }) });
+            if (platform === 'android') {
+                expect(result).toEqual({ ok: false, error: 'Native crypto worker is unavailable', errorCode: 'native_crypto_worker_unavailable' });
+                expect(phases).toEqual(['open']);
+            } else {
+                expect(result).toEqual({ ok: true, payload: { finite: true } });
+                expect(phases).toEqual(['open', '0', '1']);
+            }
+
+        } finally {
+            Platform.OS = originalPlatform;
+            vi.unstubAllGlobals();
+        }
     });
 
     it('refuses to open protected export bytes without finite carrier admission', async () => {

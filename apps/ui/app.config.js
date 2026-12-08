@@ -520,6 +520,7 @@ const baseExpoConfig = {
             require("./plugins/withIosPodDeploymentTargetFloor.js"),
             require("./plugins/withIosExcludeMainTargetExpoUi.js"),
             require("./plugins/withIosSceneLifecycle.js"),
+            ["./plugins/withIosRustFrameworks.js", { excludedModules: excludedOptionalNativeModules }],
             require("./plugins/withEinkCompatibility.js"),
             require("./plugins/withAndroidReactNativeArchitectures.js"),
             require("./plugins/withAndroidRootBackToBackground.js"),

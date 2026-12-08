@@ -16,7 +16,8 @@ internal class HappierCryptoWorkerNative private constructor() {
 
     @JvmStatic
     external fun openOtherDataKeyEnvelopeV1Batch(
-      bodies: Array<ByteArray?>, recipientSeed: ByteArray, label: ByteArray,
+      bodies: Array<ByteArray?>, recipientSeed: ByteArray, label: ByteArray, context: ByteArray,
+      plaintextBytes: Int, recipientPublicKey: ByteArray?,
     ): Array<ByteArray?>
 
     @JvmStatic

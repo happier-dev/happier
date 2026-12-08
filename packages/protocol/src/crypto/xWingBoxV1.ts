@@ -93,11 +93,21 @@ export function sealXWingBoxV1(params: Readonly<{
   }
 }
 
-export function openXWingBoxV1(params: Readonly<{
+export type XWingBoxOpenInput = Readonly<{
   envelope: Uint8Array;
   recipient: XWingDraft11Recipient;
   purpose: XWingBoxPurpose;
   context: Uint8Array;
+}>;
+
+export type XWingBoxOpener = (input: XWingBoxOpenInput) => Promise<Uint8Array | null>;
+
+export async function openXWingBoxV1WithPortableKem(input: XWingBoxOpenInput): Promise<Uint8Array | null> {
+  const { loadXWingDraft11 } = await import('./xWingDraft11.js');
+  return openXWingBoxV1({ ...input, kem: await loadXWingDraft11() });
+}
+
+export function openXWingBoxV1(params: XWingBoxOpenInput & Readonly<{
   kem: XWingDraft11Kem;
   digest?: XWingBoxDigest;
 }>): Uint8Array | null {

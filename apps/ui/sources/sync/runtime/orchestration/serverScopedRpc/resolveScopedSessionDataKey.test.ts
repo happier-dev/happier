@@ -333,6 +333,27 @@ describe('resolveScopedSessionDataKey', () => {
     expect(runtimeFetchMock.mock.calls.filter(([input]) => String(input).includes('/v2/sessions/session-1')).length).toBe(2);
   });
 
+  it('carries the typed native worker failure instead of an unknown Session key', async () => {
+    runtimeFetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : String(input);
+      if (url.endsWith('/health') || url.endsWith('/v1/auth/ping')) {
+        return { ok: true, status: 200, json: async () => ({}) };
+      }
+      return { ok: true, status: 200, json: async () => ({ session: validSessionById }) };
+    });
+    const { NativeCryptoWorkerUnavailableError, NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON } = await import('@/sync/encryption/nativeCryptoWorker/types');
+    const decrypt = vi.fn(async () => { throw new NativeCryptoWorkerUnavailableError(NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON.missing); });
+
+    await expect(resolveScopedSessionCryptoContext({
+      serverId: 's-id',
+      serverUrl: 'https://server.example.test',
+      token: 'token',
+      sessionId: 'session-1',
+      decryptEncryptionKey: decrypt,
+    })).rejects.toMatchObject({ code: 'native_crypto_worker_unavailable' });
+    expect(decrypt).toHaveBeenCalledTimes(1);
+  });
+
   it('throws terminal auth instead of returning an unknown key for scoped 401 responses', async () => {
     runtimeFetchMock.mockImplementation(async (input: RequestInfo | URL) => {
       const url = typeof input === 'string' ? input : String(input);

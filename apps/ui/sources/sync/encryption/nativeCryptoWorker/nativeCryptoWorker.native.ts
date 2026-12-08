@@ -1,7 +1,8 @@
 import { requireNativeModule } from 'expo-modules-core';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { decodeEncryptedDataKeyEnvelopeV1Base64 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import type { XWingBoxOpenInput } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { parseSerializedJsonValue } from '@happier-dev/protocol/crypto/serializedJsonValue';
 
 import {
@@ -45,6 +46,12 @@ type HappierCryptoWorkerNativeModule = Readonly<{
         bodies: readonly string[],
         material: Readonly<{ otherRecipientSeedBase64: string; otherPurpose: string }>,
     ) => Promise<readonly (string | null)[]>;
+    openXWingBoxV1?: (
+        body: string,
+        material: Readonly<{ otherRecipientSeedBase64: string; otherRecipientPublicKeyBase64: string; otherPurpose: string }>,
+        context: string,
+        plaintextBytes: number,
+    ) => Promise<string | null>;
     decryptSecretboxJsonBatch?: (
         items: readonly NativeCryptoWorkerSecretboxJsonItem[],
     ) => Promise<readonly (string | null)[]>;
@@ -165,6 +172,35 @@ async function probeNativeModule(module: HappierCryptoWorkerNativeModule): Promi
             operation !== NATIVE_CRYPTO_WORKER_OPERATION.decryptDataKeyEnvelopeV1
             || typeof module.decryptDataKeyEnvelopeV1SharedMaterialBatch === 'function'),
     };
+}
+
+export async function probeNativeXWingBoxV1(): Promise<NativeCryptoWorkerCapability> {
+    const module = getNativeModule();
+    if (typeof module?.openXWingBoxV1 !== 'function') return unavailable(NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON.missing);
+    const capability = await probeNativeModule(module);
+    return capability.available
+        ? { ...capability, supportedOperations: [NATIVE_CRYPTO_WORKER_OPERATION.openXWingBoxV1] }
+        : capability;
+}
+
+export async function openNativeXWingBoxV1(input: XWingBoxOpenInput): Promise<Uint8Array | null> {
+    const module = getNativeModule();
+    if (!module?.openXWingBoxV1) throw new NativeCryptoWorkerUnavailableError(NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON.missing);
+    const { envelope, recipient, purpose, context } = input;
+    const plaintextBytes = envelope.length - XWING_BOX_V1_OVERHEAD_BYTES;
+    if (envelope[0] !== ENCRYPTED_DATA_KEY_OTHER_TAG || plaintextBytes <= 0) return null;
+    const opened = await module.openXWingBoxV1(encodeBase64(envelope.subarray(1)), {
+        otherRecipientSeedBase64: encodeBase64(recipient.secretKey),
+        otherRecipientPublicKeyBase64: encodeBase64(recipient.publicKey),
+        otherPurpose: purpose,
+    }, encodeBase64(context), plaintextBytes);
+    if (opened === null) return null;
+    const plaintext = decodeBase64(opened);
+    if (plaintext.length !== plaintextBytes || encodeBase64(plaintext) !== opened) {
+        plaintext.fill(0);
+        throw new NativeCryptoWorkerUnavailableError(NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON.unknown);
+    }
+    return plaintext;
 }
 
 function unavailableResult<T>(request: CryptoWorkerBatchRequest<unknown>): NativeCryptoWorkerBatchResult<T> {

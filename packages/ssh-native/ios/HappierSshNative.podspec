@@ -21,10 +21,7 @@ Pod::Spec.new do |s|
     'DEFINES_MODULE' => 'YES'
   }
 
-  s.prepare_command = <<-CMD
-    set -euo pipefail
-    bash "../scripts/build-rust-ios.sh"
-  CMD
+  # apps/ui/plugins/withIosRustFrameworks.js builds this framework during iOS prebuild.
 
   s.vendored_frameworks = [
     "vendor/happier-ssh-native/HappierSshNativeRust.xcframework"

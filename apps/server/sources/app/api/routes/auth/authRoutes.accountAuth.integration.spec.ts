@@ -1,4 +1,3 @@
-import { pqcWriterActivationEnabled } from '@happier-dev/protocol/crypto/pqcWriterActivation';
 import { createHash } from "node:crypto";
 import { createXWingDraft11Recipient } from "@happier-dev/protocol/crypto/xWingDraft11";
 import { openBoxBundleWithSecretKey } from "@happier-dev/protocol/crypto/boxBundle";
@@ -13,6 +12,11 @@ import {
 } from "@happier-dev/protocol/crypto/qrProvisioningV2";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+
+const writerActivation = vi.hoisted(() => ({ enabled: false }));
+vi.mock("@happier-dev/protocol/crypto/pqcWriterActivation", () => ({
+    get pqcWriterActivationEnabled() { return writerActivation.enabled; },
+}));
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
@@ -145,6 +149,7 @@ describe("authRoutes (account auth request) (integration)", () => {
     }, 120_000);
 
     afterEach(async () => {
+        writerActivation.enabled = false;
         await closeTrackedApps();
         harness.resetEnv();
         vi.unstubAllGlobals();
@@ -537,7 +542,8 @@ describe("authRoutes (account auth request) (integration)", () => {
         await app.close();
     });
 
-    it.skipIf(pqcWriterActivationEnabled)("keeps the existing Home QR registration active before token-writer activation", async () => {
+    it("keeps the existing Home QR registration active before token-writer activation", async () => {
+        writerActivation.enabled = false;
         const { publicKeyRaw, publicKeyBase64 } = createAccountKeypair();
         const app = createTestApp();
         authRoutes(app as any);
@@ -564,7 +570,8 @@ describe("authRoutes (account auth request) (integration)", () => {
         expect(await db.accountAuthRequest.count()).toBe(1);
     });
 
-    it.skipIf(!pqcWriterActivationEnabled)("continues only an already bound predecessor QR exchange after activation", async () => {
+    it("continues only an already bound predecessor QR exchange after activation", async () => {
+        writerActivation.enabled = true;
         const { publicKeyRaw, publicKeyBase64, secretKeyRaw } = createAccountKeypair();
         const account = await db.account.create({
             data: { publicKey: "qr-predecessor-continuation-account", encryptionMode: "plain" },
@@ -615,7 +622,8 @@ describe("authRoutes (account auth request) (integration)", () => {
         await expect(auth.verifyToken(new TextDecoder().decode(plaintext!))).resolves.toMatchObject({ userId: account.id });
     });
 
-    it.skipIf(!pqcWriterActivationEnabled).each(["plain", "e2ee"] as const)("returns the X-Wing token only to the exact admitted QR Home, Account and exchange (%s)", async (mode) => {
+    it.each(["plain", "e2ee"] as const)("returns the X-Wing token only to the exact admitted QR Home, Account and exchange (%s)", async (mode) => {
+        writerActivation.enabled = true;
         const { publicKeyRaw, recipient, publicKeyBase64 } = await createHomeQrKeypair(47);
 
         const account = mode === "e2ee" ? await createCurrentE2eeAccount() : await db.account.create({

@@ -98,6 +98,14 @@ Run's immutable cause; it is not an automatic trigger row.
 
 See [Automations](/extras/automations).
 
+## Native peer transport uses hybrid key exchange
+
+Native Happier apps, daemons and Homes connect over Iroh with `X25519MLKEM768`
+(X25519 plus ML-KEM-768) key exchange, directly or through a relay. Two
+connections stay classical: browser Iroh traffic, and the stock relay's own TLS
+listener. [Iroh transport relay](/self-hosting/iroh-relay#transport-encryption)
+explains what each one protects.
+
 ## The CLI change that breaks scripts
 
 `happier setup` no longer accepts `--cloud`, `--relay` or `--this-computer`.

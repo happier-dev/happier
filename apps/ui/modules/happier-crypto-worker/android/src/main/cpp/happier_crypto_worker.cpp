@@ -92,20 +92,23 @@ struct OtherRecipient {
     sodium_memzero(secretKey.data(), secretKey.size());
   }
 
-  void initialize(std::vector<unsigned char> &seed) {
+  void initialize(std::vector<unsigned char> &seed, const std::vector<unsigned char> &context,
+                  const std::vector<unsigned char> *expectedPublicKey) {
     if (seed.size() == crypto_kem_xwing_SEEDBYTES && !label.empty()) {
-      // Fixed DEKs on this worker have no carrier context. Transfer-key uses its own owner.
       const unsigned char empty = 0;
       ready = crypto_kem_xwing_seed_keypair(publicKey.data(), secretKey.data(), seed.data()) == 0 &&
-          crypto_hash_sha256(contextHash.data(), &empty, 0) == 0;
+          (expectedPublicKey == nullptr || (expectedPublicKey->size() == publicKey.size() &&
+           sodium_memcmp(expectedPublicKey->data(), publicKey.data(), publicKey.size()) == 0)) &&
+          crypto_hash_sha256(contextHash.data(), context.empty() ? &empty : context.data(), context.size()) == 0;
     }
     if (!seed.empty()) sodium_memzero(seed.data(), seed.size());
   }
 
-  bool open(const std::vector<unsigned char> &body, std::vector<unsigned char> &opened) const {
+  bool open(const std::vector<unsigned char> &body, size_t plaintextBytes, std::vector<unsigned char> &opened) const {
     constexpr size_t kemBytes = crypto_kem_xwing_CIPHERTEXTBYTES;
-    constexpr size_t boxedBytes = kDataKeyBytes + kSecretboxMacBytes;
-    if (!ready || body.size() != kemBytes + boxedBytes) return false;
+    constexpr size_t overhead = kemBytes + kSecretboxMacBytes;
+    if (!ready || body.size() < overhead || body.size() - overhead != plaintextBytes) return false;
+    const size_t boxedBytes = body.size() - kemBytes;
 
     std::array<unsigned char, crypto_kem_xwing_SHAREDSECRETBYTES> sharedSecret{};
     std::array<unsigned char, crypto_auth_hmacsha512_BYTES> material{};
@@ -114,7 +117,7 @@ struct OtherRecipient {
     transcript.insert(transcript.end(), body.begin(), body.begin() + kemBytes);
     transcript.insert(transcript.end(), publicKey.begin(), publicKey.end());
     transcript.insert(transcript.end(), contextHash.begin(), contextHash.end());
-    opened.assign(kDataKeyBytes, 0);
+    opened.assign(plaintextBytes, 0);
     const bool authenticated =
         crypto_kem_xwing_dec(sharedSecret.data(), body.data(), secretKey.data()) == 0 &&
         crypto_auth_hmacsha512(material.data(), transcript.data(), transcript.size(), sharedSecret.data()) == 0 &&
@@ -170,15 +173,18 @@ Java_dev_happier_cryptoworker_HappierCryptoWorkerNative_openDataKeyEnvelopeV1Bat
 
 extern "C" JNIEXPORT jobjectArray JNICALL
 Java_dev_happier_cryptoworker_HappierCryptoWorkerNative_openOtherDataKeyEnvelopeV1Batch(
-    JNIEnv *env, jclass, jobjectArray bodies, jbyteArray seedValue, jbyteArray labelValue) {
+    JNIEnv *env, jclass, jobjectArray bodies, jbyteArray seedValue, jbyteArray labelValue,
+    jbyteArray contextValue, jint plaintextBytes, jbyteArray publicKeyValue) {
   OtherRecipient other;
-  if (sodium_init() >= 0 && seedValue != nullptr && labelValue != nullptr) {
+  if (plaintextBytes > 0 && sodium_init() >= 0 && seedValue != nullptr && labelValue != nullptr && contextValue != nullptr) {
     other.label = toVector(env, labelValue);
     auto seed = toVector(env, seedValue);
-    other.initialize(seed);
+    const auto context = toVector(env, contextValue);
+    const auto publicKey = publicKeyValue == nullptr ? std::vector<unsigned char>{} : toVector(env, publicKeyValue);
+    other.initialize(seed, context, publicKeyValue == nullptr ? nullptr : &publicKey);
   }
   return openDataKeyBatch(env, bodies, [&](const auto &body, auto &opened) {
-    return other.open(body, opened);
+    return other.open(body, static_cast<size_t>(plaintextBytes), opened);
   });
 }
 

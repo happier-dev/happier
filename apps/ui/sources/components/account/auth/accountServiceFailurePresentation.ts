@@ -1,6 +1,7 @@
 import { ACCOUNT_DIRECTORY_ERROR_CODES_V1, AccountDirectoryErrorCodeV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { AccountDirectoryRequestError } from '@/sync/api/accountDirectory/accountDirectoryClient';
 import { t } from '@/text';
+import { NATIVE_CRYPTO_WORKER_UNAVAILABLE_CODE } from '@/sync/encryption/nativeCryptoWorker/types';
 import {
     isCompletedAccountPostAuthResult,
     type AccountPostAuthFailureCode,
@@ -96,7 +97,9 @@ export function describeAccountServiceFailure(code: AccountServiceFailureCode): 
                 case 'transport_unavailable':
                     return homeEnrollmentFailure(t('connect.homeEnrollmentRetryBody'));
                 case 'failed':
-                    return homeEnrollmentFailure(t('settingsAccount.accountServiceHomeConnectionFailed'));
+                    return code.reason === NATIVE_CRYPTO_WORKER_UNAVAILABLE_CODE
+                        ? { title: t('connect.updateRequiredTitle'), body: t('connect.updateRequiredBody') }
+                        : homeEnrollmentFailure(t('settingsAccount.accountServiceHomeConnectionFailed'));
                 case 'cancelled':
                     return oauthError('homeEnrollment');
                 default:

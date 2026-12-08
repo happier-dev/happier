@@ -1,8 +1,10 @@
+import { Platform } from 'react-native';
 import { resolveHomeEnrollmentPresentation } from '@/auth/pairing/pairingPresentation';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { sealHomeQrProvisioningResponseV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { XWING_DRAFT11_SEED_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { sealXWingBoxV1, type XWingDraft11Kem } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 
@@ -53,6 +55,10 @@ function createV2Context(overrides: Partial<NonNullable<AuthQrWaitOptions['v2Con
 }
 
 let kem: XWingDraft11Kem;
+
+function createProtectedQrTestRecipient() {
+    return createXWingDraft11Recipient(tweetnacl.randomBytes(XWING_DRAFT11_SEED_BYTES));
+}
 
 function authorizedV2(params: Readonly<{
     keypair: Awaited<ReturnType<typeof generateAuthKeyPair>>;
@@ -107,9 +113,28 @@ describe('authQRWait explicit-target enrollment', () => {
         vi.useRealTimers();
     });
 
+    it('reports an unavailable shipped phone worker without adopting a valid protected token', async () => {
+        const originalPlatform = Platform.OS;
+        Platform.OS = 'ios';
+        vi.stubGlobal('__DEV__', false);
+        try {
+            const keypair = await createXWingDraft11Recipient(new Uint8Array(32).fill(17));
+            const context = createV2Context();
+            endpointFetchMock.mockResolvedValueOnce(json(200, authorizedV2({ keypair, context, token: 'home-b-token' })));
+
+            await expect(authQRWait(keypair, HOME_B_TARGET, { v2Context: context })).resolves.toEqual({
+                ok: false, reason: 'native_crypto_worker_unavailable',
+            });
+            expect(endpointFetchMock).toHaveBeenCalledTimes(1);
+        } finally {
+            Platform.OS = originalPlatform;
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('polls only the explicit Home and opens canonical token-only v3 material', async () => {
         vi.useFakeTimers();
-        const keypair = await generateAuthKeyPair();
+        const keypair = await createProtectedQrTestRecipient();
         const context = createV2Context();
         endpointFetchMock.mockResolvedValueOnce(json(200, authorizedV2({ keypair, context, token: 'home-b-token' })));
 
@@ -127,7 +152,7 @@ describe('authQRWait explicit-target enrollment', () => {
 
     it.each(['valid', 'wrong-home', 'wrong-account', 'wrong-exchange', 'wrong-recipient', 'classical'] as const)(
         'admits a %s protected token only for the exact QR response', async (scenario) => {
-            const keypair = await generateAuthKeyPair();
+            const keypair = await createProtectedQrTestRecipient();
             const context = createV2Context();
             const payload = authorizedV2({ keypair, context, token: 'home-b-token' });
             const otherRecipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(92));
@@ -159,7 +184,7 @@ describe('authQRWait explicit-target enrollment', () => {
 
     it('maps canonical dataKey v3 material using X25519 scalar public derivation', async () => {
         vi.useFakeTimers();
-        const keypair = await generateAuthKeyPair();
+        const keypair = await createProtectedQrTestRecipient();
         const context = createV2Context();
         const dataKey = new Uint8Array(Array.from({ length: 32 }, (_, index) => index + 1));
         const publicKey = tweetnacl.box.keyPair.fromSecretKey(dataKey).publicKey;
@@ -177,7 +202,7 @@ describe('authQRWait explicit-target enrollment', () => {
 
     it('reports an unknown pairing envelope to the requester', async () => {
         vi.useFakeTimers();
-        const keypair = await generateAuthKeyPair();
+        const keypair = await createProtectedQrTestRecipient();
         const context = createV2Context();
         endpointFetchMock.mockResolvedValueOnce(json(200, authorizedV2({
             keypair,
@@ -199,7 +224,7 @@ describe('authQRWait explicit-target enrollment', () => {
         ['tampered', 'wrong_pairing_transcript'],
     ])('rejects %s response terminally', async (variant, expectedReason) => {
         vi.useFakeTimers();
-        const keypair = await generateAuthKeyPair();
+        const keypair = await createProtectedQrTestRecipient();
         const context = createV2Context();
         const valid = authorizedV2({ keypair, context, token: 't' });
         const payload = variant === 'oversized'
@@ -216,7 +241,7 @@ describe('authQRWait explicit-target enrollment', () => {
         ['whitespace-contaminated', (value: string) => `${value.slice(0, 4)} ${value.slice(4)}`],
     ])('rejects noncanonical %s tokenEncrypted base64 instead of lenient decoding', async (_variant, mutateTokenEncrypted) => {
         vi.useFakeTimers();
-        const keypair = await generateAuthKeyPair();
+        const keypair = await createProtectedQrTestRecipient();
         const context = createV2Context();
         const valid = authorizedV2({ keypair, context, token: 'home-b-token' });
         endpointFetchMock.mockResolvedValueOnce(json(200, {
@@ -234,7 +259,7 @@ describe('authQRWait explicit-target enrollment', () => {
         ['whitespace-only', '   '],
     ])('rejects %s in the decrypted raw token', async (_variant, token) => {
         vi.useFakeTimers();
-        const keypair = await generateAuthKeyPair();
+        const keypair = await createProtectedQrTestRecipient();
         const context = createV2Context();
         endpointFetchMock.mockResolvedValueOnce(json(200, authorizedV2({ keypair, context, token })));
 
@@ -245,7 +270,7 @@ describe('authQRWait explicit-target enrollment', () => {
 
     it('retries transient transport failure and then succeeds', async () => {
         vi.useFakeTimers();
-        const keypair = await generateAuthKeyPair();
+        const keypair = await createProtectedQrTestRecipient();
         const context = createV2Context();
         endpointFetchMock
             .mockRejectedValueOnce(new TypeError('network'))

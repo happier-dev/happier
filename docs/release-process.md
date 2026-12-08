@@ -605,8 +605,10 @@ producing it, rather than depending on what a build image happens to contain.
   pinned Rust toolchain, that target, and the `wasm-bindgen` CLI matching the
   locked crate before the bundle build runs. These are the same pins the
   Chromium real-transport lane proves the carrier with.
-- **Mobile carriers.** Gradle's `preBuild` task and the CocoaPods
-  `prepare_command` call `cargo` directly, so no pipeline step wraps them. The
+- **Mobile carriers.** Gradle's `preBuild` task and the iOS prebuild plugin
+  (`apps/ui/plugins/withIosRustFrameworks.js`, which runs each linked package's
+  `scripts/build-rust-ios.sh`; CocoaPods skips `prepare_command` for the local
+  `:path` pods Expo autolinks) call `cargo` directly, so no pipeline step wraps them. The
   channel is pinned by `packages/iroh-native/rust-toolchain.toml`, and the EAS
   `eas-build-pre-install` hook
   (`packages/iroh-native/scripts/ensure-rust-toolchain.mjs`) installs rustup when

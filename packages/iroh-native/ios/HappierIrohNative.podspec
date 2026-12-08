@@ -13,10 +13,7 @@ Pod::Spec.new do |s|
   s.source = { :path => '.' }
   s.static_framework = true
   s.dependency 'ExpoModulesCore'
-  s.prepare_command = <<-CMD
-    set -euo pipefail
-    bash "../scripts/build-rust-ios.sh"
-  CMD
+  # apps/ui/plugins/withIosRustFrameworks.js builds this framework during iOS prebuild.
   s.vendored_frameworks = 'vendor/happier-iroh-native/HappierIrohNativeRust.xcframework'
   s.resources = '../release-evidence/*'
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES' }

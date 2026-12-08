@@ -86,6 +86,31 @@ describe('captured Machine recipient preparation transport', () => {
         } finally { await home.dispose(); }
     });
 
+    it('reports an unavailable shipped phone worker instead of an unavailable Machine', async () => {
+        const secret = new Uint8Array(32).fill(63);
+        const author = await Encryption.create(secret);
+        author.configureNativeCryptoWorker({ routing: { mode: 'off' } });
+        const envelope = encodeBase64(await author.encryptEncryptionKey(new Uint8Array(32).fill(12), { suite: 'legacy', purpose: 'machine' }));
+        const home = await serveAccountHomes({ homes: [{ key: 'resource', serverUrl: 'https://native-worker-unavailable.test',
+            accountId: 'alice', accountMode: 'e2ee',
+            encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret }),
+            credentials: { token: createAccountTokenForTests('alice'), secret: encodeBase64(secret) } }],
+            route: request => request.path.endsWith('/data-key-envelopes') ? Response.json({
+                machineId: 'shared-machine', custodianAccountId: 'carol', encryptionMode: 'e2ee',
+                machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(envelope)),
+                callerDataEncryptionKey: envelope, nextCursor: null,
+                content: { metadata: '', metadataVersion: 1, daemonState: null, daemonStateVersion: 0 }, recipients: [],
+            }) : undefined });
+        const { NativeCryptoWorkerUnavailableError, NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON } = await import('@/sync/encryption/nativeCryptoWorker/types');
+        try {
+            await expect(prepareMachineDataKeyEnvelopesForScope({ scope: { serverId: home.homes.resource!.id, accountId: 'alice' },
+                machineId: 'shared-machine', isCurrent: () => true,
+                resolveTransferableMachineDataKey: async () => {
+                    throw new NativeCryptoWorkerUnavailableError(NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON.missing);
+                } })).resolves.toEqual({ kind: 'unavailable', code: 'native_crypto_worker_unavailable' });
+        } finally { await home.dispose(); }
+    });
+
     it('reads only pending recipient work across cold start, navigation and recipient changes', async () => {
         const secret = new Uint8Array(32).fill(61);
         const author = await Encryption.create(secret);

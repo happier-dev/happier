@@ -639,7 +639,7 @@ class ComponentName(context: Context, type: Class<*>)
       ['Base64.kt', 'package android.util\nobject Base64 { const val DEFAULT = 0; const val NO_WRAP = 2; fun decode(value: String, flags: Int) = java.util.Base64.getDecoder().decode(value); fun encodeToString(value: ByteArray, flags: Int) = java.util.Base64.getEncoder().encodeToString(value) }'],
       // The JNI envelope-opening boundary is unavailable on a host JVM. Keep
       // the canonical envelope adapter and real AES-GCM worker beneath it.
-      ['NativeCrypto.kt', 'package dev.happier.cryptoworker\nobject HappierCryptoWorkerNative { fun openDataKeyEnvelopeV1Batch(envelopes: Array<ByteArray?>, recipient: ByteArray?, self: ByteArray?): Array<ByteArray?> = envelopes.map { if ((it?.contentEquals(byteArrayOf(1)) == true && recipient?.contentEquals(byteArrayOf(9)) == true) || (it?.contentEquals(byteArrayOf(1)) == true && self?.contentEquals(ByteArray(32) { 8 }) == true)) ByteArray(32) { 7 } else null }.toTypedArray(); fun openOtherDataKeyEnvelopeV1Batch(bodies: Array<ByteArray?>, seed: ByteArray, label: ByteArray): Array<ByteArray?> = arrayOfNulls(bodies.size); fun openSecretboxJson(ciphertext: ByteArray, key: ByteArray): ByteArray? = null }'],
+      ['NativeCrypto.kt', 'package dev.happier.cryptoworker\nobject HappierCryptoWorkerNative { fun openDataKeyEnvelopeV1Batch(envelopes: Array<ByteArray?>, recipient: ByteArray?, self: ByteArray?): Array<ByteArray?> = envelopes.map { if ((it?.contentEquals(byteArrayOf(1)) == true && recipient?.contentEquals(byteArrayOf(9)) == true) || (it?.contentEquals(byteArrayOf(1)) == true && self?.contentEquals(ByteArray(32) { 8 }) == true)) ByteArray(32) { 7 } else null }.toTypedArray(); fun openOtherDataKeyEnvelopeV1Batch(bodies: Array<ByteArray?>, seed: ByteArray, label: ByteArray, context: ByteArray, plaintextBytes: Int, publicKey: ByteArray?): Array<ByteArray?> = arrayOfNulls(bodies.size); fun openSecretboxJson(ciphertext: ByteArray, key: ByteArray): ByteArray? = null }'],
       ['Firebase.kt', `package com.google.firebase.messaging
 class RemoteMessage(val data: Map<String, String>) {
   constructor(extras: android.os.Bundle): this(extras.values.filterKeys { !it.startsWith("gcm.n.") }.mapValues { it.value as String }) { if (extras.values["gcm.n.e"] == "1") notification = Notification(extras) }
@@ -785,6 +785,17 @@ test('Android worker opens shared content vectors and seals byte AES through rea
     return [kem.ct + vector.secretbox, kem.seed, xWing.kem[1].seed, vector.dataKey]
       .map(hex => Buffer.from(hex, 'hex').toString('base64')).concat(vector.purpose);
   }).map(vector => `listOf(${vector.map(value => JSON.stringify(value)).join(', ')})`).join(',\n');
+  const contextualRows = xWing.contextualEnvelopes.map(vector => {
+    const kem = xWing.kem[vector.kemVector];
+    return [
+      Buffer.from(kem.ct + vector.secretbox, 'hex').toString('base64'),
+      Buffer.from(kem.seed, 'hex').toString('base64'),
+      vector.purpose,
+      Buffer.from(vector.contextUtf8).toString('base64'),
+      Buffer.from(vector.plaintext, 'hex').toString('base64'),
+      Buffer.from(kem.pk, 'hex').toString('base64'),
+    ];
+  }).map(vector => `listOf(${vector.map(value => JSON.stringify(value)).join(', ')})`).join(',\n');
   const crypto = join(dirname(moduleRoot), 'happier-crypto-worker/android/src/main');
   const vendor = join(repo, 'node_modules/@more-tech/react-native-libsodium/libsodium/build/libsodium-apple/macos');
   const sodium = [process.env.HAPPIER_NATIVE_TEST_LIBSODIUM_ROOT, vendor, '/opt/homebrew/opt/libsodium', '/usr/local/opt/libsodium']
@@ -830,6 +841,21 @@ fun main(args: Array<String>) {
       check(HappierCryptoWorker.decryptOtherDataKeyEnvelopeV1Batch(listOf(encoded), material + wrong) ==
         listOf(null)) { "OTHER opened with the wrong recipient or purpose" }
     }
+  }
+  for (row in listOf(${contextualRows})) {
+    val (encoded, seed, purpose, context, expected) = row
+    val material = mapOf("otherRecipientSeedBase64" to seed, "otherPurpose" to purpose,
+      "otherRecipientPublicKeyBase64" to row[5])
+    val plaintextBytes = Base64.getDecoder().decode(expected).size
+    check(HappierCryptoWorker.openXWingBoxV1(encoded, material, context, plaintextBytes) == expected) {
+      "native contextual X-Wing vector failed"
+    }
+    check(HappierCryptoWorker.openXWingBoxV1(encoded, material, "AA==", plaintextBytes) == null) {
+      "X-Wing opened with the wrong context"
+    }
+    check(HappierCryptoWorker.openXWingBoxV1(encoded, material, context, plaintextBytes + 1) == null)
+    check(HappierCryptoWorker.openXWingBoxV1(encoded,
+      material + ("otherRecipientPublicKeyBase64" to "AA=="), context, plaintextBytes) == null)
   }
   for ((variant, ciphertext, expected64) in listOf(${rows})) {
     val opened = if (variant == "dataKey") HappierCryptoWorker.decryptAesGcmJsonBatch(listOf(mapOf("encryptedPayloadBase64" to ciphertext, "keyBase64" to key))).single()

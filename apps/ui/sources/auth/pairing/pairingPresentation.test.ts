@@ -8,7 +8,7 @@ type PresentationSource = Parameters<typeof resolveHomeEnrollmentPresentation>[0
 const DISPLAY_SOURCES: readonly PresentationSource[] = [
     ...(['generating', 'ready', 'adding', 'retryable_error', 'expired', 'invalid_request', 'update_required', 'succeeded'] as const)
         .map((phase) => ({ kind: 'trusted_home_display' as const, phase })),
-    ...(['generating', 'ready', 'adding', 'expired', 'invalid', 'pairing_disabled', 'code_generation_failed', 'succeeded'] as const)
+    ...(['generating', 'ready', 'adding', 'expired', 'invalid', 'pairing_disabled', 'code_generation_failed', 'update_required', 'succeeded'] as const)
         .map((phase) => ({ kind: 'requester_display' as const, phase })),
     { kind: 'requester_display', phase: 'retryable_error', partialCommit: false },
     { kind: 'requester_display', phase: 'retryable_error', partialCommit: true },

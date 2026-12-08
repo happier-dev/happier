@@ -56,6 +56,8 @@ function encodeOperation(operation: NativeCryptoWorkerOperation): number {
             return 2;
         case NATIVE_CRYPTO_WORKER_OPERATION.decryptAesGcmJson:
             return 3;
+        case NATIVE_CRYPTO_WORKER_OPERATION.openXWingBoxV1:
+            return 4;
     }
 }
 

@@ -273,6 +273,7 @@ export async function runNativeCryptoWorkerBatch<T>(
     // the Web Worker and the iOS bridge pay off at one item.
     const envelope = options.operation === NATIVE_CRYPTO_WORKER_OPERATION.decryptDataKeyEnvelopeV1;
     const webEnvelope = envelope && Platform.OS === 'web';
+    const asymmetric = envelope || options.operation === NATIVE_CRYPTO_WORKER_OPERATION.openXWingBoxV1;
     const requiresNativeXWing = options.opensXWing === true
         && (Platform.OS === 'ios' || Platform.OS === 'android')
         && (typeof __DEV__ === 'undefined' || !__DEV__);
@@ -289,9 +290,9 @@ export async function runNativeCryptoWorkerBatch<T>(
     }
     const declineReason: NativeCryptoWorkerRoutingDeclineReason | null = mode === 'off'
         ? NATIVE_CRYPTO_WORKER_ROUTING_DECLINE_REASON.routingDisabled
-        : !envelope && options.itemCount < routing.minBatchSize
+        : !asymmetric && options.itemCount < routing.minBatchSize
             ? NATIVE_CRYPTO_WORKER_ROUTING_DECLINE_REASON.belowMinBatchSize
-            : !envelope && options.payloadBytes < routing.minPayloadBytes
+            : !asymmetric && options.payloadBytes < routing.minPayloadBytes
                 ? NATIVE_CRYPTO_WORKER_ROUTING_DECLINE_REASON.belowMinPayloadBytes
                 : null;
     if (declineReason !== null) {

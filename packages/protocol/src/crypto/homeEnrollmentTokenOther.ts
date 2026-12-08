@@ -1,7 +1,7 @@
 import { decodeBase64, encodeBase64 } from './base64.js';
 import { createCanonicalJsonSigningInput } from './canonicalJson.js';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES } from './encryptedDataKeyEnvelopeFormatV1.js';
-import { openXWingBoxV1, sealXWingBoxV1, type XWingDraft11Recipient } from './xWingBoxV1.js';
+import { openXWingBoxV1WithPortableKem, sealXWingBoxV1, type XWingBoxOpener, type XWingDraft11Recipient } from './xWingBoxV1.js';
 import { loadXWingDraft11 } from './xWingDraft11.js';
 
 type HomeEnrollmentTokenPurpose = 'qr-token' | 'home-directory-approval';
@@ -63,11 +63,8 @@ export async function sealHomeEnrollmentTokenOther(params: HomeEnrollmentTokenPr
 export async function openHomeEnrollmentTokenOther(params: HomeEnrollmentTokenProfile & Readonly<{
   envelope: Uint8Array;
   recipient: XWingDraft11Recipient;
-}>): Promise<Uint8Array | null> {
+}>, openBox: XWingBoxOpener = openXWingBoxV1WithPortableKem): Promise<Uint8Array | null> {
   if (!isHomeEnrollmentTokenEnvelope(params.envelope, params.maxPlaintextBytes)) return null;
-  return openXWingBoxV1({
-    ...params,
-    context: createContext(params.admission),
-    kem: await loadXWingDraft11(),
-  });
+  const { envelope, recipient, purpose, admission } = params;
+  return openBox({ envelope, recipient, purpose, context: createContext(admission) });
 }

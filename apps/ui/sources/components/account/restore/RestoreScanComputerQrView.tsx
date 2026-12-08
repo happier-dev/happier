@@ -13,6 +13,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import { generateAuthKeyPair, authQRStart } from '@/auth/flows/qrStart';
+import { NATIVE_CRYPTO_WORKER_UNAVAILABLE_CODE } from '@/sync/encryption/nativeCryptoWorker/types';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { authQRWait } from '@/auth/flows/qrWait';
 import { classifyPairingLink } from '@/auth/pairing/classifyPairingLink';
@@ -1011,6 +1012,8 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     }
                     if (result.reason === 'expired') {
                         publishTerminalResult('expired');
+                    } else if (result.reason === NATIVE_CRYPTO_WORKER_UNAVAILABLE_CODE) {
+                        publishTerminalResult('update_required');
                     } else if (
                         result.reason === 'rejected'
                         || result.reason === PAIRING_CONTENT_RELINK_REQUIRED

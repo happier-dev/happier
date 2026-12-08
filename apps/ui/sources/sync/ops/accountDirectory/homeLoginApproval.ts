@@ -35,6 +35,8 @@ import {
 import { adoptDirectoryHome } from './adoptDirectoryHome';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { parseToken } from '@/utils/auth/parseToken';
+import { openContextualXWingBox } from '@/sync/encryption/nativeCryptoWorker/openContextualXWingBox';
+import { NativeCryptoWorkerUnavailableError } from '@/sync/encryption/nativeCryptoWorker/types';
 
 /**
  * Home-authoritative existing-device approval continuation. All requests target the exact
@@ -70,7 +72,7 @@ export type HomeLoginContinuationResult =
         resume?: () => Promise<HomeLoginContinuationResult>;
         cancel?: () => Promise<HomeLoginContinuationResult>;
     }>
-    | Readonly<{ kind: 'failed'; reason?: 'account_mismatch'; error?: unknown }>;
+    | Readonly<{ kind: 'failed'; reason?: 'account_mismatch' | NativeCryptoWorkerUnavailableError['code']; error?: unknown }>;
 
 function terminalRedemptionError(error: unknown): HomeLoginContinuationResult | null {
     if (error instanceof AccountDirectoryResponseError) return { kind: 'failed', error };
@@ -334,7 +336,7 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
                         ));
                     }
                 },
-                decodeHomeCredential: openDirectoryHomeLoginToken,
+                decodeHomeCredential: input => openDirectoryHomeLoginToken(input, openContextualXWingBox),
                 observeAuthenticatedHome: async ({ transport, credential }) => {
                     try {
                         const observation = await observeAuthenticatedServerFeaturesFresh({
@@ -447,6 +449,7 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
         return result.reason === 'redemption_expired' ? { kind: 'expired' } : { kind: 'failed' };
     }
     if (result.error instanceof HomeEnrollmentBoundaryError) return result.error.result;
+    if (result.error instanceof NativeCryptoWorkerUnavailableError) return { kind: 'failed', reason: result.error.code };
     return createExplicitResumeContinuation(
         continuationInput,
         'request_failed',

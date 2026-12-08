@@ -37,5 +37,22 @@
       "dataKey": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
       "secretbox": "4ecb7d0bdbce549c77107f4cab745f9d98135128289d0b9747844d94c2d63a624ec69facd4e01c8ca81e02cf8722f30a"
     }
+  ],
+  "contextualEnvelopeSource": "Draft-11 Appendix C plus Python HMAC-SHA-512/SHA-256 and libsodium secretbox",
+  "contextualEnvelopes": [
+    {
+      "purpose": "transfer-key",
+      "kemVector": 0,
+      "contextUtf8": "{\"accountId\":\"account_fixture\",\"direction\":\"download\",\"grantId\":\"grant_fixture\",\"homeId\":\"srv_fixture\",\"transferId\":\"transfer_fixture\"}",
+      "plaintext": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "secretbox": "753d137011597960e913b871a37615dba66b05c5472b41182d5a91e7f8458088b3726710a874441c454be7d01d4618c4"
+    },
+    {
+      "purpose": "qr-token",
+      "kemVector": 0,
+      "contextUtf8": "{\"accountId\":\"account_fixture\",\"admissionId\":\"exchange_fixture\",\"direction\":\"home-to-requester\",\"homeId\":\"srv_fixture\"}",
+      "plaintext": "666978747572652d686f6d652d746f6b656e",
+      "secretbox": "05187f9a54c553fef9b589283c9cb90fae81c1d6866bc42faf158472ee2635f0a2d8"
+    }
   ]
 }

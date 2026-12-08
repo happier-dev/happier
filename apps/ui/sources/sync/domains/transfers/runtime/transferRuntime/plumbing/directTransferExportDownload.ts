@@ -15,6 +15,7 @@ import { readBoundedResponseBody } from '@/utils/system/readBoundedResponseBody'
 import { runtimeFetchManualResponse } from '@/utils/system/runtimeFetch';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 
+import { NativeCryptoWorkerUnavailableError } from '@/sync/encryption/nativeCryptoWorker/types';
 import { createFiniteTransferRecipient, createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope, openFiniteTransfer } from './transferChunkEncryption';
 import { cleanupBulkTransferDestination } from './cleanupBulkTransferDestination';
 import { resolveBulkTransferJsonMaxBytes } from './resolveBulkTransferJsonMaxBytes';
@@ -169,7 +170,7 @@ function isDirectTransferOpenResponse(value: unknown): value is DirectTransferOp
         );
 }
 
-async function createDirectExportChunkReader(transferId: string, envelope: TransferEnvelope) {
+async function createDirectExportChunkReader(transferId: string, envelope: TransferEnvelope, signal?: AbortSignal) {
     if (envelope.format === 'chunk_envelope_v1') {
         const recipient = createTransferRecipientKeyPair();
         return {
@@ -199,7 +200,9 @@ async function createDirectExportChunkReader(transferId: string, envelope: Trans
                 if (!active.matchesManifest(exactManifest)) throw new Error('Direct export manifest changed during retry');
                 return;
             }
-            active = await openFiniteTransfer({ context: { ...admission, transferId, direction: 'download' }, manifest: exactManifest, recipient });
+            active = await openFiniteTransfer({
+                context: { ...admission, transferId, direction: 'download' }, manifest: exactManifest, recipient, signal,
+            });
         },
         async openChunk(sequence: number, payloadBase64: string, envelope: string) {
             if (!active || envelope) throw new Error('Direct export chunk returned invalid key material');
@@ -690,7 +693,7 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
         await cleanupFailedDestination(new Error(failure.error));
         return { ok: false, ...failure };
     }
-    const chunkReader = await createDirectExportChunkReader(prepare.transferId, carrierRoute.envelope);
+    const chunkReader = await createDirectExportChunkReader(prepare.transferId, carrierRoute.envelope, params.signal ?? undefined);
     const requestTimeoutMs = resolveMachineCarrierRequestTimeoutMs(params.timeoutMs, carrierRoute.carrierKind);
     const carrierRequest = carrierRoute.request;
 
@@ -820,7 +823,7 @@ export async function downloadBulkPayloadViaDirectExportToDestination(params: Re
             const cause = carrierRoute.releaseCarrier && !params.signal?.aborted && transportFailure
                 ? createMachineCarrierTransportFailure(error) : error;
             failure = { error: cause instanceof Error ? cause.message : 'Direct export download unavailable',
-                ...(cause instanceof CredentialRequestRedirectError ? { errorCode: cause.code }
+                ...(cause instanceof CredentialRequestRedirectError || cause instanceof NativeCryptoWorkerUnavailableError ? { errorCode: cause.code }
                     : cause instanceof Error && 'errorCode' in cause && typeof cause.errorCode === 'string'
                     ? { errorCode: cause.errorCode } : {}) };
             if (params.signal?.aborted) {
@@ -1002,7 +1005,7 @@ export async function downloadBulkJsonPayloadViaDirectExport<TPayload>(params: R
     if (carrierRoute.envelope.format === 'unavailable') {
         return { ok: false, error: MACHINE_CARRIER_REQUIRED_TRANSFER_ERROR, errorCode: carrierRoute.envelope.errorCode };
     }
-    const chunkReader = await createDirectExportChunkReader(prepare.transferId, carrierRoute.envelope);
+    const chunkReader = await createDirectExportChunkReader(prepare.transferId, carrierRoute.envelope, params.signal ?? undefined);
     const requestTimeoutMs = resolveMachineCarrierRequestTimeoutMs(params.timeoutMs, carrierRoute.carrierKind);
 
     let failure: Readonly<{ error: string; errorCode?: string }> = { error: 'Direct export download unavailable' };
@@ -1119,7 +1122,7 @@ export async function downloadBulkJsonPayloadViaDirectExport<TPayload>(params: R
             const cause = carrierRoute.releaseCarrier && !params.signal?.aborted && transportFailure
                 ? createMachineCarrierTransportFailure(error) : error;
             failure = { error: cause instanceof Error ? cause.message : 'Direct export download unavailable',
-                ...(cause instanceof CredentialRequestRedirectError ? { errorCode: cause.code }
+                ...(cause instanceof CredentialRequestRedirectError || cause instanceof NativeCryptoWorkerUnavailableError ? { errorCode: cause.code }
                     : cause instanceof Error && 'errorCode' in cause && typeof cause.errorCode === 'string'
                     ? { errorCode: cause.errorCode } : {}) };
             if (params.signal?.aborted || !hasMoreCandidates || !transportFailure) {

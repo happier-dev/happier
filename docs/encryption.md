@@ -11,8 +11,10 @@ For transport and event shapes, see `protocol.md`. For HTTP endpoints, see `api.
 
 Two native Iroh peers use `X25519MLKEM768` (X25519 plus ML-KEM-768) for
 TLS 1.3 key exchange across either a direct path or a relay. EndpointId
-authentication uses Ed25519. The peer handshake and the relay’s own TLS
-connection have separate key exchange policies. The native transport reports the
+authentication uses Ed25519. The stock `iroh-relay` 1.1.0 listener terminates
+its own TLS with classical key exchange (its build selects the ring provider);
+that outer connection carries routing and discovery traffic, and the native peer
+handshake stays hybrid inside it. The native transport reports the
 negotiated group once per authenticated connection in its Iroh diagnostics.
 
 Browser-over-Iroh uses classical key exchange, including for Iroh-only
@@ -8848,7 +8850,11 @@ recipient seed per batch to the native crypto worker, which uses libsodium
 1.0.22 X-Wing. A shipped phone reports native worker failures by default and
 returns a typed error for OTHER opens. Development builds may use the JavaScript
 opener. The Web Worker uses the same Protocol envelope contract. Phone clients
-seal OTHER in JavaScript. Notifications for shared OTHER Sessions use the generic preview.
+seal OTHER in JavaScript. Finite transfer downloads, Home QR enrollment, and
+Account Directory Home approval pass their admitted context and OTHER body to
+the same native worker on phones. If the worker is unavailable on a release
+build, these flows return `native_crypto_worker_unavailable`. Home enrollment
+asks the user to update the app. Notifications for shared OTHER Sessions use the generic preview.
 Activation follows the protected Session birth writer.
 
 Saved Secret creation, grants, envelope repair and E2EE conversion use that

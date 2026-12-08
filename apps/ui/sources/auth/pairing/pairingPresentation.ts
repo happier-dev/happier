@@ -77,7 +77,7 @@ type HomeEnrollmentPresentationSource =
     }>
     | Readonly<{
         kind: 'requester_display';
-        phase: 'generating' | 'ready' | 'adding' | 'retryable_error' | 'expired' | 'invalid' | 'rejected' | 'pairing_disabled' | 'code_generation_failed' | 'succeeded';
+        phase: 'generating' | 'ready' | 'adding' | 'retryable_error' | 'expired' | 'invalid' | 'rejected' | 'pairing_disabled' | 'code_generation_failed' | 'update_required' | 'succeeded';
         partialCommit?: boolean;
         failure?: Exclude<PairingProvisioningFailure, 'expired'> | typeof PAIRING_CONTENT_RELINK_REQUIRED;
         canRetryRetainedHome?: boolean;
@@ -317,6 +317,7 @@ export function resolveHomeEnrollmentPresentation(
                 recoveryAction: 'create_new_qr', liveRegion: 'assertive', activity: false,
             };
         }
+        if (source.phase === 'update_required') return TERMINAL_SCANNER_PRESENTATIONS.update_required;
         if (source.phase === 'rejected') {
             return { ...TERMINAL_SCANNER_PRESENTATIONS.rejected, recoveryAction: 'create_new_qr' };
         }

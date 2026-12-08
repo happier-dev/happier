@@ -26,6 +26,7 @@ import { computeHomeQrBindingProofV2, createHomeQrReverseInviteV2, deriveHomeQrR
 import { PAIRING_CONTENT_RELINK_REQUIRED, type PairingProvisioningFailure } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { enrollmentPollingBackoffMs } from '@/auth/enrollment/enrollmentPollingBackoff';
+import { NATIVE_CRYPTO_WORKER_UNAVAILABLE_CODE } from '@/sync/encryption/nativeCryptoWorker/types';
 import { admitDirectHomeQrV2 } from '@happier-dev/cli-common/homeEnrollment';
 
 export type ReversePairingPresentation =
@@ -35,7 +36,7 @@ export type ReversePairingPresentation =
     | Readonly<{ phase: 'succeeded'; descriptor: HomeConnectionDescriptorV1; profileId: string }>
     | Readonly<{ phase: 'expired'; descriptor: HomeConnectionDescriptorV1; renew: boolean }>
     | Readonly<{ phase: 'invalid'; descriptor?: HomeConnectionDescriptorV1; reason?: Exclude<PairingProvisioningFailure, 'expired'> | typeof PAIRING_CONTENT_RELINK_REQUIRED }>
-    | Readonly<{ phase: 'rejected' | 'pairing_disabled' | 'code_generation_failed'; descriptor?: HomeConnectionDescriptorV1 }>
+    | Readonly<{ phase: 'rejected' | 'pairing_disabled' | 'code_generation_failed' | 'update_required'; descriptor?: HomeConnectionDescriptorV1 }>
     | Readonly<{
         phase: 'retryable_error';
         descriptor?: HomeConnectionDescriptorV1;
@@ -322,6 +323,8 @@ export function useReversePairingSession(params: Readonly<{
                 if (result.reason === 'expired') {
                     // An early server refusal keeps the explicit recovery instead of registering in a loop.
                     publish(attempt, { phase: 'expired', descriptor, renew: Date.now() >= expiresAtMs });
+                } else if (result.reason === NATIVE_CRYPTO_WORKER_UNAVAILABLE_CODE || result.reason === 'update_required') {
+                    publish(attempt, { phase: 'update_required', descriptor });
                 } else if (result.reason === 'rejected') {
                     publish(attempt, { phase: 'rejected', descriptor });
                 } else if (result.reason === 'unknown_pairing_envelope' || result.reason === 'wrong_pairing_transcript'

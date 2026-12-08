@@ -37,6 +37,10 @@ describe('describeAccountPostAuthResultReason', () => {
             .toBe('connect.pairingRejectedBody');
         expect(describeAccountPostAuthResultReason(failure({ code: { source: 'home', code: 'expired' } }), context))
             .toBe('settingsAccount.accountServiceOAuth.errors.expired.body');
+        expect(describeAccountPostAuthResultReason(failure({
+            code: { source: 'home', code: 'failed', reason: 'native_crypto_worker_unavailable' },
+            recovery: 'stop',
+        }), context)).toBe('connect.updateRequiredBody');
     });
 
     it('presents an Account-mode mismatch as a recoverable Home link failure', () => {

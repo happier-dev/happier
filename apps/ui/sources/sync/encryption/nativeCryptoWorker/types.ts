@@ -2,6 +2,7 @@ import type { EncryptedDataKeyPurpose } from '@happier-dev/protocol/crypto/keyDe
 
 export const NATIVE_CRYPTO_WORKER_OPERATION = {
     decryptDataKeyEnvelopeV1: 'decryptDataKeyEnvelopeV1',
+    openXWingBoxV1: 'openXWingBoxV1',
     decryptSecretboxJson: 'decryptSecretboxJson',
     decryptAesGcmJson: 'decryptAesGcmJson',
 } as const;
@@ -132,8 +133,10 @@ export interface NativeCryptoWorker {
     ): Promise<NativeCryptoWorkerBatchResult<unknown | null>>;
 }
 
+export const NATIVE_CRYPTO_WORKER_UNAVAILABLE_CODE = 'native_crypto_worker_unavailable';
+
 export class NativeCryptoWorkerUnavailableError extends Error {
-    readonly code = 'native_crypto_worker_unavailable';
+    readonly code = NATIVE_CRYPTO_WORKER_UNAVAILABLE_CODE;
     readonly failureReason: NativeCryptoWorkerProbeFailureReason;
 
     constructor(failureReason: NativeCryptoWorkerProbeFailureReason) {
