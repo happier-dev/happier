@@ -210,6 +210,25 @@ describe('happier auth login', () => {
     }
   });
 
+  it('shows no approval guidance when the machine is already signed in', async () => {
+    readCredentialsMock.mockResolvedValue({
+      token: 'valid-token',
+      encryption: { type: 'legacy', secret: new Uint8Array(32) },
+    });
+    readSettingsMock.mockResolvedValue({ machineId: 'machine-1' });
+    const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const { handleAuthLogin } = await import('./login');
+      await handleAuthLogin(['--wait-timeout', '300']);
+
+      const output = consoleSpy.mock.calls.flat().map(String).join('\n');
+      expect(output).toContain('Already signed in');
+      expect(output).not.toMatch(/wait.*300 seconds|approval link/iu);
+    } finally {
+      consoleSpy.mockRestore();
+    }
+  });
+
   it('leaves the wait unbounded when no bound was asked for', async () => {
     delete process.env.HAPPIER_AUTH_WAIT_TIMEOUT_MS;
     const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
