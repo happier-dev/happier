@@ -80,7 +80,7 @@ export type WidgetAreaLayout<C> = Readonly<{
 type AdmittedArea = Readonly<{
     facts: Omit<Extract<WidgetAreaLayoutState<WidgetSurfaceContext>, { status: 'ready' }>, 'isCurrent' | 'isReadPending' | 'readFailure'>;
     publication: ReturnType<typeof storage.getState>['artifacts'][string] | undefined;
-    revision: WidgetSurfaceReadV1['revision'];
+    read: WidgetSurfaceReadV1;
     presets: WidgetAreaPort['presets'];
 }>;
 const RETIRED_WIDGET_AREA = Object.freeze({ status: 'unavailable', reasonCode: 'widget_area_scope_retired' } as const);
@@ -120,7 +120,7 @@ export function readAdmittedWidgetAreaPresetEdited(
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime || !areServerAccountScopesEqual(lifetime.scope, scope)) return undefined;
     const admitted = readCurrentWidgetAreaAdmission(surface, lifetime, presets);
-    return admitted?.publication && admitted.revision?.headerVersion === revision.headerVersion && admitted.revision.bodyVersion === revision.bodyVersion
+    return admitted?.publication && admitted.read.revision?.headerVersion === revision.headerVersion && admitted.read.revision.bodyVersion === revision.bodyVersion
         ? admitted.facts.preset?.isEdited : undefined;
 }
 
@@ -230,13 +230,13 @@ export function useWidgetAreaLayout<C extends WidgetSurfaceContext>(port: Widget
                 || storage.getState().artifacts[id] !== publication);
         };
         let next: WidgetAreaLayoutState<C>;
-        let revision: WidgetSurfaceReadV1['revision'];
+        let admittedRead: WidgetSurfaceReadV1 | undefined;
         let failedAcquisition = false;
         try {
             const result = await port.execute({ actionId: 'widgets.item.list' }, signal);
             const refused = failureCode(result);
             const parsed = result.ok ? WidgetSurfaceReadV1Schema.safeParse(result.result) : null;
-            revision = parsed?.success ? parsed.data.revision : undefined;
+            admittedRead = parsed?.success ? parsed.data : undefined;
             // The shared DTO also carries Board widths; this host consumes the existing area's native contract.
             const area = parsed?.success ? WidgetAreaLayoutV1Schema.safeParse({ v: 1, surface: parsed.data.surface, items: parsed.data.items }) : null;
             failedAcquisition = result.ok ? !parsed?.success || !area?.success
@@ -288,14 +288,14 @@ export function useWidgetAreaLayout<C extends WidgetSurfaceContext>(port: Widget
             }
         }
         settled = reconcile(baseline, settled);
-        if (next.status === 'ready' && settled.status === 'ready' && requestedId && admittedOwnerLifetime
+        if (next.status === 'ready' && settled.status === 'ready' && admittedRead && requestedId && admittedOwnerLifetime
             && areServerAccountScopesEqual(admittedLifetime?.scope, settled.surface)) {
             if (!retained) {
                 retained = new Map();
                 accountAreas.set(admittedOwnerLifetime, retained);
             }
             const { isCurrent: _current, isReadPending: _pending, readFailure: _failure, ...facts } = settled;
-            retained.set(requestedId, { facts, revision, publication: storage.getState().artifacts[requestedId], presets: port.presets });
+            retained.set(requestedId, { facts, read: admittedRead, publication: storage.getState().artifacts[requestedId], presets: port.presets });
         }
         setObservation(previous => settled === previous.state && previous.surface === port.surface
             ? previous : { surface: port.surface, ownerLifetime: admittedOwnerLifetime, state: settled });

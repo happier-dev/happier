@@ -771,6 +771,28 @@ it('retries the latest Usage period and Machine scope after a failed fourth swit
     } finally { artifactReadFails = false; artifactBatchReadFails = false; await hook.unmount(); }
 });
 
+it('resolves widget Refresh from a warm Usage layout without a second Artifact read', async () => {
+    const names = Object.fromEntries(USAGE_WIDGET_PRESET_IDS.map(id => [id, id])) as Record<typeof USAGE_WIDGET_PRESET_IDS[number], string>;
+    const providedContext = readUsageWidgetPageContext(readUsageWidgetPageScope(normalizeUsageQuery({ period: { relative: '7days' } })));
+    const hook = await renderHook(() => {
+        const binding = useUsageWidgetAreaBinding({ serverId: runtime.serverId, providedContext, names });
+        return { binding, layout: useWidgetAreaLayout(binding.port!, binding.context) };
+    });
+    try {
+        await vi.waitFor(() => expect(hook.getCurrent().layout.state.status).toBe('ready'));
+        const { binding, layout } = hook.getCurrent();
+        if (!binding.surface || layout.state.status !== 'ready') throw new Error('Expected the mounted Usage preset');
+        const instance = layout.state.placements.find(row => row.instance.definition.kind === 'builtin')?.instance;
+        if (!instance) throw new Error('Expected a native Usage widget');
+        const reads = layoutReadRequests;
+        const result = await createDefaultActionExecutor().execute('widgets.item.refresh', { ref: { surface: binding.surface, instanceId: instance.id } }, {
+            surface: 'ui', authority: 'present_user', serverId: runtime.serverId, expectedAccountId: 'account-a',
+        });
+        expect(result).toMatchObject({ ok: false, errorCode: 'widget_refresh_unavailable' });
+        expect(layoutReadRequests - reads).toBe(1);
+    } finally { await hook.unmount(); }
+});
+
 it('retains an admitted core-page area through a transient Artifact HTTP failure and admits recovery', async () => {
     const input = { serverId: runtime.serverId, pageId: 'usage', area: 'main', context: {}, presets: [
         { id: 'overview', name: 'Overview', items: [{ kind: 'widget' as const, instance: {

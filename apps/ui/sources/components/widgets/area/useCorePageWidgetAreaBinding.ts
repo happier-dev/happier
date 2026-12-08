@@ -98,9 +98,10 @@ export function useCorePageWidgetAreaBinding<C extends WidgetSurfaceContext>(inp
                 const defaultId = input.preset?.id ?? input.presets?.[0]?.id;
                 const destination = target.owner.kind === 'corePage' && !target.owner.layoutId && defaultId
                     ? { ...target, owner: { ...target.owner, layoutId: defaultId } } : target;
-                if (readAdmittedWidgetAreaLayout(destination, input.context, lifetime, presets)) {
+                const admission = readAdmittedWidgetAreaLayout(destination, input.context, lifetime, presets);
+                if (admission) {
                     readHandoff.cancel();
-                    return Promise.resolve({ ok: true, result: { surface: destination } });
+                    return Promise.resolve({ ok: true, result: admission.read });
                 }
                 return readHandoff.offer(destination, handoffBinding, signal, readSignal =>
                     execute('widgets.item.list', { surface: destination }, readSignal, input.context, isSelectionCurrent));
