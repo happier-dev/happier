@@ -4,7 +4,7 @@ import type { DatabaseStatementV1 } from '@happier-dev/plugin-sdk/database';
 import { decryptString, encryptString } from '@/modules/encrypt';
 import { inTx } from '@/storage/inTx';
 import type { HostedDataViewPublishInputV1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
-import { resolveArtifactAccessInTx, resolveArtifactAccessWithTimestampsInTx } from '@/app/artifacts/artifactAccessService';
+import { acquireArtifactPublicationLocksInTx, resolveArtifactAccessInTx, resolveArtifactAccessWithTimestampsInTx } from '@/app/artifacts/artifactAccessService';
 
 type DatabaseSource = Readonly<{
     kind: 'database_query';
@@ -48,6 +48,7 @@ export async function publishHostedDataView(input: PublishHostedDataViewInput): 
         return { ok: false, code: 'data_view_consent_required' };
     }
     return inTx(async tx => {
+        await acquireArtifactPublicationLocksInTx(tx, input.viewArtifactId, [input.actorAccountId]);
         const sourceContentDigest = input.source.kind === 'database_query'
             ? computeSavedDatabaseQueryContentDigestV1({
                 connectionRef: input.source.definition.connectionRef,

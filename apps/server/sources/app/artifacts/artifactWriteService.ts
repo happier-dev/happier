@@ -1,3 +1,4 @@
+import { removeHostedDataViewsForArtifactInTx } from '@/app/dataViews/hostedDataViewRemovalService';
 import { REVIEW_ARTIFACT_KIND_V1, type ReviewMetadataWriteV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { InvalidReviewRoundStateError, writeReviewRoundState } from '@/app/reviews/reviewRecordService';
 import { resolveReviewCreationPolicyInTx } from '@/app/reviews/reviewCreationPolicy';
@@ -2102,7 +2103,7 @@ export async function deleteArtifact(params: {
                     ...(params.artifactWhereGuard ? { AND: [params.artifactWhereGuard] } : {}),
                 }, data: { deletedAt } });
                 if (retired.count !== 1) throw new ArtifactDeleteVersionConflictError();
-                await invalidateHostedDataViewsForArtifactInTx(tx, artifactId, artifact.bodyVersion + 1);
+                await removeHostedDataViewsForArtifactInTx(tx, { viewArtifactId: artifactId, accountId: actorUserId });
                 afterTx(tx, () => notifyHumanPresenceAccessChanged({ artifactId }));
                 await publishWorkflowActionIndexChangedInTx(tx, { workflowId: artifactId,
                     recipients: recipientCursors, admittedAccountIds: [], workflowRevision: artifact.bodyVersion, removed: true });

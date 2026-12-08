@@ -1,14 +1,15 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import { HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1, HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1,
-  HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1 } from '../../dataViews/hostedDataViewActionIdsV1.js';
+  HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1, HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1 } from '../../dataViews/hostedDataViewActionIdsV1.js';
 import {
   HOSTED_DATA_VIEW_INVALIDATE_PATH_V1, HOSTED_DATA_VIEW_PUBLISH_PATH_V1,
   HostedDataViewInvalidateInputV1Schema, HostedDataViewInvalidateResultV1Schema,
+  HOSTED_DATA_VIEW_REMOVE_PATH_V1, HostedDataViewRemoveInputV1Schema, HostedDataViewRemoveResultV1Schema,
   HostedDataViewPublishInputV1Schema, HostedDataViewPublishResultV1Schema,
   HOSTED_DATA_VIEW_RESULT_PATH_V1, HostedDataViewReadResultInputV1Schema, HostedDataViewReadResultV1Schema,
 } from '../../dataViews/hostedDataViewActionsV1.js';
-import { homeDomainActionRow } from './homeDomainRow.js';
+import { homeDomainActionRow, homeDomainApprovalField } from './homeDomainRow.js';
 import { redactObservationInputPaths } from './observationRedaction.js';
 
 const publishReview = redactObservationInputPaths('sourceJson');
@@ -16,6 +17,18 @@ const pluginOnlySurfaces = { ui: false, voice: false, agent: false, mcp: false,
   cli: false, rpc: false } as const;
 
 export const HOSTED_DATA_VIEW_ACTION_SPECS = lazyActionSpecArray(() => Object.freeze([
+  homeDomainActionRow({
+    id: HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1,
+    title: 'Remove hosted Data View',
+    description: 'Withdraw Cloud access and erase retained results while keeping the saved view.',
+    safety: 'danger', sideEffectClass: 'write',
+    approval: { result: 'required', flow: 'blocking' },
+    cliPath: ['data-views', 'hosted', 'remove'],
+    method: 'POST', path: HOSTED_DATA_VIEW_REMOVE_PATH_V1,
+    inputSchema: HostedDataViewRemoveInputV1Schema,
+    outputSchema: HostedDataViewRemoveResultV1Schema,
+    inputHints: { fields: [homeDomainApprovalField('viewArtifactId', 'Saved view', { required: true })] },
+  }),
   { ...homeDomainActionRow({
     id: HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1,
     title: 'Read hosted Data View result',

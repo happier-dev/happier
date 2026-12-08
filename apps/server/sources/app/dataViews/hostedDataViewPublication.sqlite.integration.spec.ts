@@ -248,7 +248,7 @@ describe('hosted Data View publication', () => {
             .toMatchObject({ ok: false, code: 'data_view_revision_conflict' });
     });
 
-    it('invalidates hosted execution on an Artifact body edit or deletion, while a header edit retains consent', async () => {
+    it('invalidates on a body edit, erases on deletion, and retains consent on a header edit', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const mutableArtifact = () => db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
             kind: 'fixture', headerVersion: 1, bodyVersion: 1,
@@ -278,6 +278,6 @@ describe('hosted Data View publication', () => {
         const secondId = randomUUID();
         expect(await publish(retired.id, secondId)).toMatchObject({ ok: true });
         expect(await deleteArtifact({ actorUserId: owner.id, artifactId: retired.id })).toMatchObject({ ok: true });
-        expect((await db.dataView.findUniqueOrThrow({ where: { id: secondId } })).invalidatedAt).not.toBeNull();
+        expect(await db.dataView.findUnique({ where: { id: secondId } })).toBeNull();
     });
 });

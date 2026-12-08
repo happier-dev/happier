@@ -66,6 +66,15 @@ export const HostedDataViewInvalidateResultV1Schema = z.union([
   HostedDataViewInvalidateSuccessV1Schema, HostedDataViewInvalidateFailureV1Schema,
 ]);
 
+export const HOSTED_DATA_VIEW_REMOVE_PATH_V1 = '/v3/data-views/hosted/remove' as const;
+export const HostedDataViewRemoveInputV1Schema = z.strictObject({ viewArtifactId: id });
+export const HostedDataViewRemoveSuccessV1Schema = z.strictObject({ ok: z.literal(true) });
+export const HostedDataViewRemoveFailureV1Schema = z.strictObject({ ok: z.literal(false), code: z.literal('data_view_not_found') });
+export const HostedDataViewRemoveResultV1Schema = z.union([
+  HostedDataViewRemoveSuccessV1Schema, HostedDataViewRemoveFailureV1Schema,
+]);
+
 export const HostedDataViewActionFailureV1Schema = z.union([
+  HostedDataViewRemoveFailureV1Schema,
   HostedDataViewPublishFailureV1Schema, HostedDataViewInvalidateFailureV1Schema, HostedDataViewReadResultFailureV1Schema,
 ]);

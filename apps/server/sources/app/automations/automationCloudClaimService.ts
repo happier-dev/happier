@@ -12,6 +12,7 @@ import { HOSTED_SQL_CONCURRENCY_UNAVAILABLE, readHostedSqlConcurrency } from './
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { workflowRunSqlEnumList, workflowRunSqlIdentifier } from '@/app/workflows/workflowRunAttention';
 import { StoredCloudMediaHandoffsSchema, type StoredCloudMediaHandoff } from './automationCloudMediaHandoffs';
+import { retainHostedDataViewResultInTx } from '@/app/dataViews/hostedDataViewRemovalService';
 import { applyAutomationRunTerminalEffectsTx } from './automationRunSucceeded';
 
 export const CLOUD_AUTOMATION_LEASE_MS = 30_000;
@@ -270,14 +271,20 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
         const now = new Date();
         const run = await tx.automationRun.findFirst({ where: { id: params.runId, cloudJobKind: { not: null },
             claimedByWorkerId: params.workerId, attempt: params.attempt, state: 'running',
-            leaseExpiresAt: workerLeaseActiveWhere(now) }, select: { accountId: true, revision: true } });
+            leaseExpiresAt: workerLeaseActiveWhere(now) }, select: { accountId: true, revision: true,
+            cloudDataViewId: true, cloudDataViewRevision: true, startedAt: true } });
         if (!run) return false;
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: run.accountId, runIds: [params.runId] });
         const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, run.accountId, 'content');
         if (fence.status !== 'ready') return false;
+        const retainProjection = params.projection && run.cloudDataViewId && run.cloudDataViewRevision !== null
+            && run.startedAt && await retainHostedDataViewResultInTx(tx, {
+                id: run.cloudDataViewId, accountId: run.accountId, revision: run.cloudDataViewRevision,
+                runStartedAt: run.startedAt,
+            });
         const settled = await settleCloudRunInTx({ tx, runId: params.runId, accountId: run.accountId,
             previousState: 'running', state: params.outcome.kind, errorCode: params.outcome.errorCode ?? null,
-            now, revision: run.revision, projection: params.projection });
+            now, revision: run.revision, projection: retainProjection ? params.projection : undefined });
         if (settled) afterTx(tx, () => publishHomeWorkerWake('growth'));
         return settled;
     }, { isolationLevel: 'ReadCommitted', transactionClass: 'automation-cloud-settle' });

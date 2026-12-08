@@ -97,6 +97,7 @@ import {
 } from "./automationWorkerPublisher";
 import { resolveWorkflowAutomationWorkerPublisher, resolveAutomationRunWorkerPublisher } from './automationWorkerPublisher';
 import { registerHostedDataViewInvalidationRoute } from '@/app/dataViews/hostedDataViewInvalidationRoute';
+import { registerHostedDataViewRemovalRoute } from '@/app/dataViews/hostedDataViewRemovalRoute';
 
 async function getCurrentAutomationAccountCurrentness(accountId: string) {
     const account = await db.account.findUnique({
@@ -207,6 +208,7 @@ export function registerAutomationV3Routes(
     workerPublisherDependencies: AutomationWorkerPublisherDependencies = DEFAULT_AUTOMATION_WORKER_PUBLISHER_DEPENDENCIES,
 ): void {
     registerHostedDataViewInvalidationRoute(app);
+    registerHostedDataViewRemovalRoute(app);
     const readDefinitions = async (accountId: string, query: z.infer<typeof AutomationDefinitionQueryRequestSchema>, reply: FastifyReply,
         authentication: ReturnType<typeof readTeamOperationAuthenticationFromRequest>) => {
         try {

@@ -3,8 +3,8 @@ import { listActionSpecs } from './actionSpecs.js';
 import { PluginInvocableActionIdSchema } from './pluginActionSurface.js';
 import { bindHomeDomainActionHttpRequestV1, isHomeDomainActionIdV1,
   readHomeDomainActionErrorV1 } from './homeDomainActionFamily.js';
-import { HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1, HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1 } from '../dataViews/hostedDataViewActionIdsV1.js';
-import { HOSTED_DATA_VIEW_INVALIDATE_PATH_V1, HOSTED_DATA_VIEW_PUBLISH_PATH_V1 } from '../dataViews/hostedDataViewActionsV1.js';
+import { HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1, HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1, HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1 } from '../dataViews/hostedDataViewActionIdsV1.js';
+import { HOSTED_DATA_VIEW_INVALIDATE_PATH_V1, HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HOSTED_DATA_VIEW_REMOVE_PATH_V1 } from '../dataViews/hostedDataViewActionsV1.js';
 
 describe('hosted Data View Home Actions', () => {
   it('binds publication and invalidation to their Home routes with admitted requester authority', () => {
@@ -28,6 +28,16 @@ describe('hosted Data View Home Actions', () => {
           consent: { cloudMayReadSource: true } });
       expect(request).toMatchObject({ method: 'POST', path });
     }
+  });
+
+  it('requires approval by default before removing hosted data', () => {
+    const id = HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1;
+    const spec = listActionSpecs().find(row => row.id === id);
+    expect(spec).toMatchObject({ safety: 'danger', approval: { result: 'required', flow: 'blocking' } });
+    if (!isHomeDomainActionIdV1(id)) throw new Error('Missing hosted removal Action');
+    expect(bindHomeDomainActionHttpRequestV1(id, { viewArtifactId: 'artifact-1' })).toMatchObject({
+      method: 'POST', path: HOSTED_DATA_VIEW_REMOVE_PATH_V1, body: { viewArtifactId: 'artifact-1' },
+    });
   });
 
   it('hides SQL and credential operands from approval and observed Action input', () => {

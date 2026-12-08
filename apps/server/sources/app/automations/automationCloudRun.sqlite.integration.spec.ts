@@ -617,11 +617,59 @@ describe('Cloud Automation occurrence', () => {
             select: { state: true, errorCode: true } })).toEqual({ state: 'failed', errorCode: 'data_view_revision_invalidated' });
 
         const deleted = await createRun();
+        const completed = await db.automationRun.create({ data: {
+            accountId: deleted.run.accountId, automationId: deleted.run.automationId,
+            cloudJobKind: 'data_view_run', cloudDataViewId: deleted.run.cloudDataViewId,
+            cloudDataViewRevision: deleted.run.cloudDataViewRevision,
+            triggerId: deleted.run.triggerId, causeKind: 'trigger', causeTriggerKind: 'schedule',
+            causeTriggerRevision: deleted.run.causeTriggerRevision, causeOccurredAt: now, causeScheduledFor: now,
+            occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: deleted.run.triggerId!,
+                evidence: { v: 1, kind: 'schedule', scheduledFor: now.getTime() } }),
+            scheduledAt: now, dueAt: now, state: 'succeeded',
+            dataViewResultCiphertext: Buffer.from('retained-projection'), dataViewResultRowCount: 1,
+        } });
         expect(await deleteArtifact({ actorUserId: deleted.artifact.accountId,
             artifactId: deleted.artifact.id })).toMatchObject({ ok: true });
+        expect(await db.dataView.count({ where: { viewArtifactId: deleted.artifact.id } })).toBe(0);
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: completed.id }, select: {
+            dataViewResultCiphertext: true, dataViewResultRowCount: true,
+        } })).toEqual({ dataViewResultCiphertext: null, dataViewResultRowCount: null });
         expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: deleted.run.id },
             select: { state: true, errorCode: true } })).toEqual({ state: 'failed', errorCode: 'data_view_revision_invalidated' });
+
+        const withdrawn = await createRun();
+        const stranger = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const remove = (accountId: string) => app.inject({ method: 'POST', url: '/v3/data-views/hosted/remove',
+                headers: { 'x-test-user-id': accountId }, payload: { viewArtifactId: withdrawn.artifact.id } });
+            const denied = await remove(stranger.id);
+            expect(denied.statusCode).toBe(404);
+            expect(denied.json()).toEqual({ ok: false, code: 'data_view_not_found' });
+
+            for (const _ of [1, 2]) {
+                const response = await remove(withdrawn.artifact.accountId);
+                expect(response.statusCode).toBe(200);
+                expect(response.json()).toEqual({ ok: true });
+            }
+        });
+        expect(await db.artifact.findUnique({ where: { id: withdrawn.artifact.id }, select: { deletedAt: true } }))
+            .toEqual({ deletedAt: null });
+        expect(await db.dataView.count({ where: { viewArtifactId: withdrawn.artifact.id } })).toBe(0);
+        expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
+
+        const running = await createRun();
+        const workerId = randomUUID();
+        const claim = await claimNextCloudAutomationRun({ workerId });
+        expect(claim?.runId).toBe(running.run.id);
+        expect(await startCloudAutomationRun({ runId: running.run.id, workerId, attempt: claim!.attempt })).toBe(true);
+        expect(await deleteArtifact({ actorUserId: running.artifact.accountId,
+            artifactId: running.artifact.id })).toMatchObject({ ok: true });
+        expect(await settleCloudAutomationRun({ runId: running.run.id, workerId, attempt: claim!.attempt,
+            outcome: { kind: 'succeeded' }, projection: { ciphertext: Buffer.from('late-projection'), rowCount: 1 } })).toBe(true);
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: running.run.id }, select: {
+            state: true, dataViewResultCiphertext: true,
+        } })).toEqual({ state: 'succeeded', dataViewResultCiphertext: null });
     });
 
     it('never retries a Social provider effect after the running lease expires', async () => {
