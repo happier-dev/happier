@@ -20,7 +20,7 @@ import { SessionListCredentialScopeDeniedError, SessionListInvalidCursorError, S
 import { createV2SessionListServerTiming } from "@/app/session/listing/timing";
 import { isSessionMetadataPrivacyUpgradeRequiredError } from "@/app/session/metadata/sessionMetadataRecipientProjection";
 import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorContext";
-import { listMachineControlWorkflowRuns, listWorkflowRuns } from "@/app/workflows/workflowRunService";
+import { listStoredWorkflowRuns, WorkflowRunListStorageOperationSchema } from "@/app/workflows/runs/listStorage";
 import { inReadSnapshot } from "@/storage/inTx";
 
 async function listHomeSessions(request: FastifyRequest, rawInput: unknown): Promise<ActionExecuteResult> {
@@ -67,21 +67,15 @@ async function listHomeWorkflowRuns(input: unknown, request: FastifyRequest, con
     const actionId = "workflow.run.list";
     const owner = createWorkflowAccountRunActionOwner({
         resolveAccountId: async () => request.userId,
+        resolveSubjectServerId: async () => await readCurrentServerIdentityId(),
         resolveReadEncryption: async () => ({ witness: { mode: "plain" } }),
         // The list port cannot start work, open a Machine workspace, or prepare recipient keys.
         resolveEncryption: async () => { throw new Error("workflow_run_list_requires_read_encryption"); },
-        definitions: { get: async () => null },
+        definitions: { get: async () => { throw new Error("workflow_run_list_has_no_definition_port"); } },
         normalizeAbsolutePath: () => null,
         randomBytes: () => { throw new Error("workflow_run_list_has_no_write_port"); },
         storage: { execute: async operation => {
-            if (operation.operation !== "list") throw new Error("workflow_run_list_has_no_write_port");
-            const { projection, ...selection } = operation.request;
-            const listInput = { ...selection, accountId: request.userId, pageByteLimit: operation.pageByteLimit,
-                subjectIndex: operation.subjectIndex, includeActiveWaits: operation.includeSubjectActiveWaits ?? selection.includeActiveWaits,
-            };
-            return projection === "machine_control"
-                ? await listMachineControlWorkflowRuns(listInput)
-                : await listWorkflowRuns({ ...listInput, projection });
+            return await listStoredWorkflowRuns(request.userId, WorkflowRunListStorageOperationSchema.parse(operation));
         } },
     });
     try {

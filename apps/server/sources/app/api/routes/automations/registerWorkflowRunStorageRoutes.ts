@@ -5,10 +5,9 @@ import { isTransactionStorageError, readDatabaseErrorCode } from '@/storage/tran
 import { z } from "zod/mini";
 import { extend } from "zod/mini";
 import { AutomationAccountCurrentnessWitnessV1Schema } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
-import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { isWorkflowRunExecutorStorageOperationV1, WORKFLOW_RUN_STORAGE_HTTP_PATH as PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { WorkflowInvocationLifecycleV1Schema, WorkflowRunDirectOriginV1Schema, WorkflowRunStateV1Schema, WorkflowRunSummaryV1Schema, WorkflowRunDestinationWriteV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { WorkflowInvocationListRequestV1Schema, WorkflowRunCancelRequestV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunSummariesRequestV1Schema, WorkflowRunWaitConditionsV1Schema, WorkflowRunReadStateSetRequestV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowInvocationListRequestV1Schema, WorkflowRunCancelRequestV1Schema, WorkflowRunSummariesRequestV1Schema, WorkflowRunWaitConditionsV1Schema, WorkflowRunReadStateSetRequestV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowDefinitionIdV1Schema, WorkflowInvocationRecordIdSchema } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { WorkflowRunAdmissionPreparationInputV1Schema, WorkflowRunExecutionAdmissionV1Schema, WorkflowRunRecipientCensusInputV1Schema, WorkflowRunRecipientKeyEnvelopeCommitInputV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { WorkflowRunOnCompleteV1Schema } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
@@ -31,8 +30,6 @@ import {
     initializeWorkflowRunExecution,
     listWorkflowRunInvocations,
     listWorkflowRunsForRecovery,
-    listWorkflowRuns,
-    listMachineControlWorkflowRuns,
     summarizeWorkflowRuns,
     pauseWorkflowRun,
     resumeWorkflowRunBoundary,
@@ -48,6 +45,7 @@ import {
     WorkflowRunServiceError,
     recordWorkflowRequesterCustodyUnavailable,
 } from "@/app/workflows/workflowRunService";
+import { listStoredWorkflowRuns, WorkflowRunListStorageOperationSchema, WorkflowRunPageByteLimitSchema as PageByteLimitSchema } from "@/app/workflows/runs/listStorage";
 import { WorkflowStoredContentError } from "@/app/workflows/runs/storedContent";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { getActivePrismaRuntime } from "@/storage/prisma";
@@ -64,7 +62,6 @@ import {
     type AutomationWorkerPublisherDependencies,
 } from "./automationWorkerPublisher";
 
-const PageByteLimitSchema = z.number().check(z.int(), z.positive(), z.maximum(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES), z.int());
 const InvocationContentWriteShape = {
     publisherMachineId: z.optional(z.string().check(z.minLength(1))), runId: z.string().check(z.minLength(1)), invocationId: z.string().check(z.minLength(1)),
     invocationAttempt: z.string().check(z.regex(/^(0|[1-9][0-9]*)$/)),
@@ -117,7 +114,7 @@ const OperationSchema = lazyZodSchema(() => z.discriminatedUnion("operation", [
     z.strictObject({ operation: z.literal("wait"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), runId: z.string().check(z.minLength(1)), conditions: z.optional(WorkflowRunWaitConditionsV1Schema), timeoutSeconds: z.optional(z.literal(0)), afterRevision: z.optional(z.number().check(z.int(), z.nonnegative(), z.int())) }),
     z.strictObject({ operation: z.enum(["pause", "resume"]), publisherMachineId: z.optional(z.string().check(z.minLength(1))), runId: z.string().check(z.minLength(1)), expectedRevision: z.number().check(z.int(), z.nonnegative()) }),
     extend(WorkflowRunCancelRequestV1Schema, { operation: z.literal("cancel"), publisherMachineId: z.optional(z.string().check(z.minLength(1))) }),
-    z.strictObject({ operation: z.literal("list"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), request: WorkflowRunListRequestV1Schema, subjectIndex: z.optional(WorkflowRunTriageSubjectIndexV1Schema), includeSubjectActiveWaits: z.optional(z.literal(true)), pageByteLimit: PageByteLimitSchema }),
+    WorkflowRunListStorageOperationSchema,
     z.strictObject({ operation: z.literal("summaries"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), request: WorkflowRunSummariesRequestV1Schema, pageByteLimit: PageByteLimitSchema }),
     z.strictObject({ operation: z.literal("delivery.pull"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), originSessionId: z.string().check(z.minLength(1)), cursor: z.optional(z.string()), limit: z.optional(z.number().check(z.int(), z.positive(), z.int())), pageByteLimit: PageByteLimitSchema }),
     z.strictObject({ operation: z.literal("delivery.ack"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), runId: z.string().check(z.minLength(1)), revision: z.number().check(z.int(), z.nonnegative(), z.int()) }),
@@ -255,16 +252,7 @@ export function registerWorkflowRunStorageRoutes(
                     const input = { accountId: request.userId, runId: body.runId, expectedRevision: body.expectedRevision, lifecyclePoolSelections };
                     return body.machineId ? await cancelWorkflowRunAsMachineOwner({ ...input, machineId: body.machineId }) : await cancelWorkflowRun(input);
                 }
-                case "list": {
-                    if (body.request.subject !== undefined || body.subjectIndex && body.request.projection !== undefined
-                        || body.includeSubjectActiveWaits && !body.subjectIndex) {
-                        throw new WorkflowRunServiceError('invalid_input');
-                    }
-                    const input = { accountId: request.userId, ...body.request, subjectIndex: body.subjectIndex,
-                        includeActiveWaits: body.includeSubjectActiveWaits ?? body.request.includeActiveWaits, pageByteLimit: body.pageByteLimit };
-                    if (body.request.projection === "machine_control") return await listMachineControlWorkflowRuns(input);
-                    return await listWorkflowRuns({ ...input, projection: body.request.projection });
-                }
+                case "list": return await listStoredWorkflowRuns(request.userId, body);
                 case "summaries": return await summarizeWorkflowRuns({ accountId: request.userId, ...body.request, pageByteLimit: body.pageByteLimit });
                 case "delivery.pull": return await pullWorkflowRunOriginDelivery({ accountId: request.userId, originSessionId: body.originSessionId, ...(body.cursor ? { cursor: body.cursor } : {}), ...(body.limit ? { limit: body.limit } : {}), pageByteLimit: body.pageByteLimit });
                 case "delivery.ack": return await ackWorkflowRunOriginDelivery({ accountId: request.userId, runId: body.runId, revision: body.revision });

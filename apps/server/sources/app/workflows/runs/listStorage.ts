@@ -1,0 +1,35 @@
+import { z } from "zod/mini";
+import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from "@happier-dev/protocol/actions/externalActionLimits";
+import { WorkflowRunTriageSubjectIndexV1Schema } from "@happier-dev/protocol/automations/automationSubjectV1";
+import { WorkflowRunListRequestV1Schema } from "@happier-dev/protocol/workflows/actionsV1";
+
+import { listMachineControlWorkflowRuns, listWorkflowRuns, WorkflowRunServiceError } from "@/app/workflows/workflowRunService";
+
+export const WorkflowRunPageByteLimitSchema = z.number().check(z.int(), z.positive(),
+    z.maximum(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES));
+
+export const WorkflowRunListStorageOperationSchema = z.strictObject({
+    operation: z.literal("list"),
+    publisherMachineId: z.optional(z.string().check(z.minLength(1))),
+    request: WorkflowRunListRequestV1Schema,
+    subjectIndex: z.optional(WorkflowRunTriageSubjectIndexV1Schema),
+    includeSubjectActiveWaits: z.optional(z.literal(true)),
+    pageByteLimit: WorkflowRunPageByteLimitSchema,
+});
+
+export async function listStoredWorkflowRuns(
+    accountId: string,
+    operation: z.infer<typeof WorkflowRunListStorageOperationSchema>,
+) {
+    const { request, subjectIndex, includeSubjectActiveWaits, pageByteLimit } = operation;
+    if (request.subject !== undefined || subjectIndex && request.projection !== undefined
+        || includeSubjectActiveWaits && !subjectIndex) {
+        throw new WorkflowRunServiceError("invalid_input");
+    }
+    const input = {
+        accountId, ...request, subjectIndex, pageByteLimit,
+        includeActiveWaits: includeSubjectActiveWaits ?? request.includeActiveWaits,
+    };
+    if (request.projection === "machine_control") return await listMachineControlWorkflowRuns(input);
+    return await listWorkflowRuns({ ...input, projection: request.projection });
+}
