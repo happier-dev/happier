@@ -1,7 +1,10 @@
 import { PLANS_RESET_REDEEM_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { PlanResetRedeemResultV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
 
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { log } from '@/log';
+import { publishAccountPlanAfterReset } from '@/sync/domains/plans/accountPlanResource';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
   isTeamActionApprovalPendingError,
   runTeamAction,
@@ -32,6 +35,7 @@ export async function redeemPlanReset(
     grantId: string;
   }>,
 ): Promise<PlanResetRedeemOutcome> {
+  const account = captureActiveServerAccountScopeLifetime();
   try {
     const redeemed = await runTeamAction({
       scope: params.scope,
@@ -42,7 +46,14 @@ export async function redeemPlanReset(
     });
     if (redeemed.kind === 'failed')
       return { kind: 'refused', code: redeemed.failure.code ?? null };
-    const { meter, amount, expiresAt } = redeemed.value;
+    const { meter, amount, expiresAt, quota } = redeemed.value;
+    if (account && areServerAccountScopesEqual(account.scope, params.scope)) {
+      try {
+        await publishAccountPlanAfterReset(account, quota);
+      } catch {
+        log.log('[plans] plan projection failed after reset redemption');
+      }
+    }
     return { kind: 'applied', meter, amount, expiresAt };
   } catch (error) {
     if (isTeamActionApprovalPendingError(error))

@@ -71,7 +71,21 @@ export function registerAccountPlanRoute(app: Fastify): void {
             if (result.error === 'reset_token_expired') return reply.code(410).send({ error: result.error });
             return reply.code(404).send({ error: result.error });
         }
-        return reply.send({ amount: result.amount, meter: result.meter,
-            period: result.period, expiresAt: result.expiresAt.toISOString() });
+        const receipt = { amount: result.amount, meter: result.meter,
+            period: result.period, expiresAt: result.expiresAt.toISOString() };
+        if (!('grantId' in request.body) || request.authAuthority !== 'present_user'
+            || request.externalActionExecutionAuthorized) return reply.send(receipt);
+
+        try {
+            const authentication = readSessionAccessAuthenticationFromRequest(request);
+            const plan = await inReadSnapshot(tx => readAccountPlanInTx(tx, {
+                accountId: request.userId, env, authentication, includeQuota: true,
+                bits: { plans: true, supporter: false },
+            }));
+            return reply.send(plan?.quota ? { ...receipt, quota: plan.quota } : receipt);
+        } catch {
+            request.log.warn('Account quota projection failed after reset redemption');
+            return reply.send(receipt);
+        }
     });
 }

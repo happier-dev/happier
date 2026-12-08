@@ -1,10 +1,10 @@
 import * as React from 'react';
 
-import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import type { AccountPlanQuotaV1, AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import { log } from '@/log';
 import { fetchAccountPlan } from '@/sync/api/account/apiAccountPlan';
-import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
+import { captureActiveServerAccountScopeCurrentness, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot, subscribeActiveServer } from '@/sync/domains/server/serverRuntime';
 
@@ -136,6 +136,28 @@ export function invalidateAccountPlan(homeId?: string): void {
 /** Check again / Retry: the read-your-own-write path. */
 export function refreshAccountPlan(): Promise<void> {
     return load(activeServerId());
+}
+
+/** A successful reset can carry the Home's quota projection read after the grant committed. */
+export async function publishAccountPlanAfterReset(account: ActiveServerAccountScopeLifetime,
+    quota: AccountPlanQuotaV1 | undefined): Promise<void> {
+    if (!account.isCurrent()) return;
+    const serverId = activeServerId();
+    const running = inFlight.get(serverId);
+    inFlight.delete(serverId);
+    running?.controller.abort();
+    const invalidated = rereadAfterFlight.delete(serverId);
+    const previous = entries.get(serverId) ?? IDLE_ENTRY;
+    if (quota && previous.data) {
+        const plan = { ...previous.data, quota };
+        const data = samePlan(previous.data, plan) ? previous.data : plan;
+        publish(serverId, { ...previous, data });
+    } else {
+        // Older Homes return only the receipt.
+        await load(serverId);
+        return;
+    }
+    if (invalidated && (demand.get(serverId) ?? 0) > 0) void load(serverId);
 }
 
 export function getAccountPlanEntry(): AccountPlanEntry {

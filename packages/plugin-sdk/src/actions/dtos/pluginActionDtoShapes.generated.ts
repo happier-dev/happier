@@ -21974,6 +21974,9 @@ export type ActionDtoShape_6ccd48ab82d6829a = [
         buildMachineId?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_6cd3b943a01a167d = [
+    undefined | ActionDtoShape_d775254b57357618
+][0];
 export type ActionDtoShape_6cd45413e7d62711 = [
     {
         id: string;

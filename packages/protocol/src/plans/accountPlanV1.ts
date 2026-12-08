@@ -346,6 +346,7 @@ export const PlanResetRedeemResultV1Schema = z.object({
   meter: z.string(),
   period: z.string(),
   expiresAt: z.iso.datetime(),
+  quota: z.optional(AccountPlanQuotaV1Schema),
 });
 
 export const TeamUsageResponseV1Schema = lazyZodSchema(() => z.object({

@@ -5,6 +5,8 @@ import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
+import { getAccountPlanEntry, refreshAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 
 /** Through the shared Action front door: only the network and the device credential store are replaced. */
 const harness = createHomeGovernanceHarness();
@@ -31,10 +33,39 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  resetAccountPlanResourceForTests();
   standardCleanup();
 });
 
 describe('redeemPlanReset', () => {
+  it('publishes the Home quota from one redemption request', async () => {
+    const target = await scope();
+    const binding = await activateStorageAccountScope(target);
+    const quota = {
+      period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z', resets: [],
+      meters: [{ metric: 'hosted_ingress_events', used: 700, baseLimit: 25_000,
+        granted: 25_000, limit: 50_000, remaining: 49_300 }],
+    };
+    harness.answer(target.serverId, '/v1/account/plan', { body: {
+        plan: null, limits: { sessionRetentionDays: null, subagentRetentionDays: null,
+          toolOutputRetentionDays: null, pinnedSessions: null, artifactStorageBytes: null },
+        usage: { pinnedSessions: 0, artifactStorageBytes: null },
+        supporter: { active: false, since: null, number: null, recurringSince: null },
+        supporterRing: false,
+    } });
+    harness.answer(target.serverId, REDEEM_PATH, { body: {
+      amount: 25_000, meter: 'hosted_ingress_events', period: quota.period, expiresAt: quota.expiresAt, quota,
+    } });
+    try {
+      await refreshAccountPlan();
+      expect(harness.requestsFor('/v1/account/plan')).toHaveLength(1);
+      expect(await redeemPlanReset({ scope: target, grantId: 'grant-1' })).toMatchObject({ kind: 'applied' });
+      expect(harness.requestsFor(REDEEM_PATH)).toHaveLength(1);
+      expect(harness.requestsFor('/v1/account/plan')).toHaveLength(1);
+      expect(getAccountPlanEntry().data?.quota).toEqual(quota);
+    } finally { binding.dispose(); }
+  });
+
   it('uses the held reset by its grant and says what it raised until when', async () => {
     const target = await scope();
     harness.answer(target.serverId, REDEEM_PATH, {

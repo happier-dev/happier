@@ -236,6 +236,11 @@ describe("Account plan state on a real database", () => {
         const first = await redeem(owner.id);
         expect(first.statusCode).toBe(200);
         expect(first.json()).toMatchObject({ amount: 12, meter: 'analytics_events', period: expect.any(String) });
+        // The redemption request itself returns the current quota.
+        expect(first.json()).toMatchObject({ quota: {
+            resets: [],
+            meters: expect.arrayContaining([expect.objectContaining({ metric: 'analytics_events', granted: 12 })]),
+        } });
         expect((await redeem(owner.id)).json()).toEqual(first.json());
         expect(await db.usageGrant.count({ where: { id: grant.id, status: 'redeemed' } })).toBe(1);
     });

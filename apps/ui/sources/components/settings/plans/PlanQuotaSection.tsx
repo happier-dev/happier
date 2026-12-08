@@ -20,20 +20,17 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { refreshAccountPlan } from '@/sync/domains/plans/accountPlanResource';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { redeemPlanReset, type PlanResetRedeemOutcome } from '@/sync/ops/plans/planResetRedeem';
 import { t } from '@/text';
 
 const NO_RESETS: readonly PlanReset[] = Object.freeze([]);
 
-/** Uses one reset on the active Home's Account, then reads the plan again so the raised meter shows at once. */
+/** Uses one reset on the active Home's Account. */
 async function useReset(grantId: string): Promise<PlanResetRedeemOutcome> {
   const scope = getActiveServerAccountScope();
   if (!scope) return { kind: 'refused', code: null };
-  const outcome = await redeemPlanReset({ scope, grantId });
-  if (outcome.kind === 'applied') await refreshAccountPlan();
-  return outcome;
+  return redeemPlanReset({ scope, grantId });
 }
 
 /**
