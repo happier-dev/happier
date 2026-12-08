@@ -46,12 +46,18 @@ function connected(expiresAt: number, scope: string) {
   return { status: 'connected' as const, displayName: 'Boat', expiresAt, scopes: scope.split(/\s+/u).filter(Boolean) };
 }
 
+function coversScopes(scope: string, requiredScopes: string) {
+  const granted = new Set(scope.split(/\s+/u).filter(Boolean));
+  return requiredScopes.split(/\s+/u).filter(Boolean).every(value => granted.has(value));
+}
+
 async function exchange(
   context: Pick<ConnectedAccountReadContext, 'services'>,
   store: ConnectedAccountCredentialStore,
   form: URLSearchParams,
   signal: AbortSignal,
   previous?: Readonly<{ refreshToken: string; scope: string | null }>,
+  requiredScopes?: string,
 ) {
   let response;
   try {
@@ -72,6 +78,7 @@ async function exchange(
   if (!grant.success || grant.data.refresh_token === previous?.refreshToken) return reconnect;
   const scope = grant.data.scope ?? previous?.scope;
   if (scope === undefined || scope === null) return reconnect;
+  if (requiredScopes && !coversScopes(scope, requiredScopes)) return reconnect;
   const expiresAt = Date.now() + grant.data.expires_in * 1_000;
   if (!Number.isSafeInteger(expiresAt)) return reconnect;
   await store.set('token', grant.data.access_token, { signal });
@@ -92,13 +99,15 @@ export const boatOAuthMode: Extract<ConnectedAccountAuthenticationModeRuntime, {
     const authorizationUrl = buildOAuthAuthorizationCodeUrl(oauthBase + '/authorize', input, client);
     if (!authorizationUrl) return reconnect;
     await context.attemptCredentials.set('oauthClientId', client.clientId, { signal });
+    await context.attemptCredentials.set('requiredScopes', client.scopes.join(' '), { signal });
     return { status: 'awaitingOAuthRedirect', authorizationUrl, issuer };
   },
   async complete(input, context, options) {
     const signal = operationSignal(context, options);
     const clientId = await context.attemptCredentials.get('oauthClientId', { signal });
     if (!clientId || !input.pkceVerifier) return reconnect;
-    return exchange(context, context.attemptCredentials, buildOAuthAuthorizationCodeForm(input, clientId), signal);
+    const requiredScopes = await context.attemptCredentials.get('requiredScopes', { signal });
+    return exchange(context, context.attemptCredentials, buildOAuthAuthorizationCodeForm(input, clientId), signal, undefined, requiredScopes ?? undefined);
   },
   async cancel() {},
 };
@@ -107,6 +116,10 @@ export const boatOAuthStatus: ConnectedAccountRuntime['status'] = async (context
   const signal = operationSignal(context, options);
   const expiresAt = Number(await context.credentials.get('expiresAtMs', { signal }));
   const scope = await context.credentials.get('scope', { signal });
+  const requiredScopes = await context.credentials.get('requiredScopes', { signal });
+  if (requiredScopes && scope && !coversScopes(scope, requiredScopes)) {
+    return { ...reconnect, status: 'reconnectRequired' };
+  }
   if (!Number.isSafeInteger(expiresAt) || expiresAt <= 0 || scope === null) return { ...reconnect, status: 'reconnectRequired' };
   return expiresAt <= Date.now() ? { status: 'expired' } : connected(expiresAt, scope);
 };
@@ -117,9 +130,10 @@ export const refreshBoatOAuth: ConnectedAccountRuntime['refresh'] = async (conte
   const refreshToken = await context.credentials.get('refreshToken', { signal });
   if (!clientId || !refreshToken) return { ...reconnect, status: 'reconnectRequired' };
   const scope = await context.credentials.get('scope', { signal });
+  const requiredScopes = await context.credentials.get('requiredScopes', { signal });
   const result = await exchange(context, context.stagedCredentials, new URLSearchParams({
     grant_type: 'refresh_token', client_id: clientId, refresh_token: refreshToken,
-  }), signal, { refreshToken, scope });
+  }), signal, { refreshToken, scope }, requiredScopes ?? undefined);
   return result.status === 'rejected' ? { ...result, status: 'reconnectRequired' } : result;
 };
 

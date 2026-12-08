@@ -102,6 +102,23 @@ describe('Boat public OAuth', () => {
     expect(Object.fromEntries(probe.attempt)).toMatchObject({ token: grant.access_token, refreshToken: grant.refresh_token, oauthClientId: clientId });
   });
 
+  it('refuses a grant missing a requested capability before saving tokens', async () => {
+    const probe = fixture();
+    await oauth().begin({ callbackUrl, state: 'attempt-state', pkce: { method: 'S256', challenge: 'challenge' } }, probe.auth);
+    probe.reply(200, { ...grant, scope: 'account.read' });
+    await expect(oauth().complete({ code: 'auth-code', callbackUrl, pkceVerifier: 'verifier' }, probe.auth))
+      .resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'boat_oauth_reconnect_required' } });
+    expect(probe.attempt.has('token')).toBe(false);
+  });
+
+  it('requires reconnect if a stored grant no longer covers the requested capabilities', async () => {
+    const probe = fixture();
+    probe.saved.set('scope', 'account.read');
+    probe.saved.set('requiredScopes', 'account.read sandbox.read');
+    await expect(connectedAccountRuntime.status(probe.mutation))
+      .resolves.toMatchObject({ status: 'reconnectRequired' });
+  });
+
   it('stages a new bearer and refresh token for owner settlement', async () => {
     const probe = fixture();
     await expect(connectedAccountRuntime.refresh(probe.mutation)).resolves.toMatchObject({ status: 'connected', scopes: ['sandbox.read', 'account.read'] });
