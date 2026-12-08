@@ -58,6 +58,7 @@ import { hasPendingAccountPrivateFileUploadInTx, isAccountPrivateFileUpload } fr
 import { afterTx, inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { isTransactionStorageError } from "@/storage/transactionErrors";
 import { log, warn } from "@/utils/logging/log";
+import { readUnexpectedActionErrorDiagnosticV1 } from "@happier-dev/protocol/actions/actionExecutionResult";
 import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
 
 import { retirePluginCollectionCandidatePreparationStagesTx } from "./collections/candidatePreparationLifecycle";
@@ -793,9 +794,10 @@ export async function finishPendingAccountErasures(): Promise<void> {
                 const reason = result.status === "failed" ? result.code : result.status;
                 warn({ module: "account-erasure", reason }, "Account erasure is still pending");
             }
-        } catch {
+        } catch (error) {
             // Keep custody for a later sweep and let other Accounts proceed.
-            warn({ module: "account-erasure", reason: "completion_error" }, "Account erasure completion failed");
+            warn({ module: "account-erasure", reason: "completion_error", ...readUnexpectedActionErrorDiagnosticV1(error) },
+                "Account erasure completion failed");
         }
     }
     log({ module: "account-erasure", examined: pending.length, deleted }, "Account erasure completion sweep ran");
@@ -1171,11 +1173,15 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         });
         return { status: "deleted" };
     }, { isolationLevel: "ReadCommitted", transactionClass: "account-erasure.delete-retired" }).catch((error: unknown) => {
-        if (!isTransactionStorageError(error)) throw error;
-        // Phase A already committed credential revocation. A storage failure
-        // cannot turn that confirmed retirement into a no-effect refusal, and
-        // it does not certify physical deletion. The admitted intent remains
-        // durable for the next sweep or an explicit Home-owner recovery.
+        // Phase A already committed credential revocation, and this purge is one
+        // transaction, so any failure here rolled the purge back whole. It can
+        // neither become a no-effect refusal nor certify physical deletion: the
+        // admitted intent remains durable for the next sweep or an explicit
+        // Home-owner recovery, and the caller learns exactly that.
+        if (!isTransactionStorageError(error)) {
+            warn({ module: "account-erasure", reason: "purge_failed", invocation, ...readUnexpectedActionErrorDiagnosticV1(error) },
+                "Account erasure purge failed; the retired Account remains pending completion");
+        }
         return { status: "disabled_pending_completion" as const };
     });
 }

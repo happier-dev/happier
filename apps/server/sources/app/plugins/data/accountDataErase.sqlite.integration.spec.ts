@@ -289,6 +289,24 @@ describe("plugin Account data erasure", () => {
         expect(revoked.sort()).toEqual(['plan-monthly', 'vault-monthly']);
     });
 
+    it('keeps a retired Account whole and pending when the purge transaction fails, then completes it on resume', async () => {
+        const accountId = 'purge-failure-owner';
+        await createPlainAccount(accountId);
+        const session = await db.session.create({ data: { accountId, tag: 'purge-failure', metadata: '{}' }, select: { id: true } });
+        // A real database refusal inside the purge transaction, after retirement committed.
+        await db.$executeRawUnsafe(`CREATE TRIGGER "erasure_purge_failure" BEFORE DELETE ON "Session" BEGIN SELECT RAISE(ABORT, 'purge refused'); END`);
+        try {
+            expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'disabled_pending_completion' });
+            expect(await db.account.findUnique({ where: { id: accountId }, select: { status: true } })).toEqual({ status: 'disabled' });
+            expect(await db.session.findUnique({ where: { id: session.id }, select: { id: true } })).toEqual({ id: session.id });
+        } finally {
+            await db.$executeRawUnsafe(`DROP TRIGGER IF EXISTS "erasure_purge_failure"`);
+        }
+        await finishPendingAccountErasures();
+        expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
+        expect(await db.session.findUnique({ where: { id: session.id } })).toBeNull();
+    });
+
     it('resumes an admitted Home-admin erasure after Polar cancellation fails', async () => {
         const accountId = 'polar-admin-erasure-target';
         const administratorId = 'polar-admin-erasure-owner';

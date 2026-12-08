@@ -250,7 +250,7 @@ describe("Account erasure ordering against Home ownership", () => {
     it.each([
         { route: "home", failure: "deadline" }, { route: "self", failure: "deadline" },
         { route: "home", failure: "unclassified" }, { route: "self", failure: "unclassified" },
-    ] as const)("reports committed retirement only for classified Phase C failures ($route / $failure), then resumes through Home administration", async ({ route, failure }) => {
+    ] as const)("reports committed retirement for every Phase C failure ($route / $failure), then resumes through Home administration", async ({ route, failure }) => {
         const { accountId: ownerId } = await createAccountWithBlob({ homeRole: "owner" });
         const { accountId, path } = await createAccountWithBlob({ homeRole: "member" });
         const app = Fastify({ logger: false });
@@ -292,8 +292,7 @@ describe("Account erasure ordering against Home ownership", () => {
             expect(await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { status: true, tokenEpoch: true } }))
                 .toEqual({ status: "disabled", tokenEpoch: 1 });
             expect(await db.uploadedFile.count({ where: { accountId } })).toBe(1);
-            expect(response.statusCode).toBe(failure === "deadline" ? 200 : 500);
-            if (failure === "deadline") expect(response.json()).toEqual({ status: "disabled_pending_completion" });
+            expect({ status: response.statusCode, body: response.json() }).toEqual({ status: 200, body: { status: "disabled_pending_completion" } });
             db.$transaction = transaction;
             duringBlobDeletion = null;
             for (const attempt of ["resume", "repeat"]) {
