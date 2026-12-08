@@ -1,13 +1,13 @@
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Prisma } from '@prisma/client';
-import { readArtifactCandidateAccess, resolveArtifactAccessBatchInTx } from '@/app/artifacts/artifactAccessService';
+import { artifactReceivedCandidateArms, readArtifactCandidateAccessInTx, resolveArtifactAccessBatchInTx } from '@/app/artifacts/artifactAccessService';
 import { artifactVisibleWhere } from '@/app/artifacts/artifactClassification';
 import { mergeResourceGrantArmPages } from '@/app/teams/resourceGrantAccess';
 import { resolveTeamArtifactQueryInTx } from '@/app/artifacts/artifactTeamResourceQuery';
 import { createArtifactResourceSpaceMembershipWhere } from '@/app/session/organization/organizationQueries';
 import type { Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
-import { resourceGrantAccessSqlPredicate } from '@/app/teams/resourceGrantAccess';
+import { artifactAccessSqlPredicate, readAccessibleArtifactIdsInTx } from '@/app/artifacts/artifactGrantStorageAdapter';
 import { artifactOrdinarySqlPredicate } from '@/app/artifacts/artifactClassification';
 import { ReviewCommentOperationError } from './comments/errors';
 import type { ReviewDetailAdmission } from './reviewAccess';
@@ -42,7 +42,7 @@ function roots(alias: string) {
 function authorized(actorAccountId: string) {
     const { col, mysql } = dialect();
     return sql`${col('a', 'deletedAt')} IS NULL AND ${prismaRuntime.raw(artifactOrdinarySqlPredicate(mysql))}
-        AND ${resourceGrantAccessSqlPredicate({ actorAccountId, resourceTablePrefix: 'Artifact', resourceIdColumn: 'artifactId' })}`;
+        AND ${artifactAccessSqlPredicate(actorAccountId)}`;
 }
 const millis = (value: Date | string | number | bigint) => value instanceof Date ? value.getTime()
     : typeof value === 'bigint' ? Number(value) : typeof value === 'number' ? value : new Date(value).getTime();
@@ -86,8 +86,9 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { act
             + REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1.length + REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1.length + 2,
     });
     if (team && !team.ok) throw Object.assign(new Error(team.error), { code: team.error });
-    const access = team?.ok ? { owned: null, received: team.received } : readArtifactCandidateAccess(actorAccountId);
-    const rows = mergeResourceGrantArmPages(await Promise.all([...(access.owned ? [access.owned] : []), ...access.received].map(arm =>
+    const access = team?.ok ? { owned: null, received: team.received } : await readArtifactCandidateAccessInTx(tx, actorAccountId);
+    const rows = mergeResourceGrantArmPages(await Promise.all([...(access.owned ? [access.owned] : []),
+        ...artifactReceivedCandidateArms(access, actorAccountId, 20 + (reviewIds?.length ?? 0))].map(arm =>
         tx.artifact.findMany({ where: { ...artifactVisibleWhere, AND: [...conditions, arm] },
             orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }], take: parsed.limit + 1,
             select: { id: true, createdAt: true, updatedAt: true, reviewMetadata: true },
@@ -258,11 +259,13 @@ export async function readReviewHistoryInTx(tx: Tx, input: ReviewHistoryRequestV
 
 /** Exact earlier links only: Artifact admission owns visibility and each Review owns its decisions. */
 export async function readReviewSeenBeforeInTx(tx: Tx, input: ReviewSeenBeforeRequestV1 & { actorAccountId: string }): Promise<ReviewSeenBeforeResponseV1> {
-    const access = readArtifactCandidateAccess(input.actorAccountId);
-    const arms = [...(access.owned ? [access.owned] : []), ...access.received];
+    const admitted = await readAccessibleArtifactIdsInTx(tx, { actorAccountId: input.actorAccountId, artifactIds: [input.reviewId] });
+    if (!admitted.has(input.reviewId)) return { matches: [] };
+    const access = await readArtifactCandidateAccessInTx(tx, input.actorAccountId);
+    const arms = [...(access.owned ? [access.owned] : []), ...artifactReceivedCandidateArms(access, input.actorAccountId, 12)];
     const root: Prisma.ReviewCommentWhereInput = { findingIdentity: input.findingIdentity, parentCommentId: null, tombstoneJson: null };
     const selected = await tx.artifact.findFirst({
-        where: { ...artifactVisibleWhere, id: input.reviewId, OR: arms, reviewMetadata: { isNot: null } },
+        where: { ...artifactVisibleWhere, id: input.reviewId, reviewMetadata: { isNot: null } },
         select: { id: true, createdAt: true, reviewMetadata: { select: { projectSourceId: true } },
             reviewComments: { where: root, take: 1, select: { workspaceJson: true, projectId: true } } },
     });
@@ -280,7 +283,9 @@ export async function readReviewSeenBeforeInTx(tx: Tx, input: ReviewSeenBeforeRe
             reviewComments: { some: matchingRoot } },
         select: { id: true, createdAt: true, reviewComments: { where: matchingRoot, select: { id: true } } },
     })))).flat();
-    const byReview = new Map(rows.map(row => [row.id, row]));
+    const earlierReviewIds = await readAccessibleArtifactIdsInTx(tx, { actorAccountId: input.actorAccountId,
+        artifactIds: rows.map(row => row.id) });
+    const byReview = new Map(rows.filter(row => earlierReviewIds.has(row.id)).map(row => [row.id, row]));
     return { matches: [...byReview.values()]
         .sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime() || right.id.localeCompare(left.id))
         .flatMap(row => row.reviewComments.map(comment => ({ reviewId: row.id, commentId: comment.id, createdAt: row.createdAt.getTime() }))) };

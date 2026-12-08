@@ -1,3 +1,4 @@
+import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import {
     projectReviewNeedsYouV1,
     ReviewVerdictContentV1Schema,
@@ -182,7 +183,7 @@ export async function setAdmittedReviewersInTx(tx: Tx, input: Readonly<{
     access: ReviewAccessCapability;
     request: ReviewReviewersSetInputV1;
 }>): Promise<ReviewHumanStateV1> {
-    if (input.access.level === 'view') throw Object.assign(new Error('review_access_forbidden'), { code: 'review_access_forbidden' });
+    if (!hasResourceAccessLevelV1(input.access.level, 'edit')) throw Object.assign(new Error('review_access_forbidden'), { code: 'review_access_forbidden' });
     const [current, previous, counts] = await Promise.all([
         tx.reviewMetadata.findUnique({ where: { artifactId: input.access.reviewId }, select: { currentRoundOrdinal: true } }),
         tx.reviewRequestedReviewer.findMany({ where: {

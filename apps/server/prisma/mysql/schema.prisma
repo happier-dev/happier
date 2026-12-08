@@ -51,6 +51,9 @@ model Account {
     machineKeyEnvelopes MachineKeyEnvelope[] @relation("MachineKeyEnvelopeRecipient")
     artifactGrants ArtifactGrant[] @relation("ArtifactGrantRecipient")
     createdArtifactGrants ArtifactGrant[] @relation("ArtifactGrantCreator")
+    artifactSharedFolders ArtifactSharedFolder[]
+    artifactSharedFolderGrants ArtifactSharedFolderGrant[] @relation("ArtifactSharedFolderGrantRecipient")
+    createdArtifactSharedFolderGrants ArtifactSharedFolderGrant[] @relation("ArtifactSharedFolderGrantCreator")
     artifactKeyEnvelopes ArtifactKeyEnvelope[] @relation("ArtifactKeyEnvelopeRecipient")
     taskGrants TaskGrant[] @relation("TaskGrantRecipient")
     createdTaskGrants TaskGrant[] @relation("TaskGrantCreator")
@@ -384,6 +387,7 @@ model Team {
     managedMachinePresets ManagedMachinePreset[]
     machineGrants MachineGrant[]
     artifactGrants ArtifactGrant[]
+    artifactSharedFolderGrants ArtifactSharedFolderGrant[]
     taskGrants TaskGrant[]
     collectionGrants PluginCollectionGrant[]
     discussionGrants DiscussionGrant[]
@@ -731,6 +735,7 @@ model TeamDirectoryGroupMember {
 model TeamGroup {
     machineGrants MachineGrant[]
     artifactGrants ArtifactGrant[]
+    artifactSharedFolderGrants ArtifactSharedFolderGrant[]
     taskGrants TaskGrant[]
     collectionGrants PluginCollectionGrant[]
     discussionGrants DiscussionGrant[]
@@ -4328,6 +4333,8 @@ model Artifact {
     reviewVerdicts ReviewVerdict[]
     resourceSpaceMemberships ResourceSpaceMembership[]
     reviewMetadata ReviewMetadata?
+    sharedFolderId String?
+    sharedFolder ArtifactSharedFolder? @relation(fields: [sharedFolderId], references: [id], onDelete: SetNull)
     deploymentDomains DeploymentDomain[]
     projectDeploymentDefaults ProjectDeploymentDefaults[]
     deploymentEnvironments DeploymentEnvironment[]
@@ -4372,6 +4379,7 @@ model Artifact {
     @@index([accountId, kind])
     @@index([accountId, kind, approvalState, updatedAt, id])
     @@index([accountId, approvalSessionId, updatedAt, id])
+    @@index([sharedFolderId])
 }
 
 /// Personal organization only. Membership never grants access to the resource.
@@ -4709,6 +4717,57 @@ model ArtifactBlob {
     artifact Artifact @relation(fields: [artifactId], references: [id], onDelete: Cascade)
 
     @@index([artifactId])
+}
+
+/// Shared placement and grants are distinct from the private organization catalog.
+model ArtifactSharedFolder {
+    id String @id @default(cuid())
+    accountId String
+    parentId String?
+    projectKey String? @db.Text
+    name String @db.Text
+    account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    parent ArtifactSharedFolder? @relation("ArtifactSharedFolderTree", fields: [parentId], references: [id], onDelete: SetNull)
+    children ArtifactSharedFolder[] @relation("ArtifactSharedFolderTree")
+    artifacts Artifact[]
+    grants ArtifactSharedFolderGrant[]
+
+    @@index([parentId])
+    @@index([accountId])
+}
+
+enum ArtifactSharedFolderGrantLevel {
+    view
+    comment
+    edit
+    admin
+}
+
+model ArtifactSharedFolderGrant {
+    id String @id @default(cuid())
+    folderId String
+    /// Each row has exactly one selected principal FK.
+    principalKind String
+    accountId String?
+    teamId String?
+    teamGroupId String?
+    accessLevel ArtifactSharedFolderGrantLevel
+    createdByAccountId String
+    createdAt DateTime @default(now())
+
+    folder ArtifactSharedFolder @relation(fields: [folderId], references: [id], onDelete: Cascade)
+    account Account? @relation("ArtifactSharedFolderGrantRecipient", fields: [accountId], references: [id], onDelete: Cascade)
+    team Team? @relation(fields: [teamId], references: [id], onDelete: Cascade)
+    teamGroup TeamGroup? @relation(fields: [teamGroupId], references: [id], onDelete: Cascade)
+    createdBy Account @relation("ArtifactSharedFolderGrantCreator", fields: [createdByAccountId], references: [id], onDelete: Cascade)
+
+    @@unique([folderId, accountId])
+    @@unique([folderId, teamId])
+    @@unique([folderId, teamGroupId])
+    @@index([accountId, folderId])
+    @@index([teamId, folderId])
+    @@index([teamGroupId, folderId])
+    @@index([createdByAccountId])
 }
 
 model ArtifactGrant {

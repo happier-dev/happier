@@ -1,33 +1,36 @@
 import { projectResourceGrantRows, resourceGrantArmWheres } from '@/app/teams/resourceGrantAccess';
+import { hasResourceAccessLevelV1, type ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
 import type { Tx } from '@/storage/inTx';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
-import { resourceGrantAccessSqlPredicate, resourceGrantRelationsSelect, resolveResourceGrantAccessFromFacts, resolveResourceGrantAudienceFromFacts, type ResourceGrantAccessFacts, type ResourceGrantStorageAdapter } from '@/app/teams/resourceGrantAccess';
+import { resourceGrantAccessSqlPredicate, resourceGrantRelationsSelect, resolveResourceGrantAccessFromFacts, resolveResourceGrantAudienceFromFacts, resolveResourceGrantAudienceLevelsFromFacts, type ResourceGrantAccessFacts, type ResourceGrantStorageAdapter } from '@/app/teams/resourceGrantAccess';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { artifactOrdinarySqlPredicate, artifactVisibleWhere } from './artifactClassification';
 import { isProjectSourceContentStoredKind } from '@/app/projects/sources/projectSourceContentReferences';
 import { withArtifactSourceReadersInTx, type ArtifactSourceReader } from './artifactSourceReaders';
+import { artifactKindAllowsFolderInheritance } from './artifactFolderKindPolicy';
+import { artifactFolderAccessSqlPredicate, artifactFolderInheritedGrants, readArtifactSharedFolderPathsInTx, type ArtifactSharedFolderPath } from './artifactSharedFolderStorage';
 
 export function artifactAccessFactsSelect(actorAccountId?: string | readonly string[]) {
     return { ...artifactAudienceFactsSelect(actorAccountId), account: { select: { encryptionMode: true } } } as const;
 }
 
 function artifactAudienceFactsSelect(actorAccountId?: string | readonly string[]) {
-    return { id: true, kind: true, accountId: true, ...resourceGrantRelationsSelect(actorAccountId) } as const;
+    return { id: true, kind: true, accountId: true, sharedFolderId: true, ...resourceGrantRelationsSelect(actorAccountId) } as const;
 }
 
 export type StoredArtifactAudienceFacts = Omit<StoredArtifactAccessFacts, 'account'> & Partial<Pick<StoredArtifactAccessFacts, 'account'>>;
 type OrdinaryArtifactAudience = Readonly<Pick<StoredArtifactAudienceFacts, 'accountId' | 'kind'>>;
 
-export async function readArtifactAudienceForPublicationInTx(tx: Tx, artifactId: string): Promise<Readonly<{
+export async function readArtifactAudienceForPublicationInTx(tx: Tx, artifactId: string, admittingKindWrite = false): Promise<Readonly<{
     accountIds: readonly string[];
     ownerAccountId?: string;
     ordinaryAudience?: OrdinaryArtifactAudience;
 }>> {
     const row = await tx.artifact.findUnique({ where: { id: artifactId, ...artifactVisibleWhere }, select: artifactAudienceFactsSelect() });
     if (!row) return { accountIds: [] };
-    if (!isProjectSourceContentStoredKind(row.kind)) {
+    if (row.sharedFolderId === null && !isProjectSourceContentStoredKind(row.kind)) {
         return {
             accountIds: row.grants.length === 0 ? [row.accountId]
                 : resolveResourceGrantAudienceFromFacts(artifactGrantFacts({ ...row, sourceReaderAccounts: [] })),
@@ -35,8 +38,9 @@ export async function readArtifactAudienceForPublicationInTx(tx: Tx, artifactId:
             ordinaryAudience: { accountId: row.accountId, kind: row.kind },
         };
     }
-    const [facts] = await withArtifactSourceReadersInTx(tx, [row]);
-    return { accountIds: resolveResourceGrantAudienceFromFacts(artifactGrantFacts(facts!)), ownerAccountId: row.accountId };
+    const [facts] = await withArtifactAccessFactsInTx(tx, [row]);
+    // The same fence covers still-inactive folder grants which a kind write can restore.
+    return { accountIds: resolveResourceGrantAudienceFromFacts(artifactGrantFacts(facts!, admittingKindWrite)), ownerAccountId: row.accountId };
 }
 
 /** Only a recipient outside the accounts already covered by the fence can require replay. */
@@ -47,7 +51,7 @@ export async function matchesCoveredArtifactAudienceInTx(tx: Tx, artifactId: str
     if (portableQueryChunks({ values: accountIds, bindingsPerValue: 3,
         fixedBindings: 12 + TEAM_PRINCIPAL_ROLES_V1.length }).length !== 1) return false;
     const grants = resourceGrantArmWheres({ notIn: [...accountIds] });
-    return await tx.artifact.findFirst({ where: { id: artifactId, ...artifactVisibleWhere, ...audience,
+    return await tx.artifact.findFirst({ where: { id: artifactId, ...artifactVisibleWhere, ...audience, sharedFolderId: null,
         grants: { none: { OR: [grants.account, grants.team, grants.group] } },
     }, select: { id: true } }) !== null;
 }
@@ -57,14 +61,54 @@ async function readArtifactAccessFactsBatchInTx(tx: Tx, artifactIds: readonly st
 }
 
 export type StoredArtifactAccessFacts = Awaited<ReturnType<typeof readArtifactAccessFactsBatchInTx>>[number];
-export type ArtifactAccessFacts = StoredArtifactAccessFacts & Readonly<{ sourceReaderAccounts: readonly ArtifactSourceReader[]; hostedDeploymentContent?: true }>;
+export type ArtifactAccessFacts = StoredArtifactAccessFacts & Readonly<{ sourceReaderAccounts: readonly ArtifactSourceReader[]; hostedDeploymentContent?: true; folderPath?: ArtifactSharedFolderPath }>;
 
-export function artifactGrantFacts(row: StoredArtifactAudienceFacts & Pick<ArtifactAccessFacts, 'sourceReaderAccounts' | 'hostedDeploymentContent'>): ResourceGrantAccessFacts {
+/** Link receipt custody uses this same folder enrichment before adding Source readers. */
+export async function withArtifactFoldersInTx<T extends Pick<StoredArtifactAudienceFacts, 'sharedFolderId'>>(tx: Tx, rows: readonly T[], membershipAccounts?: string | readonly string[]) {
+    const folderIds = rows.flatMap(row => row.sharedFolderId === null ? [] : [row.sharedFolderId]);
+    const folders = await readArtifactSharedFolderPathsInTx(tx, folderIds, membershipAccounts);
+    return rows.map(row => ({ ...row, folderPath: row.sharedFolderId === null ? undefined : folders.get(row.sharedFolderId) }));
+}
+
+/** Every Artifact grant consumer receives membership and ancestry from the same batch. */
+export async function withArtifactAccessFactsInTx<T extends StoredArtifactAudienceFacts & { dataEncryptionKey?: Uint8Array }>(
+    tx: Tx, rows: readonly T[], actorAccountId?: string, projectSourceId?: string, audienceAccountIds?: readonly string[],
+) {
+    const enriched = await withArtifactFoldersInTx(tx, rows, actorAccountId ?? audienceAccountIds);
+    return withArtifactSourceReadersInTx(tx, enriched, actorAccountId, projectSourceId);
+}
+
+export function artifactGrantFacts(row: Omit<StoredArtifactAudienceFacts, 'sharedFolderId'> & Pick<ArtifactAccessFacts, 'sourceReaderAccounts' | 'hostedDeploymentContent' | 'folderPath'>, admittingKindWrite = false): ResourceGrantAccessFacts {
     const mode = row.account ? resolveEffectiveAccountEncryptionModeFromAccountRow(row.account) : null;
     const grants = projectResourceGrantRows(row.grants);
+    const inherited = inheritedArtifactGrantFacts(row, admittingKindWrite);
     return { ownerAccountId: row.accountId, encryptionMode: mode?.status === 'ready' ? row.hostedDeploymentContent ? 'plain' : mode.mode : null,
-        accountGrants: [...grants.accountGrants, ...row.sourceReaderAccounts.map(reader => ({ ...reader, accessLevel: 'view' as const }))],
-        teamGrants: grants.teamGrants, groupGrants: grants.groupGrants };
+        accountGrants: [...grants.accountGrants, ...inherited.accountGrants, ...row.sourceReaderAccounts.map(reader => ({ ...reader, accessLevel: 'view' as const }))],
+        teamGrants: [...grants.teamGrants, ...inherited.teamGrants], groupGrants: [...grants.groupGrants, ...inherited.groupGrants] };
+}
+
+type ArtifactWithFolderGrants = Pick<StoredArtifactAudienceFacts, 'accountId' | 'kind'> & Pick<ArtifactAccessFacts, 'folderPath'>;
+
+function inheritedArtifactGrantFacts(row: ArtifactWithFolderGrants, admittingKindWrite = false) {
+    return artifactFolderInheritedGrants(admittingKindWrite || artifactKindAllowsFolderInheritance(row.kind) ? row.folderPath : undefined);
+}
+
+/** An inspection exposes the strongest admitted inherited reader without exposing folder identities. */
+export function resolveArtifactInheritedAudienceAccessFromFacts(row: ArtifactWithFolderGrants): ResourceContributedAccessLevelV1 | undefined {
+    if (!row.folderPath) return undefined;
+    const levels = resolveResourceGrantAudienceLevelsFromFacts({ ownerAccountId: row.accountId, encryptionMode: null,
+        ...inheritedArtifactGrantFacts(row),
+    });
+    let strongest: ResourceContributedAccessLevelV1 | undefined;
+    for (const level of levels.values()) {
+        if (level !== 'owner' && (strongest === undefined || hasResourceAccessLevelV1(level, strongest))) strongest = level;
+    }
+    return strongest;
+}
+
+export function artifactAccessSqlPredicate(actorAccountId: string): ReturnType<typeof prismaRuntime.sql> {
+    const direct = resourceGrantAccessSqlPredicate({ actorAccountId, resourceTablePrefix: 'Artifact', resourceIdColumn: 'artifactId' });
+    return prismaRuntime.sql`(${direct} OR ${artifactFolderAccessSqlPredicate(actorAccountId)})`;
 }
 
 /** Admit an exact identity set through the same live grant and Artifact lifecycle predicates. */
@@ -91,7 +135,7 @@ export async function readAccessibleArtifactIdsInTx(tx: Tx, input: Readonly<{
         rows.push(...await tx.artifact.findMany({ where: { id: { in: [...ids] }, ...artifactVisibleWhere },
             select: artifactAccessFactsSelect(input.actorAccountId) }));
     }
-    for (const row of await withArtifactSourceReadersInTx(tx, rows, input.actorAccountId)) {
+    for (const row of await withArtifactAccessFactsInTx(tx, rows, input.actorAccountId)) {
         if (resolveResourceGrantAccessFromFacts(artifactGrantFacts(row), input.actorAccountId)) admitted.add(row.id);
     }
     return admitted;
@@ -126,7 +170,7 @@ export const artifactGrantStorageAdapter: ResourceGrantStorageAdapter = {
             fixedBindings: actorAccountId === undefined ? 0 : 3 })) {
             rows.push(...await readArtifactAccessFactsBatchInTx(tx, ids, actorAccountId));
         }
-        return new Map((await withArtifactSourceReadersInTx(tx, rows, actorAccountId)).map(row => [row.id, artifactGrantFacts(row)]));
+        return new Map((await withArtifactAccessFactsInTx(tx, rows, actorAccountId)).map(row => [row.id, artifactGrantFacts(row)]));
     },
     async readAccessFactsInTx(tx, artifactId, actorAccountId) {
         return (await artifactGrantStorageAdapter.readAccessFactsBatchInTx(tx, [artifactId], actorAccountId)).get(artifactId) ?? null;

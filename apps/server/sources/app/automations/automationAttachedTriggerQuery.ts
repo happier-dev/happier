@@ -12,7 +12,7 @@ import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import type { Prisma } from '@prisma/client';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { artifactOrdinarySqlPredicate } from '@/app/artifacts/artifactClassification';
-import { resourceGrantAccessSqlPredicate } from '@/app/teams/resourceGrantAccess';
+import { artifactAccessSqlPredicate } from '@/app/artifacts/artifactGrantStorageAdapter';
 import { automationTriggerListItemSelect } from './automationPersistenceSelect';
 import { automationActionTriggerConfigurationSelect } from './automationActionTriggerConfiguration';
 import { toAutomationTriggerSummaryProjection } from './automationApiProjection';
@@ -103,8 +103,7 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
                     : sql`EXISTS (SELECT 1 FROM json_each(t."actionIdsJson") selected_action WHERE selected_action.value = ${params.actionId})`;
             const phase = params.phase === undefined ? sql`t."phase" IN ('before', 'after')`
                 : params.phase === 'before' ? sql`t."phase" = 'before'` : sql`t."phase" = 'after'`;
-            const artifactGrant = resourceGrantAccessSqlPredicate({ actorAccountId: params.accountId,
-                resourceTablePrefix: 'Artifact', resourceIdColumn: 'artifactId' });
+            const artifactGrant = artifactAccessSqlPredicate(params.accountId);
             // Use a scalar lookup on the Artifact primary key so this witness stays
             // correlated to a trigger match. Batch admission determines access.
             const sharedWorkflow = sql`(SELECT TRUE FROM "Artifact" a WHERE a."id" = d."workflowDefinitionId"

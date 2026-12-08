@@ -294,20 +294,39 @@ export async function loadDeploymentEnvironmentForReadInTx(
  * manager of the Link's Environment may mint, change or remove one. A Team-admin custody grant on
  * the Link Artifact is storage custody, not Environment management. Other Artifacts are unaffected.
  */
-export async function mayManageDeploymentTargetLinkGrantsInTx(tx: Tx, input: Readonly<{
-    actorAccountId: string; artifactId: string;
+export async function mayManageDeploymentTargetLinkGrantsForArtifactsInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; artifactIds: readonly string[];
     authentication?: DeploymentAuthentication;
 }>): Promise<boolean> {
-    const links = await tx.deploymentTargetLink.findMany({ where: { contentArtifactId: input.artifactId },
-        select: { environmentId: true } });
-    if (links.length === 0) return true;
+    const uniqueArtifactIds = [...new Set(input.artifactIds)];
+    if (uniqueArtifactIds.length === 0) return true;
+    const environmentIds = new Set<string>();
+    for (const ids of portableQueryChunks({ values: uniqueArtifactIds, bindingsPerValue: 1, fixedBindings: 0 })) {
+        const links = await tx.deploymentTargetLink.findMany({
+            where: { contentArtifactId: { in: [...ids] } },
+            select: { environmentId: true },
+        });
+        for (const link of links) environmentIds.add(link.environmentId);
+    }
+    if (environmentIds.size === 0) return true;
     const serverId = await readCurrentServerIdentityId(process.env, tx);
     if (!serverId) return false;
-    for (const environmentId of new Set(links.map(link => link.environmentId))) {
+    for (const environmentId of environmentIds) {
         const loaded = await loadDeploymentEnvironmentInTx(tx, input.actorAccountId, serverId, environmentId, input.authentication);
         if (!loaded.ok || !loaded.admission.canManage) return false;
     }
     return true;
+}
+
+export async function mayManageDeploymentTargetLinkGrantsInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string; artifactId: string;
+    authentication?: DeploymentAuthentication;
+}>): Promise<boolean> {
+    return mayManageDeploymentTargetLinkGrantsForArtifactsInTx(tx, {
+        actorAccountId: input.actorAccountId,
+        artifactIds: [input.artifactId],
+        ...(input.authentication === undefined ? {} : { authentication: input.authentication }),
+    });
 }
 
 /** Captured receipt admission needs current Environment/Source custody, without re-admitting its work. */

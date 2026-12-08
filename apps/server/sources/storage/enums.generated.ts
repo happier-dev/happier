@@ -348,6 +348,15 @@ export const AutomationEventSourceCatalogStatusState = {
 
 export type AutomationEventSourceCatalogStatusState = (typeof AutomationEventSourceCatalogStatusState)[keyof typeof AutomationEventSourceCatalogStatusState];
 
+export const ArtifactSharedFolderGrantLevel = {
+    view: "view",
+    comment: "comment",
+    edit: "edit",
+    admin: "admin",
+} as const;
+
+export type ArtifactSharedFolderGrantLevel = (typeof ArtifactSharedFolderGrantLevel)[keyof typeof ArtifactSharedFolderGrantLevel];
+
 export const RelationshipStatus = {
     none: "none",
     requested: "requested",

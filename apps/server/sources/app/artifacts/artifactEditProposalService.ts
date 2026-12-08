@@ -72,7 +72,7 @@ export async function admitArtifactEditProposalDecisionInTx(tx: Tx, input: Reado
     if (!context?.keyReadiness) return { ok: false, error: 'discussion_not_found' } as const;
     const read = await readArtifactForCallerInTx(tx, { actorAccountId: input.actorAccountId, artifactId: source.ref.artifactId });
     if (!read.ok) return read;
-    if (read.artifact.access === 'view') return { ok: false, error: 'doc_edit_proposal_edit_access_required' } as const;
+    if (!hasResourceAccessLevelV1(read.artifact.access, 'edit')) return { ok: false, error: 'doc_edit_proposal_edit_access_required' } as const;
     if (source.kind === 'canvas' && read.artifact.kindHint !== DESIGN_WORK_ARTIFACT_KIND_V1) {
         return { ok: false, error: 'doc_edit_proposal_invalid' } as const;
     }

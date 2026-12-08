@@ -1,3 +1,4 @@
+import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { isDeepStrictEqual } from 'node:util';
 import * as privacyKit from 'privacy-kit';
 import { ProjectDeploymentDefaultsPayloadV1Schema, type ProjectDeploymentDefaultsReadInputV1,
@@ -45,7 +46,7 @@ async function admitContentInTx(tx: Tx, actorAccountId: string, projectSourceId:
         ? await readArtifactForCallerInTx(tx, { actorAccountId, artifactId: content.contentArtifactId })
         : await readArtifactForCallerInTx(tx, { actorAccountId, artifactId: content.contentArtifactId, projection: 'headers' });
     if (!read.ok || read.artifact.publicAudience !== 'none' || read.artifact.kindHint !== PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_KIND_V1
-        || (access === 'write' && read.artifact.access === 'view')) return failure('project_defaults_content_unavailable');
+        || (access === 'write' && !hasResourceAccessLevelV1(read.artifact.access, 'edit'))) return failure('project_defaults_content_unavailable');
     if (read.artifact.headerVersion !== content.contentHeaderVersion || read.artifact.bodyVersion !== content.contentBodyVersion) {
         return failure('project_defaults_conflict');
     }

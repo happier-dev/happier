@@ -5,10 +5,14 @@ import type { ProjectSourcesFailureV1 } from '@happier-dev/protocol/projects/sou
 import { resourceTeamShareScopeV1, type ResourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import type { Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
+import { storageSql } from '@/storage/storageSql';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { resourceGrantMembershipSqlPredicate } from '@/app/teams/resourceGrantAccess';
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from '@/app/teams/memberships/effectiveMembership';
 import { resolveProjectSourceQueryScopeInTx } from '@/app/projects/sources/projectSourceQuery';
+import { artifactAccessSqlPredicate } from './artifactGrantStorageAdapter';
+import { artifactFolderKindSqlPredicate } from './artifactFolderKindPolicy';
+import { artifactFolderAccessSqlPredicate, artifactFolderDescendantIdsSql } from './artifactSharedFolderStorage';
 import { artifactOrdinarySqlPredicate } from './artifactClassification';
 
 type TeamArtifactQuery = Readonly<{
@@ -95,8 +99,40 @@ async function teamArtifactCandidatesInTx(tx: Tx, input: TeamArtifactQuery) {
         WHERE ${col('r', 'teamId')} = ${input.sharedWithTeamId}
             AND ${directOwnerOrAccount}
     `);
+    const { sql: ssql, identifier: sname, mysql } = storageSql();
+    const folderGrants = sname('ArtifactSharedFolderGrant');
+    const folderIdCol = sname('folderId');
+    const teamIdCol = sname('teamId');
+    const groupIdCol = sname('teamGroupId');
+    const roots = {
+        team: ssql.sql`SELECT g.${folderIdCol} FROM ${folderGrants} g JOIN ${sname('Team')} t
+            ON g.${teamIdCol} = t.${sname('id')} WHERE t.${sname('id')} = ${input.sharedWithTeamId} AND t.${sname('archivedAt')} IS NULL`,
+        group: ssql.sql`SELECT g.${folderIdCol} FROM ${folderGrants} g JOIN ${sname('TeamGroup')} sg ON g.${groupIdCol} = sg.${sname('id')}
+            JOIN ${sname('Team')} t ON sg.${teamIdCol} = t.${sname('id')} WHERE t.${sname('id')} = ${input.sharedWithTeamId}
+                AND sg.${sname('archivedAt')} IS NULL AND t.${sname('archivedAt')} IS NULL`,
+    };
+    const scope = artifactAccessSqlPredicate(input.actorAccountId);
+    const kind = artifactFolderKindSqlPredicate();
+    const folderItems = (principalKind: 'team' | 'group') => tx.$queryRaw<{
+        artifactId: string; principalKind: 'team' | 'group';
+    }[]>(ssql.sql`SELECT a.${sname('id')} AS ${sname('artifactId')}, ${principalKind} AS ${sname('principalKind')}
+        FROM ${sname('Artifact')} a WHERE a.${sname('sharedFolderId')} IN (${artifactFolderDescendantIdsSql(roots[principalKind])})
+            AND a.${sname('deletedAt')} IS NULL AND ${ssql.raw(artifactOrdinarySqlPredicate(mysql))}
+            AND ${kind} AND ${scope}`);
+    const directItemsAdmittedByFolder = tx.$queryRaw<{ artifactId: string; principalKind: string }[]>(ssql.sql`
+        SELECT g.${sname('artifactId')}, g.${sname('principalKind')}
+        FROM ${sname('ArtifactGrant')} g JOIN ${sname('Artifact')} a ON a.${sname('id')} = g.${sname('artifactId')}
+            LEFT JOIN ${sname('TeamGroup')} sg ON sg.${sname('id')} = g.${groupIdCol}
+        WHERE (g.${teamIdCol} = ${input.sharedWithTeamId} OR sg.${teamIdCol} = ${input.sharedWithTeamId})
+            AND a.${sname('deletedAt')} IS NULL AND ${ssql.raw(artifactOrdinarySqlPredicate(mysql))}
+            AND ${artifactFolderAccessSqlPredicate(input.actorAccountId)}`);
+    const [folderTeamRows, folderGroupRows, directFolderRows] = await Promise.all([
+        folderItems('team'),
+        folderItems('group'),
+        directItemsAdmittedByFolder,
+    ]);
     const flags = new Map<string, { team: boolean; group: boolean }>();
-    for (const row of rows) {
+    for (const row of [...folderTeamRows, ...folderGroupRows, ...directFolderRows, ...rows]) {
         const scope = flags.get(row.artifactId) ?? { team: false, group: false };
         if (row.principalKind === 'team') scope.team = true;
         if (row.principalKind === 'group') scope.group = true;

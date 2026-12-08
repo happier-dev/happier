@@ -42,17 +42,90 @@ export async function resolveReviewCreationPolicyInTx(tx: Tx, input: Readonly<{
     return error ? null : { publicationGrants };
 }
 
+function principalKey(principal: PrincipalRefV1): string {
+    if (principal.kind === 'account') return `account:${principal.accountId}`;
+    if (principal.kind === 'team') return `team:${principal.teamId}`;
+    return `group:${principal.teamId}:${principal.groupId}`;
+}
+
+/**
+ * Batch-admits external grants across a set of Review items and newly introduced principals.
+ * Queries review metadata once (chunked), resolves each unique Project Source once, classifies each
+ * unique principal once against its affected Team union, and enforces Team external-sharing policy once.
+ */
+export async function mayAdmitReviewExternalGrantsInTx(tx: Tx, input: Readonly<{
+    actorAccountId: string;
+    items: readonly Readonly<{ id: string; accountId?: string }>[];
+    principals: readonly PrincipalRefV1[];
+    authentication?: SessionAccessAuthentication;
+}>): Promise<boolean> {
+    if (input.items.length === 0 || input.principals.length === 0) return true;
+    const uniquePrincipals = [...new Map(input.principals.map(principal => [principalKey(principal), principal])).values()];
+    const affectedItems = input.items.filter(item =>
+        uniquePrincipals.some(principal => !(principal.kind === 'account' && principal.accountId === item.accountId)),
+    );
+    if (affectedItems.length === 0) return true;
+
+    const sourceByArtifactId = new Map<string, string>();
+    for (const ids of portableQueryChunks({ values: affectedItems.map(item => item.id), bindingsPerValue: 1, fixedBindings: 0 })) {
+        const rows = await tx.reviewMetadata.findMany({
+            where: { artifactId: { in: [...ids] } },
+            select: { artifactId: true, projectSourceId: true },
+        });
+        for (const row of rows) {
+            if (row.projectSourceId !== null) sourceByArtifactId.set(row.artifactId, row.projectSourceId);
+        }
+    }
+    if (sourceByArtifactId.size === 0) return true;
+
+    const teamIdsBySourceId = new Map<string, readonly string[]>();
+    for (const projectSourceId of new Set(sourceByArtifactId.values())) {
+        const teamIds = await resolveReviewProjectTeamIdsInTx(tx, {
+            actorAccountId: input.actorAccountId,
+            projectSourceId,
+            authentication: input.authentication,
+        });
+        if (!teamIds) return false;
+        teamIdsBySourceId.set(projectSourceId, teamIds);
+    }
+
+    const externalTeamIds = new Set<string>();
+    for (const principal of uniquePrincipals) {
+        const candidateTeamIds = new Set<string>();
+        for (const item of affectedItems) {
+            if (principal.kind === 'account' && principal.accountId === item.accountId) continue;
+            const sourceId = sourceByArtifactId.get(item.id);
+            if (!sourceId) continue;
+            for (const teamId of teamIdsBySourceId.get(sourceId) ?? []) candidateTeamIds.add(teamId);
+        }
+        if (candidateTeamIds.size === 0) continue;
+        const external = await classifySubjectExternalToTeamsInTx(tx, {
+            primaryTeamIds: [...candidateTeamIds],
+            subject: principal,
+        });
+        for (const [teamId, isExternal] of external) {
+            if (isExternal) externalTeamIds.add(teamId);
+        }
+    }
+    if (externalTeamIds.size === 0) return true;
+
+    const primaryTeamIds = [...externalTeamIds];
+    const decisions = await enforceTeamsExternalSharingPolicyInTx(tx, {
+        actorAccountId: input.actorAccountId,
+        primaryTeamIds,
+        authentication: input.authentication ?? { env: process.env, authority: 'account_automation', authenticationEvidence: undefined },
+    });
+    return primaryTeamIds.every(teamId => !decisions.get(teamId));
+}
+
 /** A later grant increase uses current Source Team policy without rewriting any existing audience. */
 export async function mayAdmitReviewExternalGrantInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; artifactId: string; principal: PrincipalRefV1; authentication?: SessionAccessAuthentication;
 }>): Promise<boolean> {
-    const metadata = await tx.reviewMetadata.findUnique({ where: { artifactId: input.artifactId }, select: { projectSourceId: true } });
-    if (!metadata || metadata.projectSourceId === null) return true;
-    const teamIds = await resolveReviewProjectTeamIdsInTx(tx, { ...input, projectSourceId: metadata.projectSourceId });
-    if (!teamIds) return false;
-    const external = await classifySubjectExternalToTeamsInTx(tx, { primaryTeamIds: teamIds, subject: input.principal });
-    const decisions = await enforceTeamsExternalSharingPolicyInTx(tx, { actorAccountId: input.actorAccountId,
-        primaryTeamIds: teamIds.filter(teamId => external.get(teamId) === true),
-        authentication: input.authentication ?? { env: process.env, authority: 'account_automation', authenticationEvidence: undefined } });
-    return teamIds.every(teamId => !decisions.get(teamId));
+    return mayAdmitReviewExternalGrantsInTx(tx, {
+        actorAccountId: input.actorAccountId,
+        items: [{ id: input.artifactId }],
+        principals: [input.principal],
+        authentication: input.authentication,
+    });
 }

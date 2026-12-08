@@ -9,10 +9,10 @@ import { decodeAutomationActionTriggerConfiguration } from './automationActionTr
 import { decodeAutomationSessionLifecycleConfiguration } from './automationSessionLifecycleConfigurationCodec';
 import { decodeAutomationRunLifecycleConfiguration } from './automationRunLifecycleConfigurationCodec';
 import { projectAutomationPullRequestWatches, type AutomationPullRequestWatchProjectionTrigger } from './automationPullRequestWatch';
-import { readArtifactCandidateAccess, resolveArtifactAccessBatchInTx, resolveArtifactAudienceInTx,
+import { artifactReceivedCandidateArms, readArtifactCandidateAccessInTx, resolveArtifactAccessBatchInTx, resolveArtifactAudienceInTx,
     type ArtifactHeaderForCaller } from '@/app/artifacts/artifactAccessService';
-import { artifactAccessFactsSelect, artifactGrantFacts } from '@/app/artifacts/artifactGrantStorageAdapter';
-import { withArtifactSourceReadersInTx } from '@/app/artifacts/artifactSourceReaders';
+import { artifactAccessFactsSelect, artifactGrantFacts, withArtifactAccessFactsInTx } from '@/app/artifacts/artifactGrantStorageAdapter';
+
 import { resolveResourceGrantAccessFromFacts } from '@/app/teams/resourceGrantAccess';
 import { automationConsentReferenceSelect, readAutomationDefinitionConsentFor } from './automationActionTriggerConfiguration';
 import { automationActionIndexSelect, canProjectSharedAutomationTriggerSummary, readAutomationActionWorkflowRevisionsInTx, projectAutomationActionIndexRows,
@@ -54,18 +54,22 @@ async function readWorkflowSummaryArtifactAccessAndRevisionsInTx(tx: Tx, input: 
     const revisions = new Map<string, number>();
     const rows = [];
     if (input.discoverCandidates) {
-        const { owned, received } = readArtifactCandidateAccess(input.accountId);
-        rows.push(...await tx.artifact.findMany({
-            where: {
-                ...artifactVisibleWhere,
-                AND: [
-                    { OR: [...(owned ? [owned] : []), ...received] },
+        const access = await readArtifactCandidateAccessInTx(tx, input.accountId);
+        const { owned } = access;
+        const inherited = artifactReceivedCandidateArms(access, input.accountId, 5 + workflowSummaryArtifactCandidateKinds.length).slice(access.received.length);
+        for (const arm of [{ OR: [...(owned ? [owned] : []), ...access.received] }, ...inherited]) {
+            rows.push(...await tx.artifact.findMany({
+                where: {
+                    ...artifactVisibleWhere,
+                    AND: [
+                        arm,
                     // Retained Workflows may precede the persisted kind hint.
                     { OR: [{ kind: null }, { kind: { in: workflowSummaryArtifactCandidateKinds } }] },
                 ],
             },
             select: { ...artifactAccessFactsSelect(input.accountId), bodyVersion: true },
-        }));
+            }));
+        }
     } else {
         for (const ids of portableQueryChunks({ values: [...new Set(input.artifactIds ?? [])], bindingsPerValue: 1, fixedBindings: 3 })) {
             rows.push(...await tx.artifact.findMany({
@@ -75,7 +79,7 @@ async function readWorkflowSummaryArtifactAccessAndRevisionsInTx(tx: Tx, input: 
         }
     }
     if (rows.length === 0) return { accessById, revisions };
-    for (const row of await withArtifactSourceReadersInTx(tx, rows, input.accountId)) {
+    for (const row of await withArtifactAccessFactsInTx(tx, rows, input.accountId)) {
         const decision = resolveResourceGrantAccessFromFacts(artifactGrantFacts(row), input.accountId);
         if (!decision) continue;
         accessById.set(row.id, { ownerAccountId: row.accountId, access: decision.level });

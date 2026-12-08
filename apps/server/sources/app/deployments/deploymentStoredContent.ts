@@ -1,3 +1,4 @@
+import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { randomUUID } from 'node:crypto';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
     type ArtifactJsonUpdateHttpInputV1, type DeploymentEnvironmentCreateInputV1, type DeploymentPendingDeployV1 } from '@happier-dev/protocol';
@@ -46,7 +47,7 @@ export function projectDeploymentStoredContentAuthority(artifact: AdmittedArtifa
     const ownsContent = owner.kind === 'account' ? artifact.ownerAccountId === owner.accountId
         || expectedStoredKind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 && ownerControlsContent : ownerControlsContent;
     if (!ownsContent || artifact.publicAudience !== 'none'
-        || (access === 'write' && artifact.access === 'view')) return deploymentFailure('deployment_content_unavailable');
+        || (access === 'write' && !hasResourceAccessLevelV1(artifact.access, 'edit'))) return deploymentFailure('deployment_content_unavailable');
     const expected = decodeArtifactKindV1(expectedStoredKind);
     return artifact.kind !== expected.kind || artifact.kindHint !== expected.kindHint
         ? deploymentFailure('deployment_content_unavailable') : null;

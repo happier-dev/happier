@@ -1,3 +1,4 @@
+import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { type ReviewCommentActorRefV1, type ReviewCommentStateV1, type ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { type ReviewCommentCurrentIntentV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import { isWorkflowSessionScopeTargetV1, type ReviewCommentPrincipalHeaderV1 } from '@happier-dev/protocol/reviews/comments/actions';
@@ -89,7 +90,7 @@ export function assertReviewCommentTransitionActorAllowed(params: Readonly<{
     ledSubtreeSessionIds?: readonly string[];
 }>): void {
     if (params.reviewAccess) {
-        if (params.reviewAccess.level === "view") throw new ReviewCommentOperationError("review_comment_permission_denied", "Review Edit access is required to decide findings");
+        if (!hasResourceAccessLevelV1(params.reviewAccess.level, 'edit')) throw new ReviewCommentOperationError("review_comment_permission_denied", "Review Edit access is required to decide findings");
         return;
     }
     if (params.actor.kind === "user") return;
@@ -112,7 +113,7 @@ export function assertReviewCommentTransitionActorAllowed(params: Readonly<{
 
 export function assertReviewCommentRedactionActorAllowed(actor: ReviewCommentActorRefV1, reviewAccess?: ReviewAccessCapability, author?: ReviewCommentActorRefV1): void {
     if (reviewAccess) {
-        if (reviewAccess.level === "view" && (!author || !isSameReviewCommentActor(actor, author))) throw new ReviewCommentOperationError("review_comment_permission_denied", "Review Edit access is required to redact another author's comment");
+        if (!hasResourceAccessLevelV1(reviewAccess.level, 'edit') && (!author || !isSameReviewCommentActor(actor, author))) throw new ReviewCommentOperationError("review_comment_permission_denied", "Review Edit access is required to redact another author's comment");
         return;
     }
     if (actor.kind === "user") return;

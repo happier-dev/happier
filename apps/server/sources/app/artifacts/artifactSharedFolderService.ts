@@ -1,0 +1,324 @@
+import { isDeepStrictEqual } from 'node:util';
+import type { ArtifactSharedFolderCreateInputV1, ArtifactSharedFolderFailureV1, ArtifactSharedFolderGrantsV1, ArtifactSharedFolderKeyPreparationV1, ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
+import { decodeArtifactKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { getArtifactGrantInspectionPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
+import { hasResourceAccessLevelV1, type ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
+import { publishWorkflowActionIndexChangedInTx } from '@/app/automations/automationActionIndex';
+import { markAccountsChanged } from '@/app/changes/markAccountChanged';
+import { mayAdmitReviewExternalGrantsInTx } from '@/app/reviews/reviewCreationPolicy';
+import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { notifyHumanPresenceAccessChanged } from '@/app/session/humanPresence/sessionHumanPresenceAccessChanges';
+import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
+import { mayManageResourceGrants, projectResourceGrantRows, resolveResourceGrantAccessFromFacts,
+    resolveResourceGrantAudienceFromFacts, resolveResourceGrantAudienceLevelsFromFacts, validateResourceGrantPrincipalInTx, type ResourceGrantAccess } from '@/app/teams/resourceGrantAccess';
+import { afterTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { storageSql } from '@/storage/storageSql';
+import { acquireArtifactPublicationLocksInTx } from './artifactAccessService';
+import { artifactVisibleWhere } from './artifactClassification';
+import { artifactKindAllowsFolderInheritance } from './artifactFolderKindPolicy';
+import { artifactAccessFactsSelect, artifactGrantFacts, withArtifactAccessFactsInTx, type ArtifactAccessFacts } from './artifactGrantStorageAdapter';
+import { artifactFolderDescendantIdsSql, readArtifactSharedFolderPathsInTx, readReadableArtifactFolderIdsInTx, resolveArtifactSharedFolderAccess,
+    type ArtifactSharedFolderPath } from './artifactSharedFolderStorage';
+
+type FolderResult<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: ArtifactSharedFolderFailureV1['error'] }>;
+type FolderActor = Readonly<{ actorAccountId: string; authentication?: SessionAccessAuthentication }>;
+type KeyPreparation = ArtifactSharedFolderKeyPreparationV1;
+
+function projectFolder(path: ArtifactSharedFolderPath, access: ResourceGrantAccess, actorAccountId: string): ArtifactSharedFolderV1 {
+    const [folder, parent, ...ancestors] = path;
+    const parentPath = parent ? [parent, ...ancestors] as const : null;
+    return { id: folder.id, name: folder.name, ownerAccountId: folder.accountId, access: access.level,
+        projectKey: folder.accountId === actorAccountId ? folder.projectKey : null,
+        parentId: parent && parentPath && resolveArtifactSharedFolderAccess(parentPath, actorAccountId) ? parent.id : null };
+}
+
+export async function listArtifactSharedFoldersInTx(tx: Tx, input: FolderActor & Readonly<{ projectKey?: string }>) {
+    const ids = await readReadableArtifactFolderIdsInTx(tx, input.actorAccountId);
+    const paths = await readArtifactSharedFolderPathsInTx(tx, ids, input.actorAccountId);
+    const folders = [...paths.values()].flatMap(path => {
+        if (input.projectKey !== undefined && !path.some(folder => folder.accountId === input.actorAccountId && folder.projectKey === input.projectKey)) return [];
+        const access = resolveArtifactSharedFolderAccess(path, input.actorAccountId);
+        return access ? [projectFolder(path, access, input.actorAccountId)] : [];
+    });
+    return { folders: folders.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)) };
+}
+
+/** Creating inside an existing folder uses its live edit decision. */
+export async function createArtifactSharedFolderInTx(tx: Tx, input: FolderActor & ArtifactSharedFolderCreateInputV1): Promise<FolderResult<ArtifactSharedFolderV1>> {
+    const parentId = input.parentId ?? null;
+    if (parentId !== null) {
+        const parent = (await readArtifactSharedFolderPathsInTx(tx, [parentId], input.actorAccountId)).get(parentId);
+        const access = parent ? resolveArtifactSharedFolderAccess(parent, input.actorAccountId) : null;
+        if (!access) return { ok: false, error: 'artifact_folder_not_found' };
+        if (!hasResourceAccessLevelV1(access.level, 'edit')) return { ok: false, error: 'artifact_folder_access_forbidden' };
+    }
+    const folder = await tx.artifactSharedFolder.create({ data: { accountId: input.actorAccountId, parentId,
+        projectKey: input.projectKey ?? null, name: input.name } });
+    return { ok: true, value: { id: folder.id, name: folder.name, parentId, projectKey: folder.projectKey,
+        ownerAccountId: folder.accountId, access: 'owner' } };
+}
+
+/** Each changed folder audience publishes using the existing Artifact recipient and notification owners. */
+async function publishArtifactFolderAudienceChangeInTx(tx: Tx, input: FolderActor & Readonly<{
+    before: readonly ArtifactAccessFacts[]; after: readonly ArtifactAccessFacts[];
+}>): Promise<KeyPreparation[]> {
+    const old = new Map(input.before.map(row => [row.id, artifactGrantFacts(row)]));
+    const preparation: KeyPreparation[] = [];
+    for (const row of input.after) {
+        const previous = old.get(row.id);
+        if (!previous) continue;
+        const facts = artifactGrantFacts(row);
+        const oldLevels = resolveResourceGrantAudienceLevelsFromFacts(previous);
+        const levels = resolveResourceGrantAudienceLevelsFromFacts(facts);
+        const previousAudience = [...oldLevels.keys()];
+        const audience = [...levels.keys()];
+        const added = audience.filter(accountId => !oldLevels.has(accountId));
+        const withdrawn = previousAudience.filter(accountId => !levels.has(accountId));
+        const changeRecipients = [...new Set([...previousAudience, ...audience])].filter(accountId =>
+            oldLevels.get(accountId) !== levels.get(accountId));
+        if (withdrawn.length > 0) {
+            afterTx(tx, () => notifyHumanPresenceAccessChanged({ artifactId: row.id }));
+        }
+        if (changeRecipients.length > 0) {
+            const recipients = await markAccountsChanged(tx, { accountIds: changeRecipients, kind: 'artifact', entityId: row.id });
+            await publishWorkflowActionIndexChangedInTx(tx, { workflowId: row.id, recipients,
+                admittedAccountIds: audience, previousAccountIds: previousAudience });
+        }
+        const callerLevel = levels.get(input.actorAccountId);
+        if (callerLevel && facts.encryptionMode === 'e2ee' && added.length && (callerLevel === 'owner'
+            || getArtifactGrantInspectionPolicyV1(decodeArtifactKindV1(row.kind).kindHint) === 'all')) {
+            preparation.push({ artifactId: row.id, recipientAccountIds: added });
+        }
+    }
+    return preparation;
+}
+
+async function readFolderItemAccessInTx(tx: Tx, folderId: string): Promise<ArtifactAccessFacts[]> {
+    const { sql, identifier: name } = storageSql();
+    const descendants = artifactFolderDescendantIdsSql(sql.sql`SELECT ${name('id')} FROM ${name('ArtifactSharedFolder')}
+        WHERE ${name('id')} = ${folderId}`);
+    const identities = await tx.$queryRaw<{ id: string }[]>(sql.sql`
+        SELECT a.${name('id')} FROM ${name('Artifact')} a WHERE a.${name('sharedFolderId')} IN (${descendants})
+            AND a.${name('deletedAt')} IS NULL`);
+    const rows = [];
+    for (const ids of portableQueryChunks({ values: identities.map(row => row.id), bindingsPerValue: 1, fixedBindings: 0 })) {
+        rows.push(...await tx.artifact.findMany({ where: { ...artifactVisibleWhere, id: { in: [...ids] } }, select: artifactAccessFactsSelect() }));
+    }
+    return withArtifactAccessFactsInTx(tx, rows.filter(row => artifactKindAllowsFolderInheritance(row.kind)));
+}
+
+function pathPrincipals(path: readonly ArtifactSharedFolderPath[number][]): PrincipalRefV1[] {
+    const principals = projectResourceGrantRows(path.flatMap(folder => folder.grants));
+    return [
+        ...path.map(folder => ({ kind: 'account' as const, accountId: folder.accountId })),
+        ...principals.accountGrants.map(row => ({ kind: 'account' as const, accountId: row.accountId })),
+        ...principals.teamGrants.map(row => ({ kind: 'team' as const, teamId: row.teamId })),
+        ...principals.groupGrants.map(row => ({ kind: 'group' as const, teamId: row.teamGroup.teamId, groupId: row.teamGroupId })),
+    ];
+}
+
+/** Source-owned Reviews and deployment Links retain their existing grant authority. */
+async function mayChangeFolderItemGrantsInTx(tx: Tx, input: FolderActor & Readonly<{
+    items: readonly Pick<ArtifactAccessFacts, 'id' | 'kind' | 'accountId'>[]; principals: readonly PrincipalRefV1[];
+}>) {
+    if (input.items.length === 0 || input.principals.length === 0) return true;
+    const deploymentLinkIds: string[] = [];
+    const reviewItems: Pick<ArtifactAccessFacts, 'id' | 'accountId'>[] = [];
+    for (const item of input.items) {
+        const kind = decodeArtifactKindV1(item.kind).kindHint;
+        if (kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1) deploymentLinkIds.push(item.id);
+        else if (kind === REVIEW_ARTIFACT_KIND_V1) reviewItems.push(item);
+    }
+    if (deploymentLinkIds.length > 0) {
+        // Deployments import the Artifact access owner, so load their grant check lazily.
+        const { mayManageDeploymentTargetLinkGrantsForArtifactsInTx } = await import('@/app/deployments/deploymentEnvironmentService');
+        if (!await mayManageDeploymentTargetLinkGrantsForArtifactsInTx(tx, {
+            actorAccountId: input.actorAccountId,
+            artifactIds: deploymentLinkIds,
+        })) return false;
+    }
+    if (reviewItems.length > 0) {
+        if (!await mayAdmitReviewExternalGrantsInTx(tx, {
+            actorAccountId: input.actorAccountId,
+            items: reviewItems,
+            principals: input.principals,
+            authentication: input.authentication,
+        })) return false;
+    }
+    return true;
+}
+
+/** Reparent is a grant operation. The serializable caller owns the ancestor check and write. */
+export async function moveArtifactSharedFolderInTx(tx: Tx, input: FolderActor & Readonly<{
+    folderId: string; parentId: string | null;
+}>): Promise<FolderResult<{ folder: ArtifactSharedFolderV1; prepare: KeyPreparation[] }>> {
+    const paths = await readArtifactSharedFolderPathsInTx(tx, [input.folderId, ...(input.parentId === null ? [] : [input.parentId])]);
+    const source = paths.get(input.folderId);
+    const destination = input.parentId === null ? undefined : paths.get(input.parentId);
+    const access = source ? resolveArtifactSharedFolderAccess(source, input.actorAccountId) : null;
+    if (!source || !access) return { ok: false, error: 'artifact_folder_not_found' };
+    if (!mayManageResourceGrants(access)) return { ok: false, error: 'artifact_folder_access_forbidden' };
+    if (input.parentId !== null) {
+        const targetAccess = destination && resolveArtifactSharedFolderAccess(destination, input.actorAccountId);
+        if (!destination || !targetAccess) return { ok: false, error: 'artifact_folder_not_found' };
+        if (!hasResourceAccessLevelV1(targetAccess.level, 'edit')) return { ok: false, error: 'artifact_folder_access_forbidden' };
+        if (destination.some(folder => folder.id === input.folderId)) return { ok: false, error: 'artifact_folder_cycle' };
+    }
+    if (source[0].parentId === input.parentId) return { ok: true, value: { folder: projectFolder(source, access, input.actorAccountId), prepare: [] } };
+    const before = await readFolderItemAccessInTx(tx, input.folderId);
+    const oldParents = pathPrincipals(source.slice(1));
+    const principals = pathPrincipals(destination ?? []).filter(principal => !oldParents.some(old => isDeepStrictEqual(old, principal)));
+    if (!await mayChangeFolderItemGrantsInTx(tx, { ...input, items: before, principals })) return { ok: false, error: 'artifact_folder_access_forbidden' };
+    await tx.artifactSharedFolder.update({ where: { id: input.folderId }, data: { parentId: input.parentId } });
+    const path: ArtifactSharedFolderPath = [{ ...source[0], parentId: input.parentId }, ...(destination ?? [])];
+    const after = await readFolderItemAccessInTx(tx, input.folderId);
+    return { ok: true, value: { folder: projectFolder(path, access, input.actorAccountId),
+        prepare: await publishArtifactFolderAudienceChangeInTx(tx, { ...input, before, after }) } };
+}
+
+async function readAdmittedFolderGrantsInTx(tx: Tx, folderId: string, actorAccountId: string): Promise<ArtifactSharedFolderGrantsV1['grants']> {
+    const grants = projectResourceGrantRows(await tx.artifactSharedFolderGrant.findMany({ where: { folderId }, include: {
+        account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT }, team: { select: { name: true } }, teamGroup: { select: { teamId: true, name: true } },
+    } }));
+    const info = (grant: { accessLevel: ResourceContributedAccessLevelV1; createdAt: Date; createdByAccountId: string }) => ({
+        accessLevel: grant.accessLevel, createdAt: grant.createdAt.getTime(), createdByAccountId: grant.createdByAccountId,
+    });
+    return [
+        ...grants.accountGrants.map(row => ({ ...info(row), principal: { kind: 'account' as const, accountId: row.accountId },
+            display: { name: resolveAccountDisplayLabelV1(row.account), username: row.account.username } })),
+        ...grants.teamGrants.map(row => ({ ...info(row), principal: { kind: 'team' as const, teamId: row.teamId }, display: { name: row.team.name } })),
+        ...grants.groupGrants.map(row => ({ ...info(row), principal: { kind: 'group' as const, teamId: row.teamGroup.teamId, groupId: row.teamGroupId },
+            display: { name: null }, groupName: projectTeamGroupNameForRecipient({ serialized: row.teamGroup.name, recipientAccountId: actorAccountId }) })),
+    ];
+}
+
+export async function readArtifactSharedFolderGrantsInTx(tx: Tx, input: FolderActor & Readonly<{ folderId: string }>): Promise<FolderResult<ArtifactSharedFolderGrantsV1>> {
+    const path = (await readArtifactSharedFolderPathsInTx(tx, [input.folderId], input.actorAccountId)).get(input.folderId);
+    const access = path && resolveArtifactSharedFolderAccess(path, input.actorAccountId);
+    if (!path || !access) return { ok: false, error: 'artifact_folder_not_found' };
+    return { ok: true, value: { folder: projectFolder(path, access, input.actorAccountId),
+        grants: await readAdmittedFolderGrantsInTx(tx, input.folderId, input.actorAccountId) } };
+}
+
+/** Folder grant changes walk only the affected subtree and publish actual access changes. */
+export async function mutateArtifactSharedFolderGrantInTx(tx: Tx, input: FolderActor & Readonly<{
+    folderId: string; principal: PrincipalRefV1; accessLevel?: ResourceContributedAccessLevelV1;
+}>): Promise<FolderResult<ArtifactSharedFolderGrantsV1 & { prepare: KeyPreparation[] }>> {
+    const path = (await readArtifactSharedFolderPathsInTx(tx, [input.folderId], input.actorAccountId)).get(input.folderId);
+    const access = path && resolveArtifactSharedFolderAccess(path, input.actorAccountId);
+    if (!path || !access) return { ok: false, error: 'artifact_folder_not_found' };
+    if (!mayManageResourceGrants(access, input.accessLevel)) return { ok: false, error: 'artifact_folder_access_forbidden' };
+    const principal = input.principal;
+    const principalWhere = principal.kind === 'account' ? { principalKind: 'account', accountId: principal.accountId }
+        : principal.kind === 'team' ? { principalKind: 'team', teamId: principal.teamId }
+            : { principalKind: 'group', teamGroupId: principal.groupId };
+    const where = { folderId: input.folderId, ...principalWhere };
+    const previous = await tx.artifactSharedFolderGrant.findFirst({ where, select: { id: true, accessLevel: true,
+        teamGroup: { select: { teamId: true } } } });
+    if (principal.kind === 'group' && previous && previous.teamGroup?.teamId !== principal.teamId) {
+        return { ok: false, error: 'artifact_folder_subject_not_found' };
+    }
+    if (input.accessLevel !== undefined) {
+        const error = await validateResourceGrantPrincipalInTx(tx, { actorAccountId: input.actorAccountId,
+            ownerAccountId: path[0].accountId, principal, hasExistingGrant: previous !== null });
+        if (error) return { ok: false, error: `artifact_folder_${error}` };
+    }
+    if (previous?.accessLevel === input.accessLevel) {
+        return { ok: true, value: { folder: projectFolder(path, access, input.actorAccountId),
+            grants: await readAdmittedFolderGrantsInTx(tx, input.folderId, input.actorAccountId), prepare: [] } };
+    }
+    const before = await readFolderItemAccessInTx(tx, input.folderId);
+    const widening = input.accessLevel !== undefined && (!previous || !hasResourceAccessLevelV1(previous.accessLevel, input.accessLevel));
+    if (!await mayChangeFolderItemGrantsInTx(tx, { ...input, items: before, principals: widening ? [principal] : [] })) {
+        return { ok: false, error: 'artifact_folder_access_forbidden' };
+    }
+    if (input.accessLevel === undefined) {
+        if (previous) await tx.artifactSharedFolderGrant.delete({ where: { id: previous.id } });
+    } else if (previous) {
+        await tx.artifactSharedFolderGrant.update({ where: { id: previous.id }, data: { accessLevel: input.accessLevel } });
+    } else {
+        await tx.artifactSharedFolderGrant.create({ data: { ...where, accessLevel: input.accessLevel, createdByAccountId: input.actorAccountId } });
+    }
+    const after = await readFolderItemAccessInTx(tx, input.folderId);
+    const prepare = await publishArtifactFolderAudienceChangeInTx(tx, { ...input, before, after });
+    const snapshot = await readArtifactSharedFolderGrantsInTx(tx, input);
+    return { ok: true, value: { ...(snapshot.ok ? snapshot.value : { folder: null, grants: [] }), prepare } };
+}
+
+async function readPlacementArtifactInTx(tx: Tx, artifactId: string) {
+    const row = await tx.artifact.findFirst({ where: { ...artifactVisibleWhere, id: artifactId }, select: artifactAccessFactsSelect() });
+    return row ? (await withArtifactAccessFactsInTx(tx, [row]))[0]! : null;
+}
+
+function projectPlacement(row: ArtifactAccessFacts, actorAccountId: string) {
+    const access = row.folderPath && resolveArtifactSharedFolderAccess(row.folderPath, actorAccountId);
+    return { folder: row.folderPath && access ? projectFolder(row.folderPath, access, actorAccountId) : null };
+}
+
+export async function readArtifactSharedFolderPlacementInTx(tx: Tx, input: FolderActor & Readonly<{ artifactId: string }>) {
+    const row = await readPlacementArtifactInTx(tx, input.artifactId);
+    return row && resolveResourceGrantAccessFromFacts(artifactGrantFacts(row), input.actorAccountId) ? projectPlacement(row, input.actorAccountId) : null;
+}
+
+async function admitArtifactPlacementInTx(tx: Tx, input: FolderActor & Readonly<{ artifactId: string; folderId: string | null }>): Promise<FolderResult<{
+    before: ArtifactAccessFacts; after: ArtifactAccessFacts;
+}>> {
+    const row = await readPlacementArtifactInTx(tx, input.artifactId);
+    const access = row && resolveResourceGrantAccessFromFacts(artifactGrantFacts(row), input.actorAccountId);
+    if (!row || !access) return { ok: false, error: 'artifact_folder_not_found' };
+    if (!mayManageResourceGrants(access)) return { ok: false, error: 'artifact_folder_access_forbidden' };
+    const folderPath = input.folderId === null ? undefined : (await readArtifactSharedFolderPathsInTx(tx, [input.folderId])).get(input.folderId);
+    if (input.folderId !== null) {
+        const destination = folderPath && resolveArtifactSharedFolderAccess(folderPath, input.actorAccountId);
+        if (!destination) return { ok: false, error: 'artifact_folder_not_found' };
+        if (!hasResourceAccessLevelV1(destination.level, 'edit')) return { ok: false, error: 'artifact_folder_access_forbidden' };
+    }
+    const principals = artifactKindAllowsFolderInheritance(row.kind) ? pathPrincipals(folderPath ?? []) : [];
+    if (row.sharedFolderId !== input.folderId && !await mayChangeFolderItemGrantsInTx(tx, { ...input, items: [row], principals })) {
+        return { ok: false, error: 'artifact_folder_access_forbidden' };
+    }
+    return { ok: true, value: { before: row, after: { ...row, sharedFolderId: input.folderId, folderPath } } };
+}
+
+export async function previewArtifactSharedFolderPlacementInTx(tx: Tx, input: FolderActor & Readonly<{ artifactId: string; folderId: string | null }>) {
+    const decision = await admitArtifactPlacementInTx(tx, input);
+    if (!decision.ok) return decision;
+    const remaining = new Set(resolveResourceGrantAudienceFromFacts(artifactGrantFacts(decision.value.after)));
+    const lost = resolveResourceGrantAudienceFromFacts(artifactGrantFacts(decision.value.before)).filter(accountId => !remaining.has(accountId));
+    const accessLost: Array<{ accountId: string; displayName: string | null }> = [];
+    for (const ids of portableQueryChunks({ values: lost, bindingsPerValue: 1, fixedBindings: 0 })) {
+        const people = await tx.account.findMany({ where: { id: { in: [...ids] } }, select: { id: true, ...ACCOUNT_DISPLAY_PROFILE_SELECT } });
+        accessLost.push(...people.map(person => ({ accountId: person.id, displayName: resolveAccountDisplayLabelV1(person) })));
+    }
+    return { ok: true as const, value: { currentFolderId: projectPlacement(decision.value.before, input.actorAccountId).folder?.id ?? null, accessLost } };
+}
+
+/** Move the item and its inherited audience at the same commit point. */
+export async function moveArtifactToSharedFolderInTx(tx: Tx, input: FolderActor & Readonly<{ artifactId: string; folderId: string | null }>) {
+    const decision = await admitArtifactPlacementInTx(tx, input);
+    if (!decision.ok) return decision;
+    const { before, after } = decision.value;
+    let prepare: KeyPreparation[] = [];
+    if (before.sharedFolderId !== after.sharedFolderId) {
+        await acquireArtifactPublicationLocksInTx(tx, input.artifactId, resolveResourceGrantAudienceFromFacts(artifactGrantFacts(after)));
+        await tx.artifact.update({ where: { id: input.artifactId }, data: { sharedFolderId: input.folderId } });
+        prepare = await publishArtifactFolderAudienceChangeInTx(tx, { ...input, before: [before], after: [after] });
+    }
+    return { ok: true as const, value: { ...projectPlacement(after, input.actorAccountId), prepare } };
+}
+
+/** A kind repair can restore the same audience that a folder placement admits. */
+export async function mayRestoreArtifactFolderInheritanceInTx(tx: Tx, input: FolderActor & Readonly<{
+    artifactId: string; ownerAccountId: string; folderId: string; kind: string | null;
+}>) {
+    const kind = decodeArtifactKindV1(input.kind).kindHint;
+    if (kind !== DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 && kind !== REVIEW_ARTIFACT_KIND_V1) return true;
+    const path = (await readArtifactSharedFolderPathsInTx(tx, [input.folderId])).get(input.folderId);
+    return mayChangeFolderItemGrantsInTx(tx, { ...input,
+        items: [{ id: input.artifactId, accountId: input.ownerAccountId, kind: input.kind }], principals: pathPrincipals(path ?? []),
+    });
+}

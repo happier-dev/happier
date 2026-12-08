@@ -6459,6 +6459,14 @@ not hostile isolation boundaries. See [Provider delivery](providers.md#vendor-na
   `work_board`, using the shared full-inventory fallback while unclassified rows
   remain. An opaque header edit
   without a kind invalidates the previous hint, including edits from old clients.
+- Shared folders store their server-readable name, placement and People grants
+  separately from the private Artifact organization catalog. Parent-folder grants
+  contribute access at most at `edit`, with `comment` allowing Discussion posts.
+  The server applies the Protocol People-sharing policy to the exact persisted
+  kind. A missing or coarse kind suspends inherited access without dropping the
+  placement or any direct grant. The existing header-version-fenced kind repair
+  restores eligible inheritance through the Artifact grant and recipient owners.
+  Recipients use existing Artifact key envelopes and the later-member repair path.
 - Widget inventories request only their specific coarse kind, before opening
   any keys or headers. These families originate in the one-way 0.3 cut, so
   unrelated null-kind predecessor rows do not trigger a widget-wide fallback

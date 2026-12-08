@@ -112,6 +112,26 @@ describe("migrations (provider completeness)", () => {
         }
     });
 
+    it("indexes shared folder ancestry, placement and every grant audience across providers", () => {
+        const migration = "20261208234000_artifact_shared_folders";
+        for (const [provider, directory] of Object.entries(MIGRATION_PROVIDER_DIRS)) {
+            const quote = provider === "mysql" ? "`" : '"';
+            const source = readText(join(process.cwd(), ...directory, migration, "migration.sql"));
+            const indexes = new Map([
+                ["Artifact_sharedFolderId_idx", ["sharedFolderId"]],
+                ["ArtifactSharedFolder_parentId_idx", ["parentId"]],
+                ["ArtifactSharedFolder_accountId_idx", ["accountId"]],
+                ["ArtifactSharedFolderGrant_accountId_folderId_idx", ["accountId", "folderId"]],
+                ["ArtifactSharedFolderGrant_teamId_folderId_idx", ["teamId", "folderId"]],
+                ["ArtifactSharedFolderGrant_teamGroupId_folderId_idx", ["teamGroupId", "folderId"]],
+            ]);
+            for (const [name, columns] of indexes) {
+                const ddl = source.split("\n").find(line => line.includes(`INDEX ${quote}${name}${quote}`));
+                expect(ddl, `${provider} ${name}`).toContain(`(${columns.map(column => `${quote}${column}${quote}`).join(", ")})`);
+            }
+        }
+    });
+
     it("prepares MySQL digest identity without contracting the legacy writer", () => {
         const root = process.cwd();
         const migration = readText(

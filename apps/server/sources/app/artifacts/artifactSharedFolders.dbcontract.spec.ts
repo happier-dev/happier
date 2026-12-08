@@ -1,0 +1,275 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import * as privacyKit from 'privacy-kit';
+import tweetnacl from 'tweetnacl';
+import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
+import { deriveArtifactStoredKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import type { ArtifactAccessRecipientCensusResponseV1, ArtifactRecipientKeyEnvelopeCommitResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { runArtifactRecipientKeyPreparationV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
+import type { ArtifactSharedFolderKeyPreparationV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/discussions/api';
+import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, encodeArtifactUploadFrameV1 } from '@happier-dev/transfers';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { resolveDiscussionAudienceInTx } from '@/app/discussions/access';
+import { createDiscussion } from '@/app/discussions/mutations';
+import { listReviewsInTx } from '@/app/reviews/reviewListService';
+import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { db } from '@/storage/db';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { countTeamSharedArtifactsInTx } from './artifactTeamResourceQuery';
+import { readArtifactAudienceForPublicationInTx } from './artifactGrantStorageAdapter';
+import { admitArtifactEditProposalDecisionInTx } from './artifactEditProposalService';
+import { updateArtifactTx } from './artifactWriteService';
+
+describe('shared folder access across Artifact HTTP and storage projections', () => {
+    let database: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
+
+    beforeAll(async () => {
+        database = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-shared-folders-',
+            initEncrypt: true, env: { HAPPIER_FEATURE_TEAMS__ENABLED: '1' } });
+    }, 180_000);
+
+    afterAll(async () => { if (database) await database.close(); });
+
+    it('applies ancestor grants across projections and withdraws them after a move or revocation', async () => {
+        const account = () => db.account.create({ data: { encryptionMode: 'plain' } });
+        const [owner, reader, editor, direct, stranger] = await Promise.all(Array.from({ length: 5 }, account));
+        const team = await db.team.create({ data: { name: 'Folder readers' } });
+        const editorTeam = await db.team.create({ data: { name: 'Eligible direct grants' } });
+        await db.teamMembership.createMany({ data: [owner, reader, direct].map(actor => ({
+            accountId: actor.id, teamId: team.id, role: actor === owner ? 'owner' : 'member',
+        })).concat([owner, editor].map(actor => ({ accountId: actor.id, teamId: editorTeam.id, role: actor === owner ? 'owner' : 'member' }))) });
+        const plain = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
+        const writeArtifact = (kind: string | null) => db.artifact.create({ data: {
+            id: randomUUID(), accountId: owner.id, kind, header: plain({ title: 'Folder document', kind: 'markdown' }), body: plain({ body: 'Document' }),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER), headerVersion: 1, bodyVersion: 1,
+        } });
+        const item = await writeArtifact(deriveArtifactStoredKindV1({ kind: 'markdown' }));
+        const approval = await writeArtifact(`v1:other:${APPROVAL_ARTIFACT_KINDS_V1.builtIn}`);
+        const review = await writeArtifact(`v1:other:${REVIEW_ARTIFACT_KIND_V1}`);
+        await db.reviewMetadata.create({ data: { artifactId: review.id, subjectKind: 'repository', sourceKind: 'direct',
+            state: 'running', currentRoundOrdinal: 1, startedAt: new Date() } });
+        await db.artifactGrant.create({ data: { artifactId: item.id, principalKind: 'account', accountId: direct.id,
+            accessLevel: 'view', createdByAccountId: owner.id } });
+
+        const doc = { ref: { kind: 'doc' as const, artifactId: item.id, serverId: 'home' }, revision: { headerVersion: 1, bodyVersion: 1 } };
+        const passage = { ...doc, range: { start: 0, end: 8 }, quote: 'Document' };
+        const createThread = (actorAccountId: string, proposal = false) => {
+            const content = proposal ? { kind: 'doc_edit_proposal' as const, proposal: {
+                target: passage, baseRevision: doc.revision, before: passage.quote, after: 'Replacement', reason: 'Edit',
+            } } : { kind: 'doc_passage_comment' as const, passage,
+                content: { v: 1 as const, parts: [{ t: 'text' as const, text: 'Discuss the document.' }] } };
+            return createDiscussion({ actorAccountId, authentication: createPresentUserSessionAccessAuthentication(),
+                request: buildDiscussionMutationRequestBodyV1({ kind: 'create', creationLocalId: randomUUID(),
+                    anchor: { kind: 'doc', doc }, titleContent: { t: 'plain', v: { v: 1, title: 'Folder discussion' } },
+                    firstMessage: { localId: randomUUID(), content: { t: 'plain', v: content }, authoredContent: content,
+                        mentionedAccountIds: [], replyTarget: { kind: 'doc_passage', doc } } }),
+            });
+        };
+        const discussionAudience = async () => {
+            const created = await createThread(owner.id);
+            if (!created.ok) throw new Error(created.error);
+            return inReadSnapshot(tx => resolveDiscussionAudienceInTx(tx, created.value.discussion.id));
+        };
+
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const request = (actor: { id: string }, method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, payload?: object) =>
+                app.inject({ method, url, headers: { 'x-test-user-id': actor.id,
+                    'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) },
+                    ...(payload === undefined ? {} : { payload }) });
+            const createFolder = async (name: string, parentId?: string, actor = owner) => {
+                const response = await request(actor, 'POST', '/v1/artifact-folders', { name, ...(parentId ? { parentId } : {}) });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json<{ id: string }>().id;
+            };
+            const move = (artifactId: string, folderId: string | null) => request(owner, 'PUT', `/v1/artifacts/${artifactId}/folder`, { folderId });
+            const exact = (actor: { id: string }, artifactId = item.id) => request(actor, 'GET', `/v1/artifacts/${artifactId}`);
+            const audience = async () => (await inReadSnapshot(tx => readArtifactAudienceForPublicationInTx(tx, item.id))).accountIds;
+            const teamList = (actor: { id: string }) => request(actor, 'GET', `/v1/artifacts?sharedWithTeamId=${team.id}&teamResourceKind=otherArtifacts`);
+            const reviewList = (actor: { id: string }) => inReadSnapshot(tx => listReviewsInTx(tx, { actorAccountId: actor.id, limit: 10 }));
+            const teamCount = (actor: { id: string }) => inReadSnapshot(tx => countTeamSharedArtifactsInTx(tx, { actorAccountId: actor.id, sharedWithTeamId: team.id }));
+            const received = (actor: { id: string }) => request(actor, 'GET', `/v1/artifacts?audience=received&kinds=${encodeURIComponent(JSON.stringify(['markdown']))}`);
+            const teamPrincipal = { kind: 'team', teamId: team.id };
+
+            // Fixture control through the existing exact HTTP read, including the separately surviving grant.
+            expect((await exact(owner)).statusCode).toBe(200);
+            expect((await exact(direct)).statusCode).toBe(200);
+            expect((await exact(reader)).statusCode).toBe(404);
+
+            const root = await createFolder('Shared');
+            const child = await createFolder('Child', root);
+            const wider = await createFolder('Wider');
+            expect((await request(owner, 'PUT', `/v1/artifact-folders/${root}/access/grants`, { principal: teamPrincipal, accessLevel: 'comment' })).statusCode).toBe(200);
+            expect((await request(owner, 'PUT', `/v1/artifact-folders/${child}/access/grants`, {
+                principal: { kind: 'account', accountId: editor.id }, accessLevel: 'edit',
+            })).statusCode).toBe(200);
+            expect((await request(owner, 'PUT', `/v1/artifact-folders/${wider}/access/grants`, { principal: teamPrincipal, accessLevel: 'admin' })).statusCode).toBe(200);
+            expect((await request(owner, 'PUT', `/v1/artifact-folders/${wider}/access/grants`, {
+                principal: { kind: 'account', accountId: editor.id }, accessLevel: 'edit',
+            })).statusCode).toBe(200);
+            const reparent = (actor: { id: string }, id: string, parentId: string) => request(actor, 'PUT', `/v1/artifact-folders/${id}/parent`, { parentId });
+            expect((await reparent(editor, child, wider)).statusCode).toBe(403);
+            const readerFolder = await createFolder('Reader folder', undefined, reader);
+            expect((await reparent(reader, readerFolder, root)).statusCode).toBe(403);
+            expect((await reparent(owner, root, child)).statusCode).toBe(409);
+
+            expect((await move(item.id, child)).statusCode).toBe(200);
+            expect((await move(approval.id, child)).statusCode).toBe(200);
+            const reviewMoved = await move(review.id, child);
+            expect(reviewMoved.statusCode, reviewMoved.body).toBe(200);
+            expect((await exact(reader)).json()).toMatchObject({ access: 'comment' });
+            expect((await exact(reader, approval.id)).statusCode).toBe(404);
+            expect((await teamList(reader)).json()).toMatchObject({ items: [{ id: item.id }] });
+            expect(await teamCount(reader)).toMatchObject({ ok: true, counts: { otherArtifacts: 1 } });
+            expect((await received(reader)).json()).toMatchObject({ items: [{ id: item.id }], coverage: { unclassifiedCount: 0 } });
+            expect(await reviewList(reader)).toMatchObject({ items: [{ reviewId: review.id }] });
+            const reviewRoster = await request(owner, 'GET', `/v1/artifacts/${review.id}/access/grants`);
+            expect(reviewRoster.statusCode, reviewRoster.body).toBe(200);
+            expect(reviewRoster.json()).toMatchObject({ grants: [], inheritedAudienceAccess: 'edit' });
+            expect(await audience()).toEqual([owner.id, reader.id, direct.id, editor.id].sort());
+            expect(await discussionAudience()).toEqual([owner.id, reader.id, direct.id, editor.id].sort());
+            expect(await createThread(reader.id)).toMatchObject({ ok: true });
+            expect(await createThread(reader.id, true)).toEqual({ ok: false, error: 'discussion_publication_read_only' });
+            const opened = await createThread(owner.id, true);
+            expect(opened.ok).toBe(true);
+            if (!opened.ok) throw new Error(opened.error);
+            expect(await inReadSnapshot(tx => admitArtifactEditProposalDecisionInTx(tx, { actorAccountId: reader.id,
+                authentication: createPresentUserSessionAccessAuthentication(), discussionId: opened.value.discussion.id },
+            { kind: 'doc', ...doc }))).toEqual({ ok: false, error: 'doc_edit_proposal_edit_access_required' });
+            expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: reader.id, artifactId: item.id,
+                body: { bytes: plain({ body: 'Changed' }), expectedVersion: 1 } }))).toEqual({ ok: false, error: 'not-found' });
+            const upload = await app.inject({ method: 'POST', url: ARTIFACT_UPLOAD_PATH_V1,
+                headers: { 'x-test-user-id': reader.id, 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 },
+                payload: Buffer.from(encodeArtifactUploadFrameV1({ kind: 'update', artifactId: item.id, blobId: randomUUID(),
+                    body: encodePlainArtifactStoredContent({ body: 'Changed' }), expectedBodyVersion: 1 }, { t: 'plain', v: 'YmxvYg==' })),
+            });
+            expect(upload.statusCode, upload.body).toBe(404);
+
+            const expectRefusedEverywhere = async (actor: { id: string }) => {
+                expect((await exact(actor)).statusCode).toBe(404);
+                expect((await teamList(actor)).json()).toMatchObject({ items: [] });
+                expect(await teamCount(actor)).toMatchObject({ ok: true, counts: { otherArtifacts: 0 } });
+                expect((await received(actor)).json()).toMatchObject({ items: [], coverage: { unclassifiedCount: 0 } });
+                expect(await audience()).not.toContain(actor.id);
+                const currentDiscussionAudience = await discussionAudience();
+                expect(currentDiscussionAudience).not.toContain(actor.id);
+                expect(currentDiscussionAudience).toContain(direct.id);
+                expect((await exact(direct)).statusCode).toBe(200);
+            };
+            await expectRefusedEverywhere(stranger);
+            expect(await reviewList(stranger)).toMatchObject({ items: [] });
+            expect((await reparent(owner, child, wider)).statusCode).toBe(200);
+            expect((await exact(reader)).json()).toMatchObject({ access: 'edit' });
+            expect((await reparent(owner, child, root)).statusCode).toBe(200);
+            expect((await exact(reader)).json()).toMatchObject({ access: 'comment' });
+            expect((await move(item.id, null)).statusCode).toBe(200);
+            await expectRefusedEverywhere(reader);
+            expect((await move(item.id, child)).statusCode).toBe(200);
+            expect((await request(owner, 'DELETE', `/v1/artifact-folders/${root}/access/grants`, { principal: teamPrincipal })).statusCode).toBe(200);
+            await expectRefusedEverywhere(reader);
+            expect(await reviewList(reader)).toMatchObject({ items: [] });
+        });
+    });
+
+    it('seals only changed item and recipient pairs and reuses the ordinary later-member repair census', async () => {
+        const account = async () => {
+            const keys = tweetnacl.box.keyPair();
+            const actor = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey) } });
+            return { id: actor.id, ...keys };
+        };
+        const [owner, existing, reader, later] = await Promise.all([account(), account(), account(), account()]);
+        const team = await db.team.create({ data: { name: 'Encrypted folder audience' } });
+        await db.teamMembership.createMany({ data: [owner, existing, reader].map(actor => ({
+            teamId: team.id, accountId: actor.id, role: actor === owner ? 'owner' : 'member',
+        })) });
+        const dataKey = tweetnacl.randomBytes(32);
+        const kind = deriveArtifactStoredKindV1({ kind: 'markdown' });
+        const create = () => db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
+            kind, header: new TextEncoder().encode('opaque header'), body: new TextEncoder().encode('opaque body'),
+            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: owner.publicKey, randomBytes: tweetnacl.randomBytes }),
+            headerVersion: 1, bodyVersion: 1,
+        } });
+        const [item, outside] = await Promise.all([create(), create()]);
+        await db.artifactGrant.createMany({ data: [item, outside].map(artifact => ({ artifactId: artifact.id,
+            principalKind: 'account', accountId: existing.id, accessLevel: 'view', createdByAccountId: owner.id,
+        })) });
+
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const request = (method: 'GET' | 'POST' | 'PUT', url: string, payload?: object, actorAccountId = owner.id) =>
+                app.inject({ method, url, headers: { 'x-test-user-id': actorAccountId,
+                    'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) },
+                    ...(payload === undefined ? {} : { payload }) });
+            const folder = await request('POST', '/v1/artifact-folders', { name: 'Encrypted documents' });
+            expect(folder.statusCode, folder.body).toBe(200);
+            const { id } = folder.json<{ id: string }>();
+            const placement = await request('PUT', `/v1/artifacts/${item.id}/folder`, { folderId: id });
+            expect(placement.statusCode, placement.body).toBe(200);
+            const grant = await request('PUT', `/v1/artifact-folders/${id}/access/grants`, {
+                accessLevel: 'view', principal: { kind: 'team', teamId: team.id },
+            });
+            expect(grant.statusCode, grant.body).toBe(200);
+            const { prepare } = grant.json<{ prepare: ArtifactSharedFolderKeyPreparationV1[] }>();
+            expect(prepare).toEqual([{ artifactId: item.id, recipientAccountIds: [reader.id] }]);
+            const unopened = await request('GET', `/v1/artifacts/${item.id}`, undefined, reader.id);
+            expect(unopened.statusCode, unopened.body).toBe(409);
+            const response = await request('GET', `/v1/artifacts/${item.id}/access/recipients`);
+            expect(response.statusCode, response.body).toBe(200);
+            const census = response.json<ArtifactAccessRecipientCensusResponseV1>();
+            const completed = await runArtifactRecipientKeyPreparationV1({ ...prepare[0]!, dataKey,
+                openedDataEncryptionKey: census.callerDataEncryptionKey, randomBytes: tweetnacl.randomBytes,
+                readCensus: async () => census,
+                commit: async input => {
+                    const commit = await request('POST', `/v1/artifacts/${item.id}/access/key-envelopes`, input);
+                    expect(commit.statusCode, commit.body).toBe(200);
+                    return commit.json<ArtifactRecipientKeyEnvelopeCommitResponseV1>();
+                },
+            });
+            expect(completed.appliedRecipientAccountIds).toEqual([reader.id]);
+            const read = await request('GET', `/v1/artifacts/${item.id}`, undefined, reader.id);
+            expect(read.statusCode, read.body).toBe(200);
+            const envelope = privacyKit.decodeBase64(read.json<{ dataEncryptionKey: string }>().dataEncryptionKey);
+            expect(openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: reader.secretKey })).toEqual(dataKey);
+
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: later.id, role: 'member' } });
+            const owed = await request('GET', '/v1/artifacts/access/recipients/owed');
+            expect(owed.statusCode, owed.body).toBe(200);
+            expect(owed.json<{ items: ArtifactAccessRecipientCensusResponseV1[] }>().items
+                .find(entry => entry.artifactId === item.id)?.recipients.map(entry => entry.recipientAccountId).sort())
+                .toEqual([existing.id, later.id].sort());
+
+            // A legacy opaque writer invalidates the previously classified header kind.
+            const readerCursor = async () => (await db.accountChange.findUnique({
+                where: { accountId_kind_entityId: { accountId: reader.id, kind: 'artifact', entityId: item.id } },
+                select: { cursor: true },
+            }))?.cursor ?? 0;
+            const beforeLegacy = await readerCursor();
+            expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: owner.id, artifactId: item.id,
+                header: { bytes: new TextEncoder().encode('opaque legacy edit'), expectedVersion: 1 },
+            }))).toMatchObject({ ok: true });
+            expect(await db.artifact.findUnique({ where: { id: item.id }, select: { kind: true, sharedFolderId: true } }))
+                .toEqual({ kind: null, sharedFolderId: id });
+            expect((await request('GET', `/v1/artifacts/${item.id}`, undefined, reader.id)).statusCode).toBe(404);
+            expect((await request('GET', `/v1/artifacts/${item.id}`)).statusCode).toBe(200);
+            expect((await request('GET', `/v1/artifacts/${item.id}`, undefined, existing.id)).statusCode).toBe(409);
+            expect((await request('GET', '/v1/artifacts?audience=received&unclassified=coarse', undefined, reader.id)).json())
+                .toMatchObject({ items: [], coverage: { unclassifiedCount: 0 } });
+            const afterLegacy = await readerCursor();
+            expect(afterLegacy).toBeGreaterThan(beforeLegacy);
+            expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: owner.id, artifactId: item.id,
+                kind, expectedHeaderVersion: 2,
+            }))).toMatchObject({ ok: true });
+            expect((await request('GET', `/v1/artifacts/${item.id}`, undefined, reader.id)).statusCode).toBe(200);
+            expect(await readerCursor()).toBeGreaterThan(afterLegacy);
+
+            const unplaced = await request('PUT', `/v1/artifacts/${item.id}/folder`, { folderId: null });
+            expect(unplaced.statusCode, unplaced.body).toBe(200);
+            expect((await request('GET', `/v1/artifacts/${item.id}`, undefined, reader.id)).statusCode).toBe(404);
+            expect(await db.artifactKeyEnvelope.count({ where: { artifactId: outside.id } })).toBe(0);
+        });
+    });
+});

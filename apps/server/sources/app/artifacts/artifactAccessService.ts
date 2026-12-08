@@ -38,9 +38,9 @@ import { artifactKindHasIndexedChildrenV1, ArtifactCoarseKindV1Schema, decodeArt
 import { mergeResourceGrantArmPages, resourceGrantPageAccessArms, resourceGrantAccessSqlPredicate,
     resourceGrantSharedPageSqlPredicate } from '@/app/teams/resourceGrantAccess';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter, readArtifactHintAccessFactsInTx,
+import { artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter, readArtifactHintAccessFactsInTx, withArtifactAccessFactsInTx, resolveArtifactInheritedAudienceAccessFromFacts,
     matchesCoveredArtifactAudienceInTx, readArtifactAudienceForPublicationInTx, type ArtifactAccessFacts } from './artifactGrantStorageAdapter';
-import { withArtifactSourceReadersInTx, readArtifactSourcePublicationReadersInTx, type ArtifactSourceReader } from './artifactSourceReaders';
+import { readArtifactSourcePublicationReadersInTx, type ArtifactSourceReader } from './artifactSourceReaders';
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
 import { APPROVAL_ARTIFACT_KINDS_V1, isApprovalArtifactSubjectIndexedKindV1,
     type ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
@@ -48,6 +48,7 @@ import type { DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import type { ArtifactTemplateAcceptedVersionInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { projectAdmittedTemplateAcceptedVersionsInTx, writeAdmittedTemplateAcceptedVersionInTx } from './artifactTemplateAcceptedVersionStorage';
+import { artifactFolderAccessSqlPredicate, readReadableArtifactFolderIdsInTx } from './artifactSharedFolderStorage';
 import { resolveTeamArtifactQueryInTx } from './artifactTeamResourceQuery';
 import { DEPLOYMENT_NOTICE_INDEXED_KIND_PREFIX_V1, deploymentNoticeEnvironmentIndexedKindV1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
 import type { ArtifactTeamResourceKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -82,7 +83,7 @@ export interface ArtifactMutationTransactionGuard {
 export async function admitArtifactMutationInTx(tx: Tx, input: Readonly<{ actorAccountId: string; artifactId: string }>,
     guard?: ArtifactMutationTransactionGuard,
     options: Readonly<{ intent?: AccountAdmissionIntent; additionalGrantPrincipal?: ArtifactAccessGrantSetStorageInputV1['principal'];
-        additionalAccountIds?: readonly string[] }> = {},
+        additionalAccountIds?: readonly string[]; admittingKindWrite?: boolean }> = {},
 ): Promise<ArtifactMutationAdmission | null> {
     const admission = guard ? await guard.admitInTx(tx, input) : { publicationGrants: [] };
     if (!admission) return null;
@@ -128,7 +129,7 @@ export async function readArtifactPresenceViewersInTx(tx: Tx, input: Readonly<{
                     recipient: { select: RECIPIENT_READINESS_SELECT } },
             } } });
         if (!row || decodeArtifactKindV1(row.kind).kindHint === DESIGN_PREVIEW_ARTIFACT_KIND_V1) continue;
-        const [facts] = await withArtifactSourceReadersInTx(tx, [row]);
+        const [facts] = await withArtifactAccessFactsInTx(tx, [row], undefined, undefined, accountIds);
         const grants = artifactGrantFacts(facts!);
         if (!grants.encryptionMode) continue;
         const audience = new Set(resolveResourceGrantAudienceFromFacts(grants));
@@ -154,7 +155,7 @@ export async function resolveArtifactAccessWithTimestampsInTx(tx: Tx, input: Rea
             ...artifactReadAdmissionSelect(input.actorAccountId), body: true, bodyVersion: true, provenance: true,
         } });
         if (!row) return null;
-        const [admitted] = await withArtifactSourceReadersInTx(tx, [row], input.actorAccountId);
+        const [admitted] = await withArtifactAccessFactsInTx(tx, [row], input.actorAccountId);
         const access = resolveArtifactAccessFromFacts(admitted!, input.actorAccountId);
         if (!access) return null;
         return { access, createdAt: row.createdAt, updatedAt: row.updatedAt, bodyVersion: row.bodyVersion,
@@ -163,7 +164,7 @@ export async function resolveArtifactAccessWithTimestampsInTx(tx: Tx, input: Rea
     const row = await tx.artifact.findUnique({ where: artifactAddress(input.artifactId),
         select: { ...artifactAccessFactsSelect(input.actorAccountId), createdAt: true, updatedAt: true, bodyVersion: true } });
     if (!row) return null;
-    const [facts] = await withArtifactSourceReadersInTx(tx, [row], input.actorAccountId);
+    const [facts] = await withArtifactAccessFactsInTx(tx, [row], input.actorAccountId);
     const access = resolveArtifactAccessFromFacts(facts!, input.actorAccountId);
     return access ? { access, createdAt: row.createdAt, updatedAt: row.updatedAt, bodyVersion: row.bodyVersion } : null;
 }
@@ -188,12 +189,26 @@ export type ArtifactCandidateAccess = Readonly<{
     owned: Prisma.ArtifactWhereInput | null;
     received: readonly Prisma.ArtifactWhereInput[];
     disjointReceivedBindings?: number;
+    folderIds?: readonly string[];
 }>;
 
 /** Index-servable access for ordered inventory pages and their counts (see the grant owner). */
 export function readArtifactCandidateAccess(actorAccountId: string): ArtifactCandidateAccess {
     return resourceGrantPageAccessArms(actorAccountId, (arm, grantWhere): Prisma.ArtifactWhereInput =>
         ({ grants: { some: { ...grantWhere, principalKind: arm } } }));
+}
+
+export async function readArtifactCandidateAccessInTx(tx: Tx, actorAccountId: string): Promise<ArtifactCandidateAccess> {
+    const folderIds = await readReadableArtifactFolderIdsInTx(tx, actorAccountId);
+    return { ...readArtifactCandidateAccess(actorAccountId), ...(folderIds.length ? { folderIds } : {}) };
+}
+
+/** Each independently paged arm reserves bindings for the caller's full selection. */
+export function artifactReceivedCandidateArms(access: ArtifactCandidateAccess, actorAccountId: string, fixedBindings: number): readonly Prisma.ArtifactWhereInput[] {
+    if (!access.folderIds?.length) return access.received;
+    return [...access.received, ...portableQueryChunks({ values: access.folderIds, bindingsPerValue: 1,
+        fixedBindings: fixedBindings + 1,
+    }).map((ids): Prisma.ArtifactWhereInput => ({ accountId: { not: actorAccountId }, sharedFolderId: { in: [...ids] } }))];
 }
 
 /** Fan-out and recipient preparation consume the same live access decision. */
@@ -212,14 +227,17 @@ export async function isArtifactAudienceContainedInTx(tx: Tx, input: Readonly<{
     artifactId: string; actorAccountId: string;
     principals?: readonly ArtifactAccessGrantSetStorageInputV1['principal'][];
     additionalAccountIds?: readonly string[];
+    prospectiveKind?: string | null;
 }>): Promise<boolean> {
     // Current reader overlap cannot attenuate a stored principal: a foreign
     // Team can add members later, and a direct grant survives Team departure.
-    const stored = await tx.artifact.findUnique({ where: { id: input.artifactId }, select: {
-        accountId: true, grants: { select: { principalKind: true, accountId: true, teamId: true, teamGroupId: true } },
+    const row = await tx.artifact.findUnique({ where: { id: input.artifactId }, select: {
+        ...artifactAccessFactsSelect(),
         signedInLink: { select: { artifactId: true } },
     } });
-    const storedGrants = stored ? projectResourceGrantRows(stored.grants) : null;
+    const stored = row ? (await withArtifactAccessFactsInTx(tx, [{ ...row,
+        kind: input.prospectiveKind === undefined ? row.kind : input.prospectiveKind }]))[0]! : null;
+    const storedGrants = stored && artifactGrantFacts({ ...stored, sourceReaderAccounts: [] });
     if (stored && storedGrants && (stored.signedInLink !== null || stored.accountId !== input.actorAccountId
         || storedGrants.accountGrants.some(grant => grant.accountId !== input.actorAccountId
             && !input.principals?.some(principal => principal.kind === 'account' && principal.accountId === grant.accountId))
@@ -228,8 +246,8 @@ export async function isArtifactAudienceContainedInTx(tx: Tx, input: Readonly<{
     const allowed = new Set([input.actorAccountId, ...(input.additionalAccountIds ?? []), ...(input.principals?.length
         ? await readResourceGrantPrincipalsAudienceInTx(tx, { ownerAccountId: input.actorAccountId, principals: input.principals })
         : [])]);
-    const [audience, recipients, publication] = await Promise.all([
-        resolveArtifactAudienceInTx(tx, input.artifactId),
+    const audience = stored ? resolveArtifactAudienceFromFacts(stored) : [];
+    const [recipients, publication] = await Promise.all([
         tx.artifactKeyEnvelope.findMany({ where: { artifactId: input.artifactId }, select: { recipientAccountId: true } }),
         tx.publicSessionShare.findUnique({ where: { artifactId: input.artifactId }, select: { expiresAt: true } }),
     ]);
@@ -251,13 +269,14 @@ export async function resolveArtifactPublicationAdmissionIntent(tx: Tx, intent: 
 export async function acquireArtifactPublicationLocksInTx(tx: Tx, artifactId: string, additionalAccountIds: readonly string[] = [], options: Readonly<{
     intent?: AccountAdmissionIntent;
     additionalGrantPrincipal?: ArtifactAccessGrantSetStorageInputV1["principal"];
+    admittingKindWrite?: boolean;
     publicationGrants?: Readonly<{ ownerAccountId: string; principals: readonly ArtifactAccessGrantSetStorageInputV1['principal'][] }>;
 }> = {}): Promise<void> {
     // SQLite already admits one writer. PostgreSQL/MySQL use the same ordered
     // Account locks as publication, including the single-owner Artifact case.
     if (getDbProviderFromEnv(process.env, "postgres") === "sqlite") return;
     const readAudience = async () => {
-        const stored = await readArtifactAudienceForPublicationInTx(tx, artifactId);
+        const stored = await readArtifactAudienceForPublicationInTx(tx, artifactId, options.admittingKindWrite);
         const audience = [...stored.accountIds];
         if (options.additionalGrantPrincipal) {
             const owner = stored.ownerAccountId ?? (await tx.artifact.findUnique({
@@ -502,7 +521,7 @@ export async function readArtifactHeaderForCallerInTx(tx: Tx, input: Readonly<{
     const row = await tx.artifact.findFirst({ where: artifactAddress(input.artifactId),
         select: { ...artifactReadAdmissionSelect(input.actorAccountId), bodyVersion: true } });
     if (!row) return { ok: false, error: "artifact_not_found" };
-    const header = projectArtifactAdmittedHeader((await withArtifactSourceReadersInTx(tx, [row], input.actorAccountId, input.projectSourceId))[0]!, input.actorAccountId);
+    const header = projectArtifactAdmittedHeader((await withArtifactAccessFactsInTx(tx, [row], input.actorAccountId, input.projectSourceId))[0]!, input.actorAccountId);
     if (!header.ok || input.bodyVersion === undefined || row.bodyVersion === input.bodyVersion) return header;
     const revision = await tx.artifactRevision.findUnique({
         where: { artifactId_bodyVersion: { artifactId: row.id, bodyVersion: input.bodyVersion } },
@@ -558,7 +577,7 @@ export async function readArtifactForCallerInTx(tx: Tx, input: Readonly<{
         ...artifactReadAdmissionSelect(input.actorAccountId), body: input.projection !== 'headers', bodyVersion: true, provenance: true,
     } });
     if (!row) return { ok: false, error: "artifact_not_found" };
-    const admitted = (await withArtifactSourceReadersInTx(tx, [row], input.actorAccountId, input.projectSourceId))[0]!;
+    const admitted = (await withArtifactAccessFactsInTx(tx, [row], input.actorAccountId, input.projectSourceId))[0]!;
     return readArtifactAdmittedRowForCallerInTx(tx, input, admitted);
 }
 
@@ -633,7 +652,7 @@ export async function readArtifactContentAvailabilityForCallerInTx(tx: Tx, input
     for (const ids of portableQueryChunks({ values: [...new Set(input.artifactIds)], bindingsPerValue: 1, fixedBindings: 2 })) {
         rows.push(...await readRows(ids));
     }
-    for (const row of await withArtifactSourceReadersInTx(tx, rows, input.actorAccountId)) {
+    for (const row of await withArtifactAccessFactsInTx(tx, rows, input.actorAccountId)) {
         const header = projectArtifactAdmittedHeader(row, input.actorAccountId);
         if (header.ok && projectArtifactBody(header.artifact, row).ok) readable.add(row.id);
     }
@@ -756,7 +775,7 @@ function selectArtifactCandidateArms(access: ArtifactCandidateAccess, input: Rea
 }>): ArtifactCandidateAccess {
     const ownedOnly = input.ownerAccountId === input.actorAccountId;
     return { owned: input.audience === 'received' || (input.ownerAccountId !== undefined && !ownedOnly) ? null : access.owned,
-        received: ownedOnly ? [] : access.received };
+        received: ownedOnly ? [] : access.received, ...(ownedOnly ? {} : { folderIds: access.folderIds }) };
 }
 
 /**
@@ -796,7 +815,7 @@ export async function listArtifactHeadersForCallerInTx(tx: Tx, input: Readonly<{
     // One candidate access resolution serves every chunk and page of this read.
     const teamScope = candidateAccess === undefined ? await resolveArtifactListTeamScopeInTx(tx, input) : null;
     if (teamScope && !teamScope.ok) throw Object.assign(new Error(teamScope.error), { code: teamScope.error });
-    const access = candidateAccess ?? (teamScope?.ok ? { owned: null, ...teamScope } : readArtifactCandidateAccess(input.actorAccountId));
+    const access = candidateAccess ?? (teamScope?.ok ? { owned: null, ...teamScope } : await readArtifactCandidateAccessInTx(tx, input.actorAccountId));
     const scopes = teamScope?.ok ? teamScope.sharingScopes : sharingScopes;
     const projectScopes = (items: ArtifactInventoryItemForCaller[]) => scopes
         ? items.map(item => ({ ...item, sharedWithTeamScope: scopes.get(item.id) })) : items;
@@ -805,7 +824,7 @@ export async function listArtifactHeadersForCallerInTx(tx: Tx, input: Readonly<{
         // Both sets can be unbounded. Reserve an equal bind share for kinds when
         // present; each physical query still uses the canonical portable ceiling.
         for (const sessionIds of portableQueryChunks({ values: [...new Set(input.approvalSessionIds)],
-            bindingsPerValue: input.kinds === undefined ? 1 : 2,
+            bindingsPerValue: 1 + Number(input.kinds !== undefined) + Number(!!access.folderIds?.length),
             fixedBindings: artifactListFixedBindings(input) + (access.disjointReceivedBindings ?? 0) })) {
             selected.push(...await listArtifactHeaderQueryInTx(tx, { ...input, approvalSessionIds: sessionIds }, access));
         }
@@ -833,13 +852,13 @@ async function listArtifactHeaderQueryInTx(tx: Tx, input: Parameters<typeof list
         const selected: ArtifactInventoryItemForCaller[] = [];
         const annotatedParents = new Set([...exactKinds].filter(artifactKindHasIndexedChildrenV1)
             .flatMap(kind => ArtifactCoarseKindV1Schema.options.map(coarse => `v1:${coarse}:${kind}`)));
-        for (const kinds of portableQueryChunks({ values, bindingsPerValue: annotatedParents.size === 0 ? 1 : 2,
+        for (const kinds of portableQueryChunks({ values, bindingsPerValue: (annotatedParents.size === 0 ? 1 : 2) * (candidateAccess.folderIds?.length ? 2 : 1),
             fixedBindings: artifactListFixedBindings(input) + (candidateAccess.disjointReceivedBindings ?? 0)
                 + (input.approvalSessionIds?.length ?? 0) })) {
             const annotations = kinds.filter(kind => annotatedParents.has(kind));
             selected.push(...await listArtifactHeaderSelectionInTx(tx, input, candidateAccess, { OR: [
                 { kind: { in: [...kinds] } }, ...annotations.map(kind => ({ kind: { startsWith: `${kind}#` } })),
-            ] }, new Set(kinds), annotations));
+            ] }, new Set(kinds), annotations, kinds.length + annotations.length));
         }
         return mergeArtifactHeaderPages(selected, input.limit);
     }
@@ -867,7 +886,7 @@ async function listBrowserArtifactHeadersMysqlInTx(tx: Tx, input: Parameters<typ
         const positions = await tx.$queryRaw<Array<{ id: string; updatedAt: Date }>>(sql`
             SELECT a.\`id\`, a.\`updatedAt\` FROM \`Artifact\` a
             WHERE a.\`deletedAt\` IS NULL AND ${prismaRuntime.raw(artifactOrdinarySqlPredicate(true))}
-                AND ${access} AND ${listed} AND (a.\`kind\` IS NULL OR NOT (${noticePrefixes}))
+                AND (${access} OR ${artifactFolderAccessSqlPredicate(input.actorAccountId)}) AND ${listed} AND (a.\`kind\` IS NULL OR NOT (${noticePrefixes}))
                 ${input.audience === 'received' ? sql`AND a.\`accountId\` <> ${input.actorAccountId}` : prismaRuntime.empty}
                 ${input.ownerAccountId === undefined ? prismaRuntime.empty : sql`AND a.\`accountId\` = ${input.ownerAccountId}`}
                 ${cursor ? sql`AND (a.\`updatedAt\` < ${cursor.updatedAt}
@@ -890,9 +909,11 @@ function artifactUnclassifiedWhere(coarseOnly = false, includeApprovalState = tr
 
 async function listArtifactHeaderSelectionInTx(tx: Tx, input: Parameters<typeof listArtifactHeadersForCallerInTx>[1],
     candidateAccess: ArtifactCandidateAccess, selection: Prisma.ArtifactWhereInput, storedKinds?: ReadonlySet<string>,
-    annotations: readonly string[] = []): Promise<ArtifactInventoryItemForCaller[]> {
+    annotations: readonly string[] = [], extraBindings = 0): Promise<ArtifactInventoryItemForCaller[]> {
     const result: ArtifactInventoryItemForCaller[] = [];
-    const access = selectArtifactCandidateArms(candidateAccess, input);
+    const candidate = selectArtifactCandidateArms(candidateAccess, input);
+    const access = { owned: candidate.owned, received: artifactReceivedCandidateArms(candidate, input.actorAccountId,
+        artifactListFixedBindings(input) + (input.approvalSessionIds?.length ?? 0) + extraBindings) };
     let cursor = input.cursor;
     while (result.length < input.limit) {
         const where: Prisma.ArtifactWhereInput = { ...artifactVisibleWhere, ...selection,
@@ -921,7 +942,7 @@ async function listArtifactHeaderSelectionInTx(tx: Tx, input: Parameters<typeof 
                 body: !input.unclassified && input.includeBody === true, bodyVersion: true, provenance: true,
                 publicShare: { select: { expiresAt: true } },
             } });
-        for (const row of await withArtifactSourceReadersInTx(tx, rows, input.actorAccountId)) {
+        for (const row of await withArtifactAccessFactsInTx(tx, rows, input.actorAccountId)) {
             // MySQL's retained column collation is case-insensitive. Indexed SQL
             // narrows candidates; exact literal membership precedes private opening.
             if (storedKinds && (row.kind === null || (!storedKinds.has(row.kind)
@@ -1004,8 +1025,10 @@ async function countUnclassifiedArtifactsInTx(tx: Tx, input: Readonly<{
         SELECT COUNT(*) AS n FROM ${name('Artifact')} a
         WHERE a.${name('deletedAt')} IS NULL AND ${sql.raw(artifactOrdinarySqlPredicate(mysql))}
             AND ${unclassified} ${owner} AND ${scope}`;
-    const received = count(resourceGrantSharedPageSqlPredicate({ actorAccountId: input.actorAccountId,
-        resourceTablePrefix: 'Artifact', resourceIdColumn: 'artifactId' }));
+    const direct = resourceGrantSharedPageSqlPredicate({ actorAccountId: input.actorAccountId,
+        resourceTablePrefix: 'Artifact', resourceIdColumn: 'artifactId' });
+    const inherited = artifactFolderAccessSqlPredicate(input.actorAccountId);
+    const received = count(sql.sql`(${direct} OR (a.${name('accountId')} <> ${input.actorAccountId} AND ${inherited}))`);
     const statement = access.owned === null ? received : sql.sql`SELECT SUM(n) AS n FROM (
         ${count(sql.sql`a.${name('accountId')} = ${input.actorAccountId}`)} UNION ALL ${received}) coverage`;
     const [result] = await tx.$queryRaw<Array<{ n: bigint | number | string }>>(statement);
@@ -1032,7 +1055,7 @@ export async function listArtifactHeaderPageForCaller(input: Parameters<typeof l
         // The page and its completeness witness share one candidate access resolution in this snapshot.
         const teamScope = await resolveArtifactListTeamScopeInTx(tx, input);
         if (teamScope && !teamScope.ok) throw Object.assign(new Error(teamScope.error), { code: teamScope.error });
-        const candidateAccess = teamScope?.ok ? { owned: null, ...teamScope } : readArtifactCandidateAccess(input.actorAccountId);
+        const candidateAccess = teamScope?.ok ? { owned: null, ...teamScope } : await readArtifactCandidateAccessInTx(tx, input.actorAccountId);
         const items = await listArtifactHeadersForCallerInTx(tx, input, candidateAccess, teamScope?.ok ? teamScope.sharingScopes : undefined);
         const unclassifiedCount = await readCount(tx, candidateAccess);
         const coverage: ArtifactKindCoverageV1 = unclassifiedCount === 0
@@ -1073,7 +1096,7 @@ async function readArtifactAudienceRowsInTx(tx: Tx, artifactIds: readonly string
     for (const ids of portableQueryChunks({ values: artifactIds, bindingsPerValue: 1, fixedBindings: 1 })) {
         audienceRows.push(...await readAudienceRows(ids));
     }
-    return withArtifactSourceReadersInTx(tx, audienceRows);
+    return withArtifactAccessFactsInTx(tx, audienceRows);
 }
 
 /** Each shared recipient's readiness row, read once per capture rather than once per Artifact. */
@@ -1100,7 +1123,7 @@ async function readArtifactBatchRowsInTx(tx: Tx, actorAccountId: string | undefi
     for (const ids of portableQueryChunks({ values: artifactIds, bindingsPerValue: 1, fixedBindings: 2 })) {
         rows.push(...await readRows(ids));
     }
-    return withArtifactSourceReadersInTx(tx, rows, actorAccountId);
+    return withArtifactAccessFactsInTx(tx, rows, actorAccountId);
 }
 
 async function readArtifactBatchPublicationsInTx(tx: Tx, artifactIds: readonly string[]) {
@@ -1218,7 +1241,7 @@ export async function readArtifactBatchForCaller(input: Readonly<{
 
 type AccessResult<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: ArtifactAccessErrorCodeV1 }>;
 
-const owedArtifactGrantFilter = { grants: { some: {} } } as const;
+const owedArtifactGrantFilter: Prisma.ArtifactWhereInput = { OR: [{ grants: { some: {} } }, { sharedFolderId: { not: null } }] };
 const owedArtifactSourceFilter = { kind: { in: [...projectSourceDeploymentContentStoredKinds] } };
 
 export async function hasArtifactEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Promise<boolean> {
@@ -1229,7 +1252,7 @@ export async function hasArtifactEnvelopeRepairCandidatesInTx(tx: Tx, accountId:
 }
 
 /**
- * An Artifact can have readers through direct grants or through a Project Source content reference. The ordinary
+ * An Artifact can have readers through direct grants, shared folders, or a Project Source content reference. The ordinary
  * owner census verifies the actual reference and custody, live membership, envelope rows and recipient readiness.
  */
 async function readOwedArtifactRecipientCensusPageInTx(tx: Tx, actorAccountId: string, cursor: string | null) {
@@ -1286,7 +1309,8 @@ export async function listArtifactAccessGrantsInTx(tx: Tx, input: ArtifactAccess
     const row = await tx.artifact.findFirst({ where: artifactAddress(input.artifactId),
         select: { ...artifactAccessFactsSelect(membershipAccountId), kind: true, writtenByOthers: true } });
     if (!row) return { ok: false, error: "artifact_not_found" };
-    const admittedRow = (await withArtifactSourceReadersInTx(tx, [row], membershipAccountId))[0]!;
+    const ownerWithFolder = row.accountId === input.actorAccountId && row.sharedFolderId !== null;
+    const admittedRow = (await withArtifactAccessFactsInTx(tx, [row], ownerWithFolder ? undefined : membershipAccountId))[0]!;
     const access = resolveArtifactAccessFromFacts(admittedRow, input.actorAccountId);
     if (!access) return { ok: false, error: "artifact_not_found" };
     if (input.requestedAudience !== undefined && !mayManageResourceGrants(access)) {
@@ -1308,8 +1332,10 @@ export async function listArtifactAccessGrantsInTx(tx: Tx, input: ArtifactAccess
         : await resolveResourceGrantMissingAudienceInTx(tx, {
             facts: artifactGrantFacts(admittedRow), requestedAudience: input.requestedAudience,
         });
+    const inheritedAudienceAccess = ownerWithFolder ? resolveArtifactInheritedAudienceAccessFromFacts(admittedRow) : undefined;
     return { ok: true, value: { artifactId: input.artifactId, ownerAccountId: access.ownerAccountId, access: access.level,
         writtenByOthers: row.writtenByOthers,
+        ...(inheritedAudienceAccess === undefined ? {} : { inheritedAudienceAccess }),
         ...(missingAudience === undefined ? {} : { missingAudience }),
         grants: selfAccountId === undefined && decodeArtifactKindV1(row.kind).kindHint === 'bot_template.v1'
             ? await projectAdmittedTemplateAcceptedVersionsInTx(tx, input.artifactId, grants) : grants } };
@@ -1322,7 +1348,7 @@ export async function reportArtifactTemplateAcceptedVersionInTx(tx: Tx,
     const row = await tx.artifact.findFirst({ where: artifactAddress(input.artifactId),
         select: { ...artifactAccessFactsSelect(input.actorAccountId), kind: true } });
     if (!row) return { ok: false, error: 'artifact_not_found' };
-    const access = resolveArtifactAccessFromFacts((await withArtifactSourceReadersInTx(tx, [row], input.actorAccountId))[0]!, input.actorAccountId);
+    const access = resolveArtifactAccessFromFacts((await withArtifactAccessFactsInTx(tx, [row], input.actorAccountId))[0]!, input.actorAccountId);
     if (!access) return { ok: false, error: 'artifact_not_found' };
     if (decodeArtifactKindV1(row.kind).kindHint !== 'bot_template.v1') return { ok: false, error: 'artifact_kind_not_shareable' };
     return { ok: true, value: await writeAdmittedTemplateAcceptedVersionInTx(tx, { ...input, ownerAccountId: access.ownerAccountId }) };
@@ -1404,7 +1430,8 @@ async function mayManageDeploymentTargetLinkGrantsAsActorInTx(tx: Tx, input: Rea
 }
 
 /** A grant mutation answers with the roster only; the authorship mark belongs to the list read. */
-function grantMutationSnapshot({ writtenByOthers: _writtenByOthers, ...snapshot }: ArtifactAccessGrantsListResponseV1) {
+function grantMutationSnapshot({ writtenByOthers: _writtenByOthers, inheritedAudienceAccess: _inheritedAudienceAccess,
+    ...snapshot }: ArtifactAccessGrantsListResponseV1) {
     return snapshot;
 }
 
@@ -1569,7 +1596,7 @@ export async function readArtifactRecipientCensusInTx(tx: Tx, input: Readonly<{ 
         ...input, artifact: row, projectSourceId: input.projectSourceId }) : [];
     if (!publicationReaders) {
         // A caller with no access to this artifact cannot tell it from a missing one.
-        const visible = resolveArtifactAccessFromFacts((await withArtifactSourceReadersInTx(tx, [row], input.actorAccountId,
+        const visible = resolveArtifactAccessFromFacts((await withArtifactAccessFactsInTx(tx, [row], input.actorAccountId,
             input.projectSourceId))[0]!, input.actorAccountId);
         return { ok: false, error: visible ? 'artifact_access_forbidden' : 'artifact_not_found' };
     }
@@ -1577,7 +1604,7 @@ export async function readArtifactRecipientCensusInTx(tx: Tx, input: Readonly<{ 
         ? await mutationGuard.admitInTx(tx, { actorAccountId: input.actorAccountId, artifactId: input.artifactId })
         : null;
     const sourceReaders = [...publicationReaders, ...(candidateAdmission?.sourceReaders ?? [])];
-    const admitted = (await withArtifactSourceReadersInTx(tx, [row], input.actorAccountId))[0]!;
+    const admitted = (await withArtifactAccessFactsInTx(tx, [row], input.actorAccountId))[0]!;
     const access = resolveArtifactAccessFromFacts({ ...admitted, sourceReaderAccounts: [...admitted.sourceReaderAccounts, ...sourceReaders] }, input.actorAccountId);
     if (!access) return { ok: false, error: "artifact_not_found" };
     if (!access.encryptionMode) return { ok: false, error: "artifact_content_unavailable" };
@@ -1643,12 +1670,14 @@ export async function commitArtifactRecipientKeyEnvelopesInTx(tx: Tx, input: Art
     const candidateReaders = admission.sourceReaders ?? [];
     let sourceFacts: ReturnType<typeof artifactGrantFacts> | undefined;
     if (sourceRow && publicationReaders) {
-        sourceFacts = artifactGrantFacts({ ...sourceRow, sourceReaderAccounts: [...publicationReaders, ...candidateReaders] });
+        const [existing] = await withArtifactAccessFactsInTx(tx, [sourceRow]);
+        sourceFacts = artifactGrantFacts({ ...existing!,
+            sourceReaderAccounts: [...existing!.sourceReaderAccounts, ...publicationReaders, ...candidateReaders] });
     } else if (candidateReaders.length > 0) {
         const candidateRow = await tx.artifact.findFirst({ where: artifactAddress(input.artifactId),
             select: artifactAccessFactsSelect() });
         if (candidateRow) {
-            const [withExistingReaders] = await withArtifactSourceReadersInTx(tx, [candidateRow]);
+            const [withExistingReaders] = await withArtifactAccessFactsInTx(tx, [candidateRow]);
             sourceFacts = artifactGrantFacts({
                 ...withExistingReaders!,
                 sourceReaderAccounts: [...withExistingReaders!.sourceReaderAccounts, ...candidateReaders],

@@ -1,3 +1,4 @@
+import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { createHash } from "node:crypto";
 import { reviewCommentMutationInputWithoutEventEnvelopeV1 } from '@happier-dev/protocol/reviews/comments/content';
 import { stringifyReviewCommentPrincipalCanonicalJsonV1, type ReviewCommentAttachEvidenceResponseV1, type ReviewCommentBulkTransitionRequestV1, type ReviewCommentBulkTransitionResponseV1, type ReviewCommentCreateResponseV1, type ReviewCommentEditResponseV1, type ReviewCommentGetRequestV1, type ReviewCommentGetResponseV1, type ReviewCommentListRequestV1, type ReviewCommentListResponseV1, type ReviewCommentRedactResponseV1, type ReviewCommentReplyResponseV1, type ReviewCommentSetDispositionResponseV1, type ReviewCommentTransitionResponseV1 } from '@happier-dev/protocol/reviews/comments/actions';
@@ -203,7 +204,7 @@ export function createReviewCommentOperations(
             params: ReviewCommentMutationOperationParams<ReviewCommentPublicationTransportRequestV1>,
         ): Promise<ReviewCommentPublicationTransportResponseV1> {
             if (params.actor.kind === "workflow") throw new ReviewCommentOperationError("review_comment_permission_denied", "Workflow review authority does not include publication");
-            if (params.reviewAccess?.level === "view") throw new ReviewCommentOperationError("review_comment_permission_denied", "Review Edit access is required to publish findings");
+            if (params.reviewAccess && !hasResourceAccessLevelV1(params.reviewAccess.level, 'edit')) throw new ReviewCommentOperationError("review_comment_permission_denied", "Review Edit access is required to publish findings");
             const input = ReviewCommentPublicationTransportRequestV1Schema.parse(params.input);
             const comments = new Map((await store.getSources({ ...params,
                 commentIds: input.entries.map(entry => entry.happierCommentId),

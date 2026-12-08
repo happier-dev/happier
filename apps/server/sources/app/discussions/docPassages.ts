@@ -1,4 +1,5 @@
 import { DiscussionReplyTargetV1Schema, type DiscussionCanvasNodeReplyTargetV1, type DiscussionDocPassageReplyTargetV1, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
+import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { DiscussionMessageContentV1StoredSchema } from '@happier-dev/protocol/discussions/content';
 import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
@@ -156,11 +157,14 @@ export function validateDiscussionDocContentSource(input: Readonly<{
 /** Quote writes and executable reads both reuse G's current source→destination policy. */
 export async function admitDiscussionDocSourceInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; authentication: SessionAccessAuthentication;
-    source: DiscussionArtifactSource | null; destination?: ContextDisclosureResource;
+    source: DiscussionArtifactSource | null; destination?: ContextDisclosureResource; requireEdit?: boolean;
 }>): Promise<DiscussionResult<void>> {
     if (!input.source) return discussionSuccess(undefined);
     const read = await readArtifactForCallerInTx(tx, { actorAccountId: input.actorAccountId, artifactId: input.source.ref.artifactId });
     if (!read.ok) return discussionFailure('discussion_content_unavailable');
+    if (input.requireEdit && !hasResourceAccessLevelV1(read.artifact.access, 'edit')) {
+        return discussionFailure('discussion_publication_read_only');
+    }
     if (input.source.kind === 'canvas' && read.artifact.kindHint !== DESIGN_WORK_ARTIFACT_KIND_V1) {
         return discussionFailure('discussion_invalid_reply_target');
     }

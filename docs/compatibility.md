@@ -17311,3 +17311,16 @@ work in the period. Both facts use the existing merged pull request disclosure.
 Personal records omits that row on older snapshots until a fresh projection
 supplies the in-period count. Use matching Protocol, Home, and UI readers when
 publishing this optional field because older strict 0.3 readers reject it.
+
+## Shared Artifact folders (unreleased 0.3)
+
+Shared folders add server-owned placement and grants across all three storage
+providers. The ordinary Artifact grant-list response now optionally reports
+`inheritedAudienceAccess`, the highest effective folder-contributed access of
+another Account, capped at `edit`. The grant rows still describe directly
+assigned principals, and grant mutation inputs and receipts keep their existing
+shape. Folder contributors can also receive Artifact caller access `comment`.
+Current readers accept omission of `inheritedAudienceAccess`. Older strict 0.3
+readers reject the new field and access value, so upgrade the Home and Protocol
+readers together. The inspected 0.2 frontier has no Artifact V1 grant-list
+contract.

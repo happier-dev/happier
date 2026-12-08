@@ -51,6 +51,7 @@ import { ArtifactRevisionHeadersResponseV1Schema, ArtifactRevisionListResponseV1
 import { ArtifactStoredSizeBytesV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactBlobReadResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { ArtifactAccountEncryptionMigrationInventoryV1Schema } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
+import { registerArtifactSharedFolderRoutes } from './registerArtifactSharedFolderRoutes';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { ApprovalArtifactStateV1Schema, type ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
@@ -143,6 +144,7 @@ function artifactAccessHttpFailureStatus(error: string) {
 }
 
 export function artifactsRoutes(app: Fastify) {
+    registerArtifactSharedFolderRoutes(app);
     registerScheduledArtifactRecipientRoute(app);
     registerArtifactEditProposalRoutes(app);
     registerArtifactUploadRoutes(app);

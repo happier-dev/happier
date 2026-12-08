@@ -74,6 +74,7 @@ import {
     resolveArtifactPublicationAdmissionIntent,
     applyArtifactRecipientKeyEnvelopesInTx,
     projectArtifactPublicAudience,
+    isArtifactAudienceContainedInTx,
     type ArtifactMutationAdmission,
     type ArtifactMutationTransactionGuard,
     type ArtifactForCaller,
@@ -82,8 +83,10 @@ import { admitArtifactMemoryDecisionInTx, type ArtifactMemoryDecisionWriteContex
 import { publishWorkflowActionIndexChangedInTx } from '@/app/automations/automationActionIndex';
 import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { isProjectSourceContentStoredKind } from '@/app/projects/sources/projectSourceContentReferences';
-import { resourceGrantRelationsSelect, resolveResourceGrantTeamIdsFromFacts } from '@/app/teams/resourceGrantAccess';
-import { artifactAccessFactsSelect, artifactGrantFacts } from './artifactGrantStorageAdapter';
+import { mayManageResourceGrants, resourceGrantRelationsSelect, resolveResourceGrantTeamIdsFromFacts } from '@/app/teams/resourceGrantAccess';
+import { artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter, withArtifactAccessFactsInTx } from './artifactGrantStorageAdapter';
+import { artifactKindAllowsFolderInheritance } from './artifactFolderKindPolicy';
+import { mayRestoreArtifactFolderInheritanceInTx } from './artifactSharedFolderService';
 import { artifactContextStorageAdapter, newArtifactContextStorageAdapter } from './artifactContextInjection';
 import { deriveApprovalArtifactQueryHintsV1, ApprovalArtifactQueryHintsV1Schema, type ApprovalArtifactQueryHintsV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -957,7 +960,7 @@ async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParam
     }
     const mode = currentness.currentness.encryptionMode;
     const ownerDisplayName = resolveAccountDisplayLabelV1(account);
-    const existing = knownAbsent ? null : await tx.artifact.findUnique({
+    const stored = knownAbsent ? null : await tx.artifact.findUnique({
         where: { id: params.artifactId },
         select: {
             ...artifactAccessFactsSelect(params.actorUserId),
@@ -993,6 +996,7 @@ async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParam
         },
     });
 
+    const existing = stored ? (await withArtifactAccessFactsInTx(tx, [stored], params.actorUserId))[0]! : null;
     if (existing) {
         if (
             existing.accountId !== params.actorUserId
@@ -1043,7 +1047,7 @@ async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParam
                 access: 'owner',
                 encryptionMode: mode,
                 sharedTeamIds: resolveResourceGrantTeamIdsFromFacts(
-                    artifactGrantFacts({ ...existing, sourceReaderAccounts: [] }), params.actorUserId),
+                    artifactGrantFacts(existing), params.actorUserId),
                 publicAudience: projectArtifactPublicAudience(existing.publicShare, existing.signedInLink !== null),
                 header: opened.header,
                 headerVersion: existing.headerVersion,
@@ -1398,6 +1402,7 @@ const artifactUpdateRevisionSelect = (includeBody: boolean) => ({
     seq: true,
     updatedAt: true,
     kind: true,
+    sharedFolderId: true,
     approvalState: true, approvalSessionId: true,
     header: true,
     headerVersion: true,
@@ -1592,7 +1597,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     }
     const publication: ArtifactMutationAdmission | null = batch ? { publicationGrants: [] } : await admitArtifactMutationInTx(tx, {
         actorAccountId: params.actorUserId, artifactId: params.artifactId,
-    }, params.mutationGuard, { additionalAccountIds: params.additionalPublicationAccountIds });
+    }, params.mutationGuard, { additionalAccountIds: params.additionalPublicationAccountIds, admittingKindWrite: hasQueryHints || !!params.header });
     if (!publication) return { ok: false, error: 'artifact_access_forbidden' };
     const access = batch ? batch.access.get(params.artifactId) : await resolveArtifactAccessInTx(tx, {
         actorAccountId: params.actorUserId,
@@ -1674,11 +1679,9 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     if (currentKind === DESIGN_WORK_ARTIFACT_KIND_V1 &&
         (params.authentication?.authority !== 'present_user' || params.authentication.sessionRuntimePrincipal
             || params.authentication.contentDisclosureSessionId || params.authentication.apiTokenGrant)) {
+        const facts = await artifactGrantStorageAdapter.readAccessFactsInTx(tx, params.artifactId);
         const sharedWithTeam = publication.publicationGrants.some(({ principal }) => principal.kind === 'team' || principal.kind === 'group')
-            || await tx.artifactGrant.findFirst({
-                where: { artifactId: params.artifactId, principalKind: { in: ['team', 'group'] } },
-                select: { id: true },
-            });
+            || !!facts && (facts.teamGrants.length !== 0 || facts.groupGrants.length !== 0);
         if (sharedWithTeam) return { ok: false, error: 'artifact_access_forbidden' };
     }
     const headerMismatch = (params.header && current.headerVersion !== params.header.expectedVersion)
@@ -1713,6 +1716,19 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
             isDesignArtifactKindV1(decodeArtifactKindV1(nextKind.kind).kindHint) ||
             (currentKind !== null && isDeploymentArtifactKindV1(currentKind)))) {
         return { ok: false, error: 'invalid-params' };
+    }
+    const inheritanceChanged = nextKind !== undefined && current.sharedFolderId !== null
+        && artifactKindAllowsFolderInheritance(current.kind) !== artifactKindAllowsFolderInheritance(nextKind.kind);
+    if (inheritanceChanged && artifactKindAllowsFolderInheritance(nextKind.kind)) {
+        if (!mayManageResourceGrants(access) || !await mayRestoreArtifactFolderInheritanceInTx(tx, {
+            actorAccountId: params.actorUserId, artifactId: current.id, ownerAccountId,
+            authentication: params.authentication, folderId: current.sharedFolderId!, kind: nextKind.kind,
+        })) return { ok: false, error: 'artifact_access_forbidden' };
+        if (params.mutationGuard && !await isArtifactAudienceContainedInTx(tx, { actorAccountId: params.actorUserId,
+            artifactId: current.id, prospectiveKind: nextKind.kind,
+            principals: publication.publicationGrants.map(grant => grant.principal),
+            additionalAccountIds: publication.sourceReaders?.map(reader => reader.accountId),
+        })) return { ok: false, error: 'artifact_access_forbidden' };
     }
     if (!await admitSessionApprovalConsentWriteInTx(tx, { actorAccountId: params.actorUserId, ownerAccountId,
         writerAuthTokenKind: params.writerAuthTokenKind, current, next: nextKind ?? current })) {
@@ -1849,6 +1865,8 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
             candidateBlobBytes: params.preparedBlob?.candidate ? Number(params.preparedBlob.row.storedSizeBytes) : 0 }) }, batch?.env);
     if (quota) return { ok: false, ...quota };
 
+    const previousFolderAudience = inheritanceChanged ? await resolveArtifactAudienceInTx(tx, params.artifactId) : undefined;
+
     const admittedHint = batch && nextKind ? {
         artifactId: current.id, ownerAccountId, headerVersion: current.headerVersion, currentKind: current.kind, next: nextKind,
         approvalSessionId: current.approvalSessionId, legacySocketPublication,
@@ -1945,7 +1963,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     // reader already reaches unclassified rows through its partial-coverage walk, so no reader's
     // result changes: there is nothing to publish to the Artifact's audience. Only the approval
     // hint's own Session facts move.
-    if (kindOnly && !decodeArtifactKindV1(current.kind).classified) {
+    if (kindOnly && !inheritanceChanged && !decodeArtifactKindV1(current.kind).classified) {
         await markApprovalSessionsChangedInTx(tx, ownerAccountId, [current.approvalSessionId, nextKind?.approvalSessionId ?? null]);
         return { ok: true, didWrite: true, legacySocketPublication, recipientUpdates: [] };
     }
@@ -1955,13 +1973,17 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         ? await readArtifactRecipientPublicationsInTx(tx, { artifactId: params.artifactId })
         : undefined;
     const recipients = recipientPublication?.accountIds ?? await resolveArtifactAudienceInTx(tx, params.artifactId);
-    const recipientCursors = await markAccountsChanged(tx, { accountIds: recipients, kind: "artifact", entityId: params.artifactId,
+    const changeRecipients = previousFolderAudience ? [...new Set([...recipients, ...previousFolderAudience])] : recipients;
+    if (previousFolderAudience?.some(accountId => !recipients.includes(accountId))) {
+        afterTx(tx, () => notifyHumanPresenceAccessChanged({ artifactId: params.artifactId }));
+    }
+    const recipientCursors = await markAccountsChanged(tx, { accountIds: changeRecipients, kind: "artifact", entityId: params.artifactId,
         hint: artifactKindChangeHint(current.kind, nextKind === undefined ? current.kind : nextKind.kind),
     });
-    if (bodyUpdate || previousActionAudience) await publishWorkflowActionIndexChangedInTx(tx, {
+    if (bodyUpdate || previousActionAudience || previousFolderAudience) await publishWorkflowActionIndexChangedInTx(tx, {
         workflowId: params.artifactId, recipients: recipientCursors, admittedAccountIds: recipients,
         workflowRevision: bodyUpdate?.version ?? current.bodyVersion,
-        ...(bodyUpdate ? {} : { previousAccountIds: previousActionAudience }),
+        ...(bodyUpdate ? {} : { previousAccountIds: previousFolderAudience ?? previousActionAudience }),
     });
     await markApprovalSessionsChangedInTx(tx, ownerAccountId, [current.approvalSessionId,
         nextKind === undefined ? current.approvalSessionId : nextKind.approvalSessionId]);

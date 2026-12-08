@@ -353,7 +353,7 @@ export async function createDiscussionInTx(
     if (!validateDiscussionDocContentSource({ content: intent.content, source, root: source !== null })) {
         return discussionFailure('discussion_invalid_reply_target');
     }
-    const admission = await admitDiscussionDocSourceInTx(tx, { ...input, source,
+    const admission = await admitDiscussionDocSourceInTx(tx, { ...input, source, requireEdit: intent.docEditProposal,
         destination: { kind: 'resource', resourceId: request.creationLocalId,
             adapter: newDiscussionContextStorageAdapter({ resourceId: request.creationLocalId, ownerAccountId,
                 encryptionMode: mode, participantAccountIds: [...readers].filter(accountId => accountId !== ownerAccountId) }) } });
@@ -363,7 +363,7 @@ export async function createDiscussionInTx(
         // Their Account publication orders this fresh disclosure decision;
         // a rejection must roll back the resource, first post and all cursors.
         beforeAccountChangePublication(tx, [...readers], async client => {
-            const current = await admitDiscussionDocSourceInTx(client, { ...input, source,
+            const current = await admitDiscussionDocSourceInTx(client, { ...input, source, requireEdit: intent.docEditProposal,
                 destination: { kind: 'resource', resourceId: request.creationLocalId,
                     adapter: newDiscussionContextStorageAdapter({ resourceId: request.creationLocalId, ownerAccountId,
                         encryptionMode: mode, participantAccountIds: [...readers].filter(accountId => accountId !== ownerAccountId) }) } });
@@ -668,7 +668,7 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     if (!validateDiscussionDocContentSource({ content: intent.content, source: source.value, root: !!discussionArtifactSource(intent.replyTarget) })) {
         return discussionFailure('discussion_invalid_reply_target');
     }
-    const sourceAdmission = await admitDiscussionDocSourceInTx(tx, { ...input, authentication, source: source.value,
+    const sourceAdmission = await admitDiscussionDocSourceInTx(tx, { ...input, authentication, source: source.value, requireEdit: intent.docEditProposal,
         destination: { kind: 'resource', resourceId: discussion.id, adapter: discussionContextStorageAdapter } });
     if (!sourceAdmission.ok) return sourceAdmission;
     if (existing) {

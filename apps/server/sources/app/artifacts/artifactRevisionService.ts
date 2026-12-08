@@ -1,3 +1,4 @@
+import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { artifactRestoreRequiresContentOwnerV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
@@ -117,7 +118,7 @@ export async function restoreArtifactBodyRevision(input: Readonly<{
         const result = await inTx<UpdateArtifactResult>(async tx => {
             await acquireArtifactPublicationLocksInTx(tx, input.artifactId);
             const read = await readArtifactForCallerInTx(tx, { actorAccountId: input.actorUserId, artifactId: input.artifactId });
-            if (!read.ok || read.artifact.access === "view") return { ok: false, error: "not-found" };
+            if (!read.ok || !hasResourceAccessLevelV1(read.artifact.access, 'edit')) return { ok: false, error: "not-found" };
             if (artifactRestoreRequiresContentOwnerV1(read.artifact.kindHint)) {
                 return { ok: false, error: 'invalid-params' };
             }

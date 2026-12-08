@@ -12,7 +12,7 @@ import { PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/pro
 import { resolveResourceGrantAccessFromFacts, resolveResourceGrantAudienceFromFacts, resourceGrantRelationsSelect } from '@/app/teams/resourceGrantAccess';
 import { artifactVisibleWhere } from './artifactClassification';
 import { isHostedDeploymentArtifactStoredKind, isPlainArtifactDataKeyBytes } from './artifactStoredContent';
-import { artifactGrantFacts, type StoredArtifactAccessFacts, type StoredArtifactAudienceFacts } from './artifactGrantStorageAdapter';
+import { artifactGrantFacts, withArtifactFoldersInTx, type StoredArtifactAccessFacts, type StoredArtifactAudienceFacts } from './artifactGrantStorageAdapter';
 import type { ProjectSourceOwnerV1, ProjectSourcePublicationPatchV1, ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { ProjectSourceContentReference } from '@/app/projects/sources/projectSourceContentReferences';
 import { qualifyTeamOperationAuthenticationsInTx, resolveTeamActorContextsInTx,
@@ -169,6 +169,7 @@ async function readReceiptLinkGranteesWithEnvironmentsInTx(tx: Tx,
             id: string;
             kind: string | null;
             accountId: string;
+            sharedFolderId: string | null;
             grants: Array<Awaited<ReturnType<Tx['artifactGrant']['findMany']>>[number] & {
                 account: { status: AccountStatus } | null;
                 team: { archivedAt: Date | null; memberships: Array<{ accountId: string; status: string; role: string; account: { status: AccountStatus } }> } | null;
@@ -186,7 +187,7 @@ async function readReceiptLinkGranteesWithEnvironmentsInTx(tx: Tx,
                 environment: { select: { projectSourceId: true } },
                 contentArtifact: {
                     select: {
-                        id: true, kind: true, accountId: true, ...grantSelect,
+                        id: true, kind: true, accountId: true, sharedFolderId: true, ...grantSelect,
                         _count: { select: { deploymentTargetLinks: true } },
                     },
                 },
@@ -203,18 +204,20 @@ async function readReceiptLinkGranteesWithEnvironmentsInTx(tx: Tx,
         }
     }
 
-    // Filter out custody grants first, then qualify Team/Group grants when caller authentication is provided.
+    // Filter direct custody first. Inherited access supplies ordinary Link View rights.
+    const linksWithFolders = await withArtifactFoldersInTx(tx, fetchedRows.map(row => row.contentArtifact), actorAccountId);
+    const artifactById = new Map(linksWithFolders.map(artifact => [artifact.id, artifact]));
     const nonCustodyByLink = fetchedRows.flatMap(row => {
         const custody = custodies.get(row.projectSourceId);
-        if (!custody) return [];
-        const grants = row.contentArtifact.grants.filter(grant => !isDeploymentTargetLinkCustodyGrant(grant, custody.owner));
-        return [{ row, grants }];
+        const artifact = artifactById.get(row.contentArtifact.id);
+        if (!custody || !artifact) return [];
+        return [{ row, artifact, grants: artifact.grants.filter(grant => !isDeploymentTargetLinkCustodyGrant(grant, custody.owner)) }];
     });
 
     let qualifiedTeams: ReadonlyMap<string, Readonly<{ ok: true }> | Readonly<{ ok: false; error: string }>> | undefined;
     if (actorAccountId !== undefined && authentication !== undefined) {
-        const teamIds = [...new Set(nonCustodyByLink.flatMap(({ grants }) =>
-            grants.flatMap(grant => {
+        const teamIds = [...new Set(nonCustodyByLink.flatMap(({ artifact, grants }) =>
+            [...grants, ...(artifact.folderPath?.flatMap(folder => folder.grants) ?? [])].flatMap(grant => {
                 if (grant.principalKind === 'team' && grant.teamId) return [grant.teamId];
                 if (grant.principalKind === 'group' && grant.teamGroup?.teamId) return [grant.teamGroup.teamId];
                 return [];
@@ -229,22 +232,19 @@ async function readReceiptLinkGranteesWithEnvironmentsInTx(tx: Tx,
     }
 
     const direct = new Map<string, Readonly<{ environmentId: string; audience: ReadonlySet<string> }>>();
-    for (const { row, grants } of nonCustodyByLink) {
-        const eligibleGrants = qualifiedTeams === undefined
-            ? grants
-            : grants.filter(grant => {
-                if (grant.principalKind === 'team') {
-                    return Boolean(grant.teamId && qualifiedTeams!.get(grant.teamId)?.ok === true);
-                }
-                if (grant.principalKind === 'group') {
-                    return Boolean(grant.teamGroup?.teamId && qualifiedTeams!.get(grant.teamGroup.teamId)?.ok === true);
-                }
-                return true;
-            });
+    for (const { row, artifact, grants } of nonCustodyByLink) {
+        const qualifies = (grant: { principalKind: string; teamId: string | null; teamGroup: { teamId: string } | null }) => {
+            if (qualifiedTeams === undefined) return true;
+            if (grant.principalKind === 'team') return grant.teamId !== null && qualifiedTeams.get(grant.teamId)?.ok === true;
+            if (grant.principalKind === 'group') return grant.teamGroup !== null && qualifiedTeams.get(grant.teamGroup.teamId)?.ok === true;
+            return true;
+        };
+        const [folder, ...ancestors] = artifact.folderPath ?? [];
+        const qualifyFolder = (row: NonNullable<typeof folder>) => ({ ...row, grants: row.grants.filter(qualifies) });
         const audience = new Set(resolveResourceGrantAudienceFromFacts(artifactGrantFacts({
-            ...row.contentArtifact,
-            grants: eligibleGrants as unknown as Parameters<typeof artifactGrantFacts>[0]['grants'],
-            sourceReaderAccounts: [],
+            ...artifact,
+            folderPath: folder ? [qualifyFolder(folder), ...ancestors.map(qualifyFolder)] : undefined,
+            grants: grants.filter(qualifies), sourceReaderAccounts: [],
         })));
         audience.delete(row.contentArtifact.accountId);
         direct.set(row.id, { environmentId: row.environmentId, audience });

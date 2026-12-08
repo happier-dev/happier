@@ -297,6 +297,11 @@ export function resourceGrantAccessSqlPredicate(input: ResourceGrantSqlScope): R
     return prismaRuntime.sql`(${owned} OR ${prismaRuntime.join(received.map(arm => prismaRuntime.sql`EXISTS (${arm})`), ' OR ')})`;
 }
 
+/** Index-driven recipient roots for resource inventories that also traverse descendants. */
+export function resourceGrantReceivedIdsSql(input: ResourceGrantSqlScope): ReturnType<typeof prismaRuntime.sql> {
+    return prismaRuntime.join(resourceGrantSqlArms(input, false).received, ' UNION ALL ');
+}
+
 /** Uncorrelated principal-index arms for a shared page, with optional Team provenance scope. */
 export function resourceGrantSharedPageSqlPredicate(input: ResourceGrantSqlScope & Readonly<{
     sharedWithTeamId?: string;
@@ -339,12 +344,20 @@ export function resolveResourceGrantAccessFromFacts(row: ResourceGrantAccessFact
     return level === null ? null : { ...access, level, matchedGrants };
 }
 
-export function resolveResourceGrantAudienceFromFacts(row: ResourceGrantAccessFacts): string[] {
-    const audience = new Set([row.ownerAccountId]);
-    for (const grant of resourceGrantPrincipalContributionsFromFacts(row)) {
-        for (const accountId of iterateResourceGrantPrincipalAccountIdsFromFacts(grant.principal)) audience.add(accountId);
+export function resolveResourceGrantAudienceLevelsFromFacts(row: ResourceGrantAccessFacts): ReadonlyMap<string, ResourceCallerAccessV1> {
+    const audience = new Map<string, ResourceCallerAccessV1>([[row.ownerAccountId, 'owner']]);
+    for (const { principal, contribution } of resourceGrantPrincipalContributionsFromFacts(row)) {
+        for (const accountId of iterateResourceGrantPrincipalAccountIdsFromFacts(principal)) {
+            if (isResourceAccessLevelIncrease(audience.get(accountId) ?? null, contribution.accessLevel)) {
+                audience.set(accountId, contribution.accessLevel);
+            }
+        }
     }
-    return [...audience].sort();
+    return audience;
+}
+
+export function resolveResourceGrantAudienceFromFacts(row: ResourceGrantAccessFacts): string[] {
+    return [...resolveResourceGrantAudienceLevelsFromFacts(row).keys()].sort();
 }
 
 /** One membership census for requested Principals; resource ownership is not membership. */
