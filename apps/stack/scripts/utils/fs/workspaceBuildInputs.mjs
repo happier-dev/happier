@@ -7,6 +7,7 @@ import { resolveBundledPluginUiProjectionInputPaths } from '../../../../cli/scri
 import { readSourcePluginUiGraph } from '../../../../ui/scripts/sourcePluginUiGraph.mjs';
 import { isPierreWorkerAssetFile, SOURCE_UI_ASSET_OUTPUT_PATHS, SOURCE_UI_ASSET_RECORD_FILENAME, UI_BROWSER_BUNDLE_PATHS } from '../../../../ui/scripts/sourceUiAssetPaths.mjs';
 import { readBuildInputIdentity } from '../../../../../scripts/workspaces/buildInputConvergence.mjs';
+import { COMMITTED_MIGRATIONS_DESCRIPTOR } from '../../build/committed_migrations.mjs';
 import { collectBundledArtifactViewers } from '../../../../../scripts/workspaces/collectBundledArtifactViewers.mjs';
 import { readWorkspaceExportSourceInputs } from '../../../../../scripts/workspaces/workspaceExportSourceInputs.mjs';
 import { readSourceRuntimeDependencyIdentity } from '../../build/source_author_inputs.mjs';
@@ -314,7 +315,7 @@ export async function readSourceComponentBuildInputs({ repoDir, component }) {
           : path === 'apps/ui' && component === 'daemon'
             ? resolveBundledPluginUiProjectionInputPaths(repoDir).map(input => relative(root, input))
           : path === 'apps/cli' ? ['native/processcustody', 'assets']
-            : path === 'apps/server' ? ['prisma']
+            : path === 'apps/server' ? ['prisma', relative(root, join(repoDir, COMMITTED_MIGRATIONS_DESCRIPTOR))]
               // Cargo resolves every declared workspace member, so the capture holds
               // each one, shipped in the Node package's files or not (WASM, the holder).
               : path === 'packages/iroh-native' ? readCargoWorkspaceMembers(join(root, 'rust')).map(member => `rust/${member}`)

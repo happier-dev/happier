@@ -349,3 +349,6 @@ _.env.pipeline.production.local
 /apps/server/sources/app/api/routes/share/publicShareViewerBundle.generated.ts
 /apps/ui/sources/components/plugins/hostedWeb/guestBootstrap.generated.ts
 /apps/ui/sources/components/stream/renderers/webview/bundle.generated.ts
+
+# Controller-owned migration selection carried with development source captures.
+/apps/server/committed-migrations.capture.json

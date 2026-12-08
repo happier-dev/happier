@@ -13,6 +13,7 @@ import { runWorkspaceBuildAdmission } from '../utils/proc/workspace_build_admiss
 import { SOURCE_RELOAD_ADMISSION_CLASS } from '../utils/dev_targets/command_resources.mjs';
 import { isRepoStackIdentityName } from '../utils/stack/repo_stack_identity.mjs';
 import { assertSharedDatabaseMigrationsApplied, SharedDatabaseMigrationError } from '../utils/server/shared_database_migration_gate.mjs';
+import { filterCommittedMigrations } from './committed_migrations.mjs';
 import { isWorkspaceBundleLockActive, withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
 import { isPidAlive, observePidLiveness } from '../utils/proc/pids.mjs';
 import { getStackRuntimeProcessEntries, hasTrustedStackRuntimeLifecycle, isStackRuntimeProcessTrusted } from '../utils/stack/runtime_state.mjs';
@@ -127,6 +128,7 @@ export async function captureSourceRuntimeSharedInputs({ repoDir, outputDir, sig
         ownerDirsByComponent = Object.fromEntries(Object.entries(inputs).map(([component, { workspaceDirs }]) => [component, workspaceDirs]));
         return [...new Set(Object.values(filesByComponent).flat())];
       } });
+    if (!descriptor) capture.files = await filterCommittedMigrations({ repoDir, captureDir: outputDir, files: capture.files, env });
     const captured = new Set(capture.files);
     let revisionIdentity;
     if (descriptor) {
@@ -190,6 +192,9 @@ export async function captureSourceWebBuildInputs({ repoDir, outputDir, componen
         : (await readSourceCaptureBuildInputs({ repoDir, component, descriptor })).files;
       return [...new Set([...files, ...(guestInputs ? sharedManifest?.filesByComponent.daemon ?? guestInputs.files : [])])];
     } });
+  if (!descriptor && !sharedManifest && component === 'server') {
+    capture.files = await filterCommittedMigrations({ repoDir, captureDir: outputDir, files: capture.files, env });
+  }
   // A shared capture already holds the revision's bytes; a direct capture applies it here.
   if (descriptor) capture.files = await applySourceRevision({ captureDir: outputDir, sourceDir: dependencyRootDir,
     files: [...new Set([...capture.files, ...(descriptor.inputsByComponent?.[component]?.files ?? []),

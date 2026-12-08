@@ -6,6 +6,9 @@ import { runServerRuntimeMigration } from './runServerRuntimeMigration.mjs';
 import { recordSourceReloadRefusal } from '../shared/source_reload_refusal.mjs';
 import { applyHappyServerMigrations } from '../../utils/server/infra/happy_server_infra.mjs';
 import { assertSharedDatabaseMigrationsApplied } from '../../utils/server/shared_database_migration_gate.mjs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 
 /** The reload owner invokes this on the server host before retiring its incumbent.
  * Shared-source environment projection disables deploy; the existing ledger owner
@@ -42,7 +45,23 @@ export async function preflightSourceRuntimeMigrations({ server, env, stackBaseD
   try {
     if (retainedRestart) {
       const shared = await assertSharedDatabaseMigrationsApplied({ serverDir: currentServerDir, env: serverEnv });
-      if (!shared) await applyHappyServerMigrations({ serverDir: currentServerDir, env: serverEnv });
+      if (!shared) {
+        // Retaining executable code does not admit live checkout SQL. Use the
+        // same capture owner and controller selection as ordinary startup.
+        const directory = await mkdtemp(join(tmpdir(), 'hstack-retained-migrations-'));
+        try {
+          const { captureSourceWebBuildInputs } = await import('../../build/build_source_runtime.mjs');
+          const capture = await captureSourceWebBuildInputs({ repoDir: resolve(currentServerDir, '../..'),
+            outputDir: directory, component: 'server', env: serverEnv, signal });
+          await applyHappyServerMigrations({ serverDir: join(capture.repoDir, 'apps/server'), env: {
+            ...serverEnv, HAPPIER_SQLITE_MIGRATIONS_DIR: join(capture.repoDir, 'apps/server/prisma/sqlite/migrations'),
+          } });
+        } finally {
+          await rm(directory, { recursive: true, force: true }).catch(error => {
+            console.error(`[migrations] capture cleanup failed (${error.code ?? error.name})`);
+          });
+        }
+      }
     } else {
       await runServerRuntimeMigration({ serverLaunchSpec, sourceServerDir: currentServerDir, env: serverEnv, children,
         isCancellationRequested: () => signal?.aborted === true });

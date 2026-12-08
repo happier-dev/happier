@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { COMMITTED_MIGRATIONS_DESCRIPTOR } from '../../build/committed_migrations.mjs';
 import { join, resolve } from 'node:path';
 import { resolveServerMigrationsEnabled } from '@happier-dev/cli-common/firstPartyRuntime/selfHostServerEnv';
 
@@ -321,7 +322,7 @@ export async function createDevServerReloadDescriptors({ serverDir, existsSyncIm
     console.warn(`[local] server input discovery failed; observing workspace corrections. ${error.message}`);
   }
   const serverAppPaths = resolveWorkspaceBuildInputWatchPaths(serverDir, { existsSyncImpl });
-  const serverPrismaPaths = [join(serverDir, 'prisma')];
+  const serverPrismaPaths = [join(serverDir, 'prisma'), join(repoRoot, COMMITTED_MIGRATIONS_DESCRIPTOR)];
   const makeDescriptor = (id, target, paths) => {
     const existingPaths = paths.filter((p) => existsSyncImpl(p));
     return {

@@ -89,6 +89,7 @@ Keep the default `main` stack stable and do not commandeer a human-owned develop
 
 ## Repo-local development database reconciliation
 
+- Source captures admit only migration folders whose complete bytes match the controller's HEAD. The controller carries the selection in `apps/server/committed-migrations.capture.json` through the existing mirror; workers consume it without querying Git. Untracked and modified folders are excluded with `HSTACK_MIGRATION_UNCOMMITTED_EXCLUDED`, without failing startup. Retained-runtime preflight uses the same capture owner. Commit final migrations before expecting repo-dev to deploy them.
 - The deterministic `repo-<checkout>-<id>` stack resolved from the current checkout is its repo-local development stack. Resolve it from current stack metadata and verify its `repo.dir` matches the current checkout; never guess from a similar stack name or mutate every stack that references the checkout.
 - Its managed database contains retained development data and is not disposable. Never delete, reset, recreate, replace, truncate, clean, or discard it to fix migration drift.
 - If an applied migration was edited anyway, reconciliation under the 2026-10-31 **Migrations: no edits during development, one consolidation before 0.3 release** row in `.project/OWNER-RULINGS.md` belongs to the same task, including canonical migration deployment. No separate confirmation or backup/snapshot/clone is required for this one target.

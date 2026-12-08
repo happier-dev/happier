@@ -10,6 +10,7 @@ import { emitSourceReloadRefusal, formatSourceReloadRefusal, parseSourceReloadRe
 import { emitSourceRuntimeSourceTimes } from '../../runtime/shared/source_bundle_record.mjs';
 import { resolveDependencyRefreshMarkerPath } from '../proc/dependency_refresh.mjs';
 import { resolveHeadReflogPath, resolveSourceRevisionIdentity, writeSourceRevisionDescriptor } from '../../build/source_revision.mjs';
+import { MIGRATION_CATALOG_PATHS, publishCommittedMigrationSelection } from '../../build/committed_migrations.mjs';
 import { transferRuntimeFile } from './runtime_artifact_transfer.mjs';
 import { removeSourceRevisionUpload, uploadSourceRevisionDescriptor } from './source_revision_upload.mjs';
 import { getRootDir } from '../paths/paths.mjs';
@@ -84,6 +85,7 @@ export async function prepareSourceRuntimeProducerOnTarget({ target, repoDir, pr
  * service plans remain on-demand rather than speculative cold producers. */
 export async function createSourceRuntimeProducerReload({ repoDir, stackBaseDir, stackName, servicePlans, localServicePlan,
   localComponents, remoteComponents, env = process.env, signal, logger = console }, executorDependencies, transport) {
+  await publishCommittedMigrationSelection({ repoDir, env });
   const authority = resolveRuntimeBuildAuthority({ rootDir: getRootDir(import.meta.url), consumerStackName: stackName,
     env: { ...env, HAPPIER_STACK_REPO_DIR: repoDir }, createRepoIdentityIfMissing: false });
   if (authority.producerStackName !== stackName) return null;
@@ -91,16 +93,19 @@ export async function createSourceRuntimeProducerReload({ repoDir, stackBaseDir,
   const targets = servicePlans.filter(plan => plan.commands || plan.services.server || plan.services.daemon)
     .map(plan => plan.target).sort((left, right) => Number(right.name === 'nl3') - Number(left.name === 'nl3'));
   // QA runs committed revisions (owner 2026-11-14): the producer follows HEAD and
-  // installed dependencies, never other lanes' uncommitted edits. The existing
+  // installed dependencies. Migration changes also refresh the controller's
+  // checkout-capture selection; they do not select uncommitted executable code.
+  // The existing
   // reload coordinator coalesces bursts, so it builds only the newest HEAD.
   const headLog = await resolveHeadReflogPath(repoDir);
   const descriptors = [{ id: 'source-producer:revision', target: 'source-runtime',
-    paths: [headLog, resolveDependencyRefreshMarkerPath(repoDir)] }];
+    paths: [headLog, resolveDependencyRefreshMarkerPath(repoDir), ...MIGRATION_CATALOG_PATHS.map(path => join(repoDir, path))] }];
   return {
     descriptors,
     executor: {
       target: 'source-runtime',
       async build() {
+        await publishCommittedMigrationSelection({ repoDir, env });
         const revision = await resolveSourceRevisionIdentity({ repoDir });
         logger.error(`[source-producer] revision ${revision.revision}`);
         // One shared web export per revision (owner 2026-11-13/11-14), on the primary

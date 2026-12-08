@@ -1,5 +1,6 @@
 import { readdir, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { resolveCommittedMigrationSelection } from '../../build/committed_migrations.mjs';
 
 import * as serverRuntime from '@happier-dev/cli-common/firstPartyRuntime/server';
 import { assertCanonicalManagedStackName } from '../stack/names.mjs';
@@ -52,6 +53,12 @@ export async function assertSharedDatabaseMigrationsApplied({ serverDir, databas
     const catalogDir = join(serverDir, 'prisma', ...(provider === 'sqlite' ? ['sqlite'] : []), 'migrations');
     expectedMigrations = (await readdir(catalogDir, { withFileTypes: true }))
       .filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
+    const selection = await resolveCommittedMigrationSelection({ repoDir: resolve(serverDir, '../..'), env });
+    if (selection) {
+      const catalog = `apps/server/prisma/${provider === 'sqlite' ? 'sqlite/' : ''}migrations/`;
+      const allowed = new Set(selection.allowedFolders.map(folder => folder.startsWith(catalog) ? folder.slice(catalog.length) : null));
+      expectedMigrations = expectedMigrations.filter(name => allowed.has(name));
+    }
     if (expectedMigrations.length === 0 || expectedMigrations.some(name => !/^\d{14}_[a-z0-9_]+$/.test(name))) {
       throw new Error('Invalid migration catalog');
     }

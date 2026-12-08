@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import { createSourceRevisionArchiveRequests } from '../../utils/dev_targets/source_revision_archive_transport.mjs';
+import { publishCommittedMigrationSelection } from '../../build/committed_migrations.mjs';
 import { removeSourceRevisionUpload } from '../../utils/dev_targets/source_revision_upload.mjs';
 import { PassThrough } from 'node:stream';
 import { format } from 'node:util';
@@ -104,6 +105,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
   activation = Promise.resolve(true), onPrepared = async () => {}, onHost = false, onPhase, sourceStartRequestId,
   requestBaseArchive, retainedHostStack = true, uiExportAdmission }) {
   const started = performance.now();
+  if (!onHost) await publishCommittedMigrationSelection({ repoDir, env });
   const request = resolveSourceRuntimeReloadArguments({ args });
   const { flags, kv, sourceCapturedAfter } = request;
   let revisionDir;
