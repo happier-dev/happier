@@ -14,6 +14,11 @@ html[data-intro] #heroCopy > *:focus-within { opacity: 1 !important; transform: 
    pointer events and are hidden from assistive technology, so the page under them stays clickable, focusable and read. */
 .intro-glass, .intro-wash, .intro-digits { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 2147483000; pointer-events: none; }
 .intro-digits { z-index: 2147483001; }
+/* The field and the grey mark over the line (the lock-up); the line and its wash are lifted by transform while it stands. */
+.intro-mark { position: fixed; inset: 0; width: 100vw; height: 100vh; z-index: 2147483001; pointer-events: none; }
+/* The field's remnant after the intro: over the page's first viewport, scrolling with it; it keeps to empty page. */
+.intro-remnant { position: absolute; left: 0; top: 0; z-index: 0; pointer-events: none; }
+@media (prefers-reduced-motion: reduce) { .intro-remnant { display: none; } }
 .intro-carry { position: fixed; z-index: 2147483002; pointer-events: none; will-change: transform, opacity; }
 
 /* Style "type": the intro line over the first line's box, in the headline's own font and colour. Bottom-aligned, so when

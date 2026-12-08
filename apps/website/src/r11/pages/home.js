@@ -936,12 +936,12 @@ field.setQuiet(document.querySelectorAll('[data-quiet]'));
 armCopy();
 armReveals();
 armPage();
-// Start the intro once the line's font is in (or half a second has passed). A page that is late to get here gets the
+// Start the intro once the line's font and the mark are in (or half a second has passed). A page that is late to get here gets the
 // settled hero with a 200 ms fade instead: the intro never makes anyone wait.
 if (intro.pending) {
   const INTRO_DEADLINE_MS = 8000; // from navigation start. 1200 was too tight: any load that is not local (a first visit over a real network, the lab through a tunnel) arrived later and silently lost the intro
   const INTRO_FORCED = INTRO_Q.get('intro') === '1'; // ?intro=1 always plays, however late the page is
-  Promise.race([document.fonts?.load(`600 72px Inter`) ?? Promise.resolve(), new Promise((r) => setTimeout(r, 500))]).then(() => requestAnimationFrame(() => {
+  Promise.race([Promise.all([document.fonts?.load(`600 72px Inter`), intro.warm()]), new Promise((r) => setTimeout(r, 500))]).then(() => requestAnimationFrame(() => {
     if (!intro.pending) return; // already settled by input
     if ((!INTRO_FORCED && performance.now() > INTRO_DEADLINE_MS) || scrollY > 2 || document.hidden) intro.settle({ fade: true }); else intro.play(introOpts());
   }));

@@ -18,8 +18,15 @@
 // Every layer is drawn from the one clock (t) each frame, and settling removes every layer in the same frame.
 // Flash safety: glyphs never retype; every region changes monotonically (write in, then leave); the writing front is a
 // soft ramp, not a bright band; the planet rises once with no recoil.
+//
+// Overlay with the mark (owner, 2026-12-08; design lab loading-mark-1205, website intro): the grey Loading mark stands
+// above the line, the two centred together as one lock-up, and a floating field of ramp characters is there from the
+// first frame. The field builds the mark (intro-mark.js, every body cell lands from it) and a share of the line's glyphs
+// leave from it; the line's own clock starts MARK_LEAD after the mark's. The mark and the field leave with the line; a
+// quarter of the field's ambient particles stay behind the settled hero (intro-field.js createRemnant).
 import { markSdfAt } from './glyph-mark.mjs';
 import { PLANET_PALETTES } from './planet.mjs';
+import { GATHER_ID, LEAVE0, createIntroField, createRemnant, gatherShare, gathers, markFeed, particle, pos } from './intro-field.js';
 
 // `|` marks the preferred line break: phrases stay whole when they fit, and only a phrase too wide for the frame wraps.
 // Line 1 is the intro's own line (owner, 2026-11-30): the intro spells the era line, then the headline arrives on its
@@ -48,7 +55,21 @@ const TIMING = {
   direct: { write0: 0.05, write: 0.45, fade: 0.16, leave0: 1.42, leave: 0.5, fly: 0.6, flyVar: 0.14, rise0: 1.15, rise1: 2.62, copy: [2.12, 2.2, 2.26, 2.32], copyDur: 0.55, logos: [2.4, 2.92], end: 2.98 },
   mark: { write0: 0.06, write: 0.42, fade: 0.14, leave0: 0.98, leave: 0.3, gather: 0.42, gatherVar: 0.1, read: 1.62, leave2: 0.42, fly: 0.52, flyVar: 0.12, rise0: 1.25, rise1: 2.6, copy: [2.12, 2.2, 2.26, 2.34], copyDur: 0.55, logos: [2.35, 2.9], end: 2.98 },
 };
+/** Overlay: the mark leads; the line's clock (TIMING.overlay) starts this long after it. */
+const MARK_LEAD = 0.1;
+/** The mark: the Loading mark's own radius, its body one line (0.8 of the line's cap height, at least 0.6 R) above the line. */
+const MARK_R = 77, MARK_BOX = 320;
+const markGap = (capH) => Math.max(0.8 * capH, 0.6 * MARK_R);
+/** The lock-up's lift back to the line's own place, eased over the release (site clock). */
+const LIFT_EASE = [1.85, 2.6];
+/** The mark (and its gathering origins) fade with the line. */
+const MARK_LEAVE = [1.85, 0.3];
+// The mark's module (Brand's kernel and the raster) loads only for a visit that plays the intro.
+let markModule = null, loadedMark = null;
+const loadMark = (dpr) => (markModule ??= import('./intro-mark.js').then((m) => { const stage = m.createIntroMark(); return stage.ready(dpr).then((ok) => (loadedMark = ok ? { m, stage } : null)); }, () => null));
 const RAMP = 8; // atlas rows after the ink row: the planet's body ramp, top of the disc to bottom
+/** Every flying glyph is one of Brand's ramp characters, its dense half (= + * % # @), never a digit. */
+const DENSE = '=+*%#@';
 const STAGE_GRID = [8, 16]; // the hero planet's glyph cell (home.js PLANET().grid): travellers lock onto it
 
 function rampColour(theme, u) {
@@ -56,13 +77,23 @@ function rampColour(theme, u) {
   for (let i = 1; i < P.length; i++) if (u <= P[i][0]) { const k = (u - P[i - 1][0]) / Math.max(1e-4, P[i][0] - P[i - 1][0]); c = P[i - 1][1].map((v, j) => mix(v, P[i][1][j], k)); break; }
   const pk = Math.max(...c); return theme === 'light' ? c.map((v) => clamp((pk - (pk - v) * 1.7) / 255) * 0.82 * 255) : c.map((v) => (v / pk) * 255);
 }
-// Digits 0-9, one row in the page's ink, then the sunrise ramp. Drawn once per start.
+// Glyphs 0-9 (each a dense ramp character), one row in the page's ink, then the sunrise ramp. Drawn once per start.
 function sheet(theme, cw, ch, dpr, ink) {
   const c = document.createElement('canvas'); c.width = Math.ceil(10 * cw * dpr); c.height = Math.ceil((1 + RAMP) * ch * dpr); const x = c.getContext('2d');
   x.font = `500 ${Math.max(5, ch * 0.84) * dpr}px "JetBrains Mono", ui-monospace, monospace`; x.textAlign = 'center'; x.textBaseline = 'middle';
-  const row = (k, rgb) => { x.fillStyle = `rgb(${rgb.map(Math.round).join(',')})`; for (let d = 0; d < 10; d++) x.fillText(String(d), (d + 0.5) * cw * dpr, (k + 0.5) * ch * dpr + 0.5 * dpr); };
+  const row = (k, rgb) => { x.fillStyle = `rgb(${rgb.map(Math.round).join(',')})`; for (let d = 0; d < 10; d++) x.fillText(DENSE[d % DENSE.length], (d + 0.5) * cw * dpr, (k + 0.5) * ch * dpr + 0.5 * dpr); };
   row(0, ink); for (let k = 0; k < RAMP; k++) row(1 + k, rampColour(theme, (k + 0.5) / RAMP));
   return c;
+}
+// Each glyph tile's ink extent in css px within its cell [left, top, right, bottom] at a cell opacity: where its alpha
+// passes 40 on the layer (the line's ink box is measured this way). Read once per build from the sheet's ink row.
+function inkRows(c, cw, ch, dpr) {
+  const W = Math.round(cw * dpr), H = Math.round(ch * dpr), x = c.getContext('2d', { willReadFrequently: true }); if (!x) return null;
+  const d = x.getImageData(0, 0, Math.min(c.width, 10 * W), H).data, rowW = Math.min(c.width, 10 * W), cache = new Map();
+  return (g, a) => { const k = g * 100 + Math.round(a * 50); if (cache.has(k)) return cache.get(k);
+    let l = 1e9, t2 = 1e9, r = -1, b = -1; const min = 40 / a;
+    for (let yy = 0; yy < H; yy++) for (let xx = 0; xx < W; xx++) if (d[(yy * rowW + g * W + xx) * 4 + 3] > min) { l = Math.min(l, xx); r = Math.max(r, xx); t2 = Math.min(t2, yy); b = Math.max(b, yy); }
+    const e = r < 0 ? [0, 0, cw, ch] : [l / dpr, t2 / dpr, r / dpr, b / dpr]; cache.set(k, e); return e; };
 }
 const rampRow = (ly) => 1 + Math.min(RAMP - 1, Math.max(0, Math.floor(clamp(0.06 + (ly + 1) * 0.9) * RAMP)));
 
@@ -76,7 +107,7 @@ export function createIntro({ frame, copy, stage, theme, hooks }) {
   const canvas = document.createElement('canvas'); canvas.className = 'intro'; canvas.setAttribute('aria-hidden', 'true');
   const ctx = canvas.getContext('2d');
   let buildMs = 0;
-  let active = false, pending = false, raf = 0, t0 = 0, set = null, T = TIMING.direct, rest = null, t = 0;
+  let active = false, pending = false, raf = 0, t0 = 0, set = null, T = TIMING.direct, rest = null, t = 0, lead = 0; // t: the line's clock; the mark's leads it by `lead`
   const root = document.documentElement;
 
   function lineLayout(text, W, { scale: sc = null, weight = 600, whole = false, fill = 0, minPx = 0 } = {}) {
@@ -217,6 +248,18 @@ export function createIntro({ frame, copy, stage, theme, hooks }) {
   const layer = (cls, z) => { const c = document.createElement('canvas'); c.className = cls; c.setAttribute('aria-hidden', 'true'); return c; };
   // The letter wash is its own static layer, faded by opacity on the compositor (no full-screen blit per frame).
   const glassCanvas = layer('intro-glass'), washCanvas = layer('intro-wash'), digitCanvas = layer('intro-digits');
+  // The field and the mark, over the line: one layer, redrawn every frame of the overlay.
+  const markCanvas = layer('intro-mark'), markCtx = markCanvas.getContext('2d');
+  let remnant = null;
+  // Where the settled page is empty: off the hero's words and buttons, the nav, the planet and the app window, with a
+  // margin of two cells sideways and one row above and below (page px; the remnant scrolls with the page).
+  function emptyPage() {
+    const mx = 20, my = 24, boxes = [];
+    const add = (el) => { const r = el?.getBoundingClientRect(); if (r && r.width) boxes.push([r.left - mx, r.top + scrollY - my, r.right + mx, r.bottom + scrollY + my]); };
+    [...copy.box.children].forEach(add); add(document.querySelector('.nav__bar')); add(frame.querySelector('#appstage'));
+    const fr = frame.getBoundingClientRect(), g = stage.rest, disc = g && [fr.left + g.cx, fr.top + scrollY + g.cy, g.R * 1.1 + 48];
+    return (x, y) => !boxes.some(([l, t2, r2, b]) => x > l && x < r2 && y > t2 && y < b) && !(disc && Math.hypot(x - disc[0], y - disc[1]) < disc[2]);
+  }
   const edgeStart = (VW, VH, cx, cy, x, y, n) => { const th = Math.atan2(y - cy, x - cx) + (h(n, 15) - 0.5) * 1.1, c = Math.cos(th), s2 = Math.sin(th);
     const k = Math.min(c ? (c > 0 ? VW + 14 - cx : -14 - cx) / c : 1e9, s2 ? (s2 > 0 ? VH + 14 - cy : -14 - cy) / s2 : 1e9); return [cx + c * k, cy + s2 * k]; };
   function buildOverlay(text, carry) {
@@ -246,12 +289,28 @@ export function createIntro({ frame, copy, stage, theme, hooks }) {
       let a = 0; for (let yy = 0; yy < ch; yy++) for (let xx = 0; xx < cw; xx++) a += px[((y + yy) * bw + x + xx) * 4 + 3];
       a /= cw * ch * 255; if (a >= 0.24) out.push([x, y, a]); } return out; };
     let raw = sampleCells(); while (raw.length > CELL_CAP) { cw += 1; ch = Math.round(cw * 1.75); raw = sampleCells(); }
+    // The lock-up: the mark one line above the line, the two centred together on 48% of the height. The line's ink box
+    // comes from its cells; the line (and its wash) is lifted by `lift`, which eases back to 0 over the release.
+    const glyphs = sheet(theme(), cw, ch, dpr, ink), ink0 = carry ? null : inkRows(glyphs, cw, ch, dpr);
+    let iy0 = 1e9, iy1 = -1e9, ix0 = 1e9, ix1 = -1e9;
+    raw.forEach(([x, y, a], n) => {
+      // Where the glyph's ink shows on the layer (alpha over 40 at the cell's own opacity).
+      const e = ink0?.(Math.floor(h(n, 3) * 10), 0.64 + 0.34 * a) ?? [0, 0, cw, ch];
+      ix0 = Math.min(ix0, x + e[0]); ix1 = Math.max(ix1, x + e[2]); iy0 = Math.min(iy0, top + y + e[1]); iy1 = Math.max(iy1, top + y + e[3]);
+    });
+    const inkBox = { x0: ix0, x1: ix1, y0: iy0, y1: iy1 }, gap = markGap((iy1 - iy0) / Math.max(1, rows));
+    const lift = carry ? 0 : Math.round(0.48 * VH - (iy0 - gap - 2 * MARK_R + iy1) / 2);
+    const share = gatherShare(VW), gatherList = [];
     const cells = [];
     for (const [x, y, a] of raw) {
       const n = cells.length, X = x + cw / 2, Y = top + y + ch / 2, row = Math.floor((y / bh) * rows);
-      // Assembly: each digit enters from the viewport edge in its own direction, on a curved, damped flight, and keeps its glyph.
+      // Assembly: each glyph enters from the viewport edge in its own direction, on a curved, damped flight, and keeps its
+      // glyph; a share of them leave from their particle in the field instead (drawn on the lifted layer, so lifted back).
       const at = T.asm0 + (T.asm1 - T.asm0) * h(n, 11) ** 0.9, dur0 = T.flyIn + T.flyInVar * h(n, 14), emit = Math.max(0.02, at - dur0);
-      cells.push({ n, x: X, y: Y, row, a: 0.64 + 0.34 * a, d: Math.floor(h(n, 3) * 10), at, emit, S: edgeStart(VW, VH, VW / 2, cy, X, Y, n), arc: (h(n, 17) - 0.5) * 0.35,
+      const g = !carry && gathers(n, share);
+      let S2 = null;
+      if (g) { const [fx, fy] = pos(particle(GATHER_ID + n, VW), emit, VW, VH); S2 = [fx, fy - lift]; gatherList.push({ n, emit }); }
+      cells.push({ n, x: X, y: Y, row, a: 0.64 + 0.34 * a, d: Math.floor(h(n, 3) * 10), at, emit, S: S2 ?? edgeStart(VW, VH, VW / 2, cy, X, Y, n), g, arc: (h(n, 17) - 0.5) * 0.35,
         dep: T.leave0 + T.leave * (0.65 * h(n, 21) + 0.35 * (1 - row / Math.max(1, rows - 1))) });
     }
     // Release: the digits stream into the planet (flights in the frame's own pixels, drawn at the frame's offset).
@@ -263,7 +322,14 @@ export function createIntro({ frame, copy, stage, theme, hooks }) {
     washCanvas.width = digitCanvas.width; washCanvas.height = digitCanvas.height; washCanvas.style.opacity = '0'; const wx = washCanvas.getContext('2d'); wx.globalAlpha = dark ? 0.16 : 0.12;
     wx.setTransform(dpr, 0, 0, dpr, 0, 0); wx.font = L.font; wx.textAlign = 'center'; wx.textBaseline = 'middle'; wx.fillStyle = `rgb(${ink.join(',')})`; try { wx.letterSpacing = `${L.track}px`; } catch {}
     L.lines.forEach((l, i) => wx.fillText(l, VW / 2, top + L.px * 0.5 + (i + 0.5) * L.lh));
-    const S = { VW, VH, dpr, fr, cw, ch, cells, fly, glass, O, maxR, width, lineBottom: top + L.px * 0.5 + rows * L.lh, sheet: sheet(theme(), cw, ch, dpr, ink), sheetCell: [cw, ch], overlay: true, carry: null, dark };
+    const S = { VW, VH, dpr, fr, cw, ch, cells, fly, glass, O, maxR, width, lineBottom: top + L.px * 0.5 + rows * L.lh, sheet: glyphs, sheetCell: [cw, ch], overlay: true, carry: null, dark };
+    if (!carry) {
+      // The mark's centre while the lock-up stands; the feed plan is made there once.
+      const markCy = (dy) => iy0 + dy - gap - MARK_R;
+      markCanvas.width = digitCanvas.width; markCanvas.height = digitCanvas.height;
+      S.lock = { inkBox, lift, markCy, gatherList, field: createIntroField({ W: VW, H: VH, gather: gatherList }), free: emptyPage(), feed: null, mark: null };
+      joinMark(S);
+    }
     if (carry) {
       const real = copy.line2, cs = getComputedStyle(real); const el = document.createElement('span'); el.className = 'hl2 intro-carry'; el.setAttribute('aria-hidden', 'true'); el.textContent = real.textContent;
       Object.assign(el.style, { fontFamily: cs.fontFamily, fontSize: cs.fontSize, fontWeight: cs.fontWeight, letterSpacing: cs.letterSpacing, lineHeight: cs.lineHeight, left: '0px', top: '0px' });
@@ -293,6 +359,7 @@ export function createIntro({ frame, copy, stage, theme, hooks }) {
       S.glassDrawn = true;
     }
     washCanvas.style.opacity = (seg(tt, 0.7, 1.1) * (1 - seg(tt, T.leave0 - 0.05, T.leave0 + T.leave * 0.6))).toFixed(3);
+    if (S.lock) { const m0 = performance.now(); drawLock(tt); const K = S.lock; K.frames = (K.frames || 0) + 1; K.ms = (K.ms || 0) + performance.now() - m0; K.glyphs = (K.glyphs || 0) + Math.max(0, K.drawn); }
     // While the finished line holds, nothing in it moves: draw it once and leave the canvas alone.
     const holding = tt > T.asm1 + 0.02 && tt < T.leave0; if (holding && S.heldDrawn) return; S.heldDrawn = holding;
     const ctx2 = digitCanvas.getContext('2d'); ctx2.setTransform(1, 0, 0, 1, 0, 0); ctx2.clearRect(0, 0, digitCanvas.width, digitCanvas.height);
@@ -303,7 +370,8 @@ export function createIntro({ frame, copy, stage, theme, hooks }) {
       if (tt >= c.at) { g2(c.d, 0, c.x, c.y, c.a); continue; }
       const u = (tt - c.emit) / (c.at - c.emit), qq = crit(u ** 1.4); const dx = c.x - c.S[0], dy = c.y - c.S[1], len = Math.hypot(dx, dy) || 1, nx = -dy / len, ny = dx / len;
       const C = [(c.S[0] + c.x) / 2 + nx * c.arc * len, (c.S[1] + c.y) / 2 + ny * c.arc * len];
-      g2(c.d, 0, bez(c.S[0], C[0], c.x, qq), bez(c.S[1], C[1], c.y, qq), c.a * (0.55 + 0.45 * u) * seg(tt - c.emit, 0, 0.06));
+      // A glyph from the field cross-fades in over 0.3 s while its particle fades out (the cell size changes under it).
+      g2(c.d, 0, bez(c.S[0], C[0], c.x, qq), bez(c.S[1], C[1], c.y, qq), c.a * (0.55 + 0.45 * u) * seg(tt - c.emit, 0, c.g ? 0.3 : 0.06));
     }
     // Into the planet, in the frame's pixels.
     ctx2.setTransform(S.dpr, 0, 0, S.dpr, S.fr.left * S.dpr, S.fr.top * S.dpr);
@@ -316,6 +384,30 @@ export function createIntro({ frame, copy, stage, theme, hooks }) {
       const a = f.a * 0.85 * (1 - seg(u, 0.9, 1)), k = seg(u, 0.05, 0.55); g2(f.d, f.from, X, Y, a * (1 - k)); g2(f.d, f.tone, X, Y, a * k);
     }
     ctx2.globalAlpha = 1;
+  }
+
+  // The mark joins the lock-up once its module is in (at the start, or at the frame it arrives: everything is a function
+  // of time, so a late join shows that moment's frame). Its feed plan is made once, where the lock-up stands.
+  function joinMark(S) {
+    const K = S.lock, loaded = loadedMark; if (K.mark || !loaded) return;
+    const cy = K.markCy(K.lift), box = { x: Math.round(S.VW / 2 - MARK_BOX / 2), y: Math.round(cy - MARK_BOX / 2) };
+    K.feed = markFeed({ cells: loaded.m.markCells(), box, mark: { cx: S.VW / 2, cy, R: MARK_R }, W: S.VW, H: S.VH, gather: (i, c) => loaded.m.loadingGatheringFlight(i, c), gatherCount: loaded.m.loadingGatheringDigits });
+    K.mark = loaded.stage;
+  }
+  // The lock-up's frame (site clock tt; the mark's clock runs MARK_LEAD ahead): the line's lift, then the field and the mark.
+  function drawLock(tt) {
+    const S = set, K = S.lock; if (!K.mark) joinMark(S);
+    const k = smooth(seg(tt, LIFT_EASE[0], LIFT_EASE[1])), dy = K.lift * (1 - k);
+    const lifted = dy ? `translate3d(0, ${dy.toFixed(2)}px, 0)` : '';
+    if (lifted !== K.lifted) { K.lifted = lifted; digitCanvas.style.transform = washCanvas.style.transform = lifted; }
+    const since = tt + MARK_LEAD, markCy = K.markCy(dy);
+    const alpha = 1 - smooth(seg(tt, MARK_LEAVE[0], MARK_LEAVE[0] + MARK_LEAVE[1]));
+    const c = markCtx; if (!c) return;
+    c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, markCanvas.width, markCanvas.height);
+    const line = { x0: K.inkBox.x0, x1: K.inkBox.x1, y0: K.inkBox.y0 + dy, y1: K.inkBox.y1 + dy };
+    K.drawn = K.field(c, { theme: S.dark ? 'dark' : 'light', dpr: S.dpr, t: since, wt: tt, quiet: { line, mark: { cx: S.VW / 2, cy: markCy, R: MARK_R }, Q: S.VW < 600 ? 48 : 72 },
+      free: K.free, feed: K.feed, markAlpha: 1 - clamp((tt - MARK_LEAVE[0]) / MARK_LEAVE[1]) });
+    if (K.mark && alpha > 0.002) K.mark.draw(c, { since, theme: S.dark ? 'dark' : 'light', dpr: S.dpr, x: S.VW / 2 - MARK_BOX / 2, y: markCy - MARK_BOX / 2, alpha, waits: K.feed?.waits, gatherFrom: K.feed?.gatherFrom });
   }
 
   function paintOverlayCopy(tt) {
@@ -396,7 +488,7 @@ export function createIntro({ frame, copy, stage, theme, hooks }) {
 
   function tick(now) {
     raf = 0; if (!active) return;
-    t = (now - t0) / 1000;
+    t = (now - t0) / 1000 - lead;
     if (t >= T.end) { settle(); return; }
     if (t > T.rise0 && !stage.ready) { settle({ fade: true }); return; } // the planet never warmed up: show the settled hero
     if (set.overlay) { drawOverlay(t); paintOverlayCopy(t); } else { draw(t); paintCopy(t); } hooks.frame();
@@ -425,11 +517,12 @@ export function createIntro({ frame, copy, stage, theme, hooks }) {
     buildMs = performance.now() - b0;
     if (!set.cells.length && !set.type?.keep) { settle({ fade: true }); return false; }
     root.dataset.intro = 'play';
-    if (over) { document.body.append(glassCanvas, washCanvas, digitCanvas); hooks.hold?.(true); copy.h1.style.opacity = '1'; [...copy.rest, copy.line2, ...copy.line1()].forEach((el) => { el.style.opacity = '0'; }); drawOverlay(0); paintOverlayCopy(0); }
+    lead = over && set.lock ? MARK_LEAD : 0; remnant?.destroy(); remnant = null;
+    if (over) { document.body.append(glassCanvas, washCanvas, digitCanvas); if (set.lock) document.body.append(markCanvas); hooks.hold?.(true); copy.h1.style.opacity = '1'; [...copy.rest, copy.line2, ...copy.line1()].forEach((el) => { el.style.opacity = '0'; }); drawOverlay(-lead); paintOverlayCopy(-lead); }
     else frame.appendChild(canvas);
     if (type) { copy.h1.style.opacity = '1'; [...copy.rest, copy.line2, ...copy.line1()].forEach((el) => { el.style.opacity = '0'; }); paintCopy(0); }
     else if (!over) copy.items.forEach((el) => { el.style.opacity = '0'; });
-    active = true; t0 = performance.now(); t = 0; arm(false); arm(true);
+    active = true; t0 = performance.now(); t = -lead; arm(false); arm(true);
     try { localStorage.setItem(INTRO_SEEN_KEY, '1'); } catch {}
     hooks.frame(); raf = requestAnimationFrame(tick);
     return true;
@@ -442,7 +535,10 @@ export function createIntro({ frame, copy, stage, theme, hooks }) {
     // The glass and its line leave in a short fade (the page is usable at once: they never take pointer events).
     // The end state is forced: every intro layer goes in this same frame, however many frames a slow machine dropped. No
     // fade: a fade here kept the last drawn (possibly stale) digits and the wash at full opacity over the settled hero.
-    for (const c of [glassCanvas, washCanvas, digitCanvas]) c.remove();
+    for (const c of [glassCanvas, washCanvas, digitCanvas, markCanvas]) c.remove();
+    digitCanvas.style.transform = washCanvas.style.transform = '';
+    // The field's remnant stays behind the settled hero (a quarter of its ambient particles, on empty page only).
+    if (set?.lock && was) { remnant = createRemnant({ start: Math.max(t, LEAVE0), theme, free: emptyPage, hero: frame }); remnant?.mount(); }
     document.querySelectorAll('.intro-carry').forEach((el) => el.remove()); if (set?.overlay && !set.released) hooks.hold?.(false);
     copy.line2.style.opacity = ''; copy.line2.style.transform = ''; copy.line1().forEach((el) => { el.style.opacity = ''; }); // line 1's parts keep their placing transforms
     copy.h1.style.opacity = '';
@@ -451,15 +547,21 @@ export function createIntro({ frame, copy, stage, theme, hooks }) {
   }
 
   /** Before play: hold the planet below the frame from its first sample and let any input cancel. */
-  function prepare() { if (active) return; pending = true; rest = stage.rest; t = 0; T = TIMING.direct; arm(true); }
+  function prepare() { if (active) return; pending = true; rest = stage.rest; t = 0; T = TIMING.direct; arm(true); warm(); }
+  /** Loads the mark (Brand's kernel, the ramp face and its atlas) ahead of play; resolves when it can draw, or not at all. */
+  function warm() { return loadMark(Math.min(2, devicePixelRatio || 1)); }
 
   return {
-    play, settle, prepare,
+    play, settle, prepare, warm,
     get pending() { return pending; },
     get active() { return active; },
     get time() { return t; },
     /** Glyph cells in the current line (for measuring the frame cost). */
     get cells() { return set?.cells?.length ?? 0; },
+    /** The field and mark layer's cost so far this run: frames, total ms, field glyphs drawn (for measuring). */
+    get lockStats() { const K = set?.lock; return K ? { frames: K.frames || 0, ms: K.ms || 0, glyphs: K.glyphs || 0, lift: K.lift, inkBox: K.inkBox, gathered: K.gatherList.length, fed: K.feed?.flights.length ?? 0 } : null; },
+    /** The remnant after the intro (its loop state, for measuring). */
+    get remnant() { return remnant; },
     /** How long the one-time build took, ms (glass, line raster, cells, flights). */
     get buildMs() { return buildMs; },
     /** Where the planet is while the intro runs (home.js follows this instead of the rest pose). */
