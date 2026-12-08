@@ -349,6 +349,7 @@ function managedPurposeBindingSnapshotMatchesDeclarations(input: Readonly<{
 
 export function resolveProviderProbeAuthorization(input: Readonly<{
   request: ProviderProbeAuthorizationRequest;
+  accountSettingsScopeKey?: string;
   accountSettings: unknown;
   savedSecretResources?: readonly SavedSecretCatalogResourceInputV1[];
   savedSecretMaterializer: SavedSecretMaterializerV1;
@@ -517,6 +518,7 @@ export function resolveProviderProbeAuthorization(input: Readonly<{
       },
       observationAuthorizationFingerprint:
         createProviderObservationAuthorizationFingerprintV1({
+          accountSettingsScopeKey: input.accountSettingsScopeKey,
           selectedSecretBindingId: null,
           selectedSecretRecordFingerprint: null,
           credential: null,
@@ -593,6 +595,7 @@ export function resolveProviderProbeAuthorization(input: Readonly<{
   if (!credentialReferenceResult.ok) return credentialReferenceResult;
   const reference = credentialReferenceResult.reference;
   const observationAuthorizationFingerprint = createProviderObservationAuthorizationFingerprintV1({
+    accountSettingsScopeKey: input.accountSettingsScopeKey,
     selectedSecretBindingId: reference.kind === 'apiKey' ? reference.secretId : null,
     selectedSecretRecordFingerprint: reference.kind === 'apiKey' ? providerCredentialReferenceFingerprint(reference) : null,
     credential: reference.kind === 'apiKey' && selectedTransport

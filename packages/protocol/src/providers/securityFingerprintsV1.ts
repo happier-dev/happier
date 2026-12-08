@@ -529,6 +529,7 @@ export function createProviderSavedSecretRecordFingerprintV1(input: Readonly<{
 }
 
 export function createProviderObservationAuthorizationFingerprintV1(input: Readonly<{
+  accountSettingsScopeKey?: string;
   selectedSecretBindingId: string | null;
   selectedSecretRecordFingerprint: string | null;
   credential: Readonly<{
@@ -581,6 +582,7 @@ export function createProviderObservationAuthorizationFingerprintV1(input: Reado
     };
   }
   return ProviderObservationAuthorizationFingerprintV1Schema.parse(createProviderFingerprintV1('observation-authorization', {
+    ...(input.accountSettingsScopeKey === undefined ? {} : { accountSettingsScopeKey: input.accountSettingsScopeKey }),
     selectedSecretBindingId,
     selectedSecretRecordFingerprint,
     credential,

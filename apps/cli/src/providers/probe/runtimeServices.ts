@@ -655,6 +655,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
         providerSettings,
         settingsRead,
         accountSettings,
+        accountSettingsScopeKey: admittedAccountSettingsBasis?.scopeKey,
         savedSecretResources: snapshot?.savedSecretResources,
         resolveManagedPurposeBindingIntent: settingsBasis?.resolveManagedPurposeBindingIntent
           ?? scope.resolveManagedPurposeBindingIntent ?? (scope.getAccountSettingsSnapshot ? undefined : input.resolveManagedPurposeBindingIntent),
@@ -695,6 +696,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
       lifetime,
       resolveManagedPurposeBindingIntent,
     } = context;
+    const accountSettingsScopeKey = context.accountSettingsScopeKey;
     let savedSecretMaterializer = context.savedSecretMaterializer;
     if (!connection.authorization.authorized) {
       return { ok: false, error: createProviderErrorV1(connection.authorization.errorCode, identity) };
@@ -907,6 +909,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
             probeRequestFingerprint,
           },
           managedPurposeBindingSnapshot: purposeBindingResolution,
+          accountSettingsScopeKey,
           accountSettings,
           savedSecretMaterializer,
           providerSettings,
@@ -995,6 +998,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
           probeRequestFingerprint,
         },
         accountSettings,
+        accountSettingsScopeKey,
         savedSecretResources,
         savedSecretMaterializer,
         providerSettings,
@@ -1677,42 +1681,45 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
     request: DaemonProviderDraftProbeRequestV1,
     waiterLifetime?: ProviderProbeWaiterLifetime,
     now: () => number = Date.now,
-  ) => isProviderFeatureEnabled()
-    ? scheduler.runCatalog(
-        createProviderDraftProbeSchedulerKey(request),
-        'manual_refresh',
-        // Draft resolution and dispatch run inside the admitted slot and are
-        // shared between waiters, so the slot carries the deadline only.
-        async (signal) => {
-          const lifetime = createProviderOperationLifetime({ signal });
-          const snapshot = getSnapshot();
-          if (!snapshot?.scopeKey) return providerProbeUnavailable({ connectionId: request.draftConnectionId, machineId: request.machineId });
-          try {
-            const catalog = snapshot.providerConnectionsCatalog?.status === 'ready'
-              ? snapshot.providerConnectionsCatalog
-              : await awaitWithinProviderOperation(prepareProviderConnectionsCatalogForCli({ expectedScopeKey: snapshot.scopeKey }), lifetime);
-            if (catalog.status !== 'ready') return providerProbeUnavailable({
-              connectionId: request.draftConnectionId, machineId: request.machineId,
-              failureCause: catalogAdmissionError(catalog).failureCause,
-            });
-            return draftProbeService.probe(request, lifetime);
-          } catch (error) {
-            if (error instanceof ProviderOperationAbandonedError && error.reason !== 'cancelled') return providerProbeUnavailable({ connectionId: request.draftConnectionId, machineId: request.machineId });
-            throw error;
-          }
-        },
-        {
-          ...waiterLifetime,
-          unavailable: () => providerProbeUnavailable({
-            connectionId: request.draftConnectionId,
-            machineId: request.machineId,
-          }),
-        },
-      )
-    : Promise.resolve(providerFeatureDisabled({
-        connectionId: request.draftConnectionId,
-        machineId: request.machineId,
-      }));
+  ) => {
+    const identity = { connectionId: request.draftConnectionId, machineId: request.machineId };
+    if (!isProviderFeatureEnabled()) return Promise.resolve(providerFeatureDisabled(identity));
+    const accountSettingsScopeKey = getSnapshot()?.scopeKey;
+    if (!accountSettingsScopeKey) return Promise.resolve(providerProbeUnavailable(identity));
+    return scheduler.runCatalog(
+      createProviderDraftProbeSchedulerKey(request, accountSettingsScopeKey),
+      'manual_refresh',
+      // Draft resolution and dispatch run inside the admitted slot and are
+      // shared between waiters, so the slot carries the deadline only.
+      async (signal) => {
+        const lifetime = createProviderOperationLifetime({ signal });
+        const snapshot = getSnapshot();
+        if (snapshot?.scopeKey !== accountSettingsScopeKey) return {
+          status: 'error', error: createProviderErrorV1('provider_authorization_changed', identity),
+        };
+        try {
+          const catalog = snapshot.providerConnectionsCatalog?.status === 'ready'
+            ? snapshot.providerConnectionsCatalog
+            : await awaitWithinProviderOperation(prepareProviderConnectionsCatalogForCli({ expectedScopeKey: snapshot.scopeKey }), lifetime);
+          if (catalog.status !== 'ready') return providerProbeUnavailable({
+            connectionId: request.draftConnectionId, machineId: request.machineId,
+            failureCause: catalogAdmissionError(catalog).failureCause,
+          });
+          return draftProbeService.probe(request, lifetime, accountSettingsScopeKey);
+        } catch (error) {
+          if (error instanceof ProviderOperationAbandonedError && error.reason !== 'cancelled') return providerProbeUnavailable({ connectionId: request.draftConnectionId, machineId: request.machineId });
+          throw error;
+        }
+      },
+      {
+        ...waiterLifetime,
+        unavailable: () => providerProbeUnavailable({
+          connectionId: request.draftConnectionId,
+          machineId: request.machineId,
+        }),
+      },
+    );
+  };
 
   const summary: RuntimeProviderServices['summary'] = async (input, scope) => {
     const identity: RuntimeProviderIdentity = {
@@ -1743,6 +1750,7 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
             providerSettings: settingsRead.settings,
             settingsRead,
             accountSettings: input.accountSettings,
+            accountSettingsScopeKey: input.accountSettingsScopeKey,
             savedSecretResources: input.savedSecretResources,
             resolveManagedPurposeBindingIntent: scope?.resolveManagedPurposeBindingIntent ?? resolveManagedPurposeBindingIntent,
             registry: input.registry,

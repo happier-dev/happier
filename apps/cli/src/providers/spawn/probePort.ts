@@ -239,6 +239,7 @@ export function createRuntimeProviderProbeAuthorizationPort(input: Readonly<{
     const authorized = resolveProviderProbeAuthorization({
       request,
       accountSettings: capturedSnapshot.settings,
+      accountSettingsScopeKey: capturedSnapshot.scopeKey,
       savedSecretResources: capturedSnapshot.savedSecretResources,
       savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(capturedSnapshot, {
         isCurrent: () => !operationScope.lifetime.signal?.aborted,

@@ -35,10 +35,11 @@ import type {
 import { createProviderCatalogService, type ProviderCatalogRefreshResult, type ProviderProbeEndpoint } from './catalog';
 import type { createProviderProbeHttpClient } from './client';
 
-export function createProviderDraftProbeSchedulerKey(raw: unknown): string {
+export function createProviderDraftProbeSchedulerKey(raw: unknown, accountSettingsScopeKey: string): string {
   const request = DaemonProviderDraftProbeRequestV1Schema.parse(raw);
   return createProviderFingerprintV1('probe-observation', {
     kind: 'draft',
+    accountSettingsScopeKey,
     request,
   });
 }
@@ -186,10 +187,14 @@ export function createProviderDraftProbeService(input: Readonly<{
   async function prepare(
     request: DaemonProviderDraftProbeRequestV1,
     lifetime: ProviderOperationLifetime,
+    expectedAccountSettingsScopeKey: string | undefined,
   ) {
     const getAccountSettingsSnapshot = createAccountBoundProviderSnapshotReader(input.getAccountSettingsSnapshot);
     const initialSnapshot = getAccountSettingsSnapshot();
     if (!initialSnapshot) return { ok: false as const, error: error(request, 'provider_probe_authorization_invalid') };
+    if (expectedAccountSettingsScopeKey !== undefined && initialSnapshot.scopeKey !== expectedAccountSettingsScopeKey) {
+      return { ok: false as const, error: error(request, 'provider_authorization_changed') };
+    }
     if (request.template.credential?.required && request.savedSecretId === null) {
       return { ok: false as const, error: error(request, 'provider_secret_missing') };
     }
@@ -308,6 +313,7 @@ export function createProviderDraftProbeService(input: Readonly<{
     probe: async (
       raw: unknown,
       lifetime?: ProviderOperationLifetime,
+      expectedAccountSettingsScopeKey?: string,
     ): Promise<ProviderCatalogRefreshResult> => {
       const request = DaemonProviderDraftProbeRequestV1Schema.parse(raw);
       if (request.machineId !== input.machineId) {
@@ -316,7 +322,7 @@ export function createProviderDraftProbeService(input: Readonly<{
       if (request.template.catalog.source !== 'probe') return { status: 'not_supported' };
       const operationLifetime = lifetime ?? createProviderOperationLifetime({});
       const operationScope: ProviderProbeOperationScope = { lifetime: operationLifetime };
-      const prepared = await prepare(request, operationLifetime);
+      const prepared = await prepare(request, operationLifetime, expectedAccountSettingsScopeKey);
       if (!prepared.ok) return { status: 'error', error: prepared.error };
       if (prepared.probes.length === 0) return { status: 'not_supported' };
       const service = createProviderCatalogService({

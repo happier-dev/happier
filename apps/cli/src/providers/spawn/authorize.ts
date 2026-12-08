@@ -728,6 +728,7 @@ export async function createRuntimeProviderSpawnAuthorizationAttempt(input: Read
           selection: input.selection,
           machineId: input.machineId,
           accountSettings: snapshot.settings,
+          accountSettingsScopeKey: snapshot.scopeKey,
           savedSecretResources: snapshot.savedSecretResources,
           savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(snapshot, {
             isCurrent: () => !admissionLifetime.signal?.aborted,

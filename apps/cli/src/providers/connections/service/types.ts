@@ -83,6 +83,7 @@ export type ProviderModelSettingsMutationIntent =
   | Exclude<DaemonProviderModelSettingsMutationRequestV1, ProviderManualAddRequest>;
 
 export type ProviderConnectionServiceSnapshot = Readonly<{
+  accountSettingsScopeKey?: string;
   accountSettings: AccountSettings;
   /** Genuine Account preference/material bytes; never a Provider catalog overlay. */
   rawAccountSettings: Readonly<Record<string, unknown>>;
@@ -113,6 +114,7 @@ export type ProviderConnectionRegistryProjection = Readonly<{
 export type ProviderConnectionRuntimeSummaryInput = Readonly<{
   connectionId: string;
   machineId: string;
+  accountSettingsScopeKey?: string;
   accountSettings: ProviderConnectionServiceSnapshot['accountSettings'];
   providerSettings: ProviderSettingsV1;
   savedSecretResources?: ProviderConnectionServiceSnapshot['savedSecretResources'];

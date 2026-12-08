@@ -210,6 +210,7 @@ export async function describeProviderConnections(
             connectionId: connection.id,
             machineId: input.machineId,
             accountSettings: snapshot.accountSettings,
+            accountSettingsScopeKey: snapshot.accountSettingsScopeKey,
             providerSettings: settings,
             savedSecretResources: snapshot.savedSecretResources,
             savedSecretMaterializer: snapshot.savedSecretMaterializer,

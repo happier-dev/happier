@@ -115,6 +115,7 @@ export function selectProviderRuntimeCatalogModel(
 type ResolveProviderRuntimeCatalogModelInput = Readonly<{
   selection: ResolveProviderSpawnAuthorizationInput['selection'];
   machineId: string;
+  accountSettingsScopeKey?: string;
   accountSettings: unknown;
   savedSecretResources?: readonly SavedSecretCatalogResourceInputV1[];
   savedSecretMaterializer: SavedSecretMaterializerV1;
@@ -315,6 +316,7 @@ export async function resolveProviderRuntimeCatalogSelectionObservation(
         },
         managedPurposeBindingSnapshot: purposeBindings,
         accountSettings: input.accountSettings,
+        accountSettingsScopeKey: input.accountSettingsScopeKey,
         savedSecretResources: input.savedSecretResources,
         savedSecretMaterializer: input.savedSecretMaterializer,
         providerSettings: input.providerSettings,
@@ -379,6 +381,7 @@ export async function resolveProviderRuntimeCatalogSelectionObservation(
         probeRequestFingerprint: request.fingerprint,
       },
       accountSettings: input.accountSettings,
+      accountSettingsScopeKey: input.accountSettingsScopeKey,
       savedSecretResources: input.savedSecretResources,
       savedSecretMaterializer: input.savedSecretMaterializer,
       providerSettings: input.providerSettings,

@@ -213,6 +213,7 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
       capturedStore.assertCurrent();
       return {
         accountSettings: active.settings,
+        accountSettingsScopeKey: active.scopeKey,
         providerSettings: providerRead.settings,
         providerSettingsDiagnostics: providerRead.diagnostics,
         rawAccountSettings: active.rawSettings ?? active.settings,

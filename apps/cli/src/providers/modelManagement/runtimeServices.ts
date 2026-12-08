@@ -1814,6 +1814,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
                 selection: request.selection,
                 machineId: request.machineId,
                 accountSettings: snapshot.settings,
+                accountSettingsScopeKey: snapshot.scopeKey,
                 savedSecretResources: snapshot.savedSecretResources,
                 savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(snapshot, {
                   isCurrent: () => !operationLifetime.signal?.aborted,

@@ -239,6 +239,35 @@ function grantedSettings(providerRegistry = registry) {
 }
 
 describe('runtime provider services', () => {
+  it('keeps saved catalog observations with the Account that admitted them on the same Machine', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-provider-catalog-account-'));
+    temporaryPaths.push(happyHomeDir);
+    const snapshot = providerSnapshot(grantedSettings());
+    const otherSnapshot = { ...snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken('other-provider-account') };
+    const originalScope = { getAccountSettingsSnapshot: () => snapshot, isAccountCurrent: () => true };
+    const otherScope = { getAccountSettingsSnapshot: () => otherSnapshot, isAccountCurrent: () => true };
+    const identity = { connectionId, machineId: 'machine-a' };
+    const lifetime = { wallDeadlineAtMs: Infinity };
+    const services = createRuntimeProviderServices({
+      machineId: identity.machineId, registry, happyHomeDir, getAccountSettingsSnapshot: () => snapshot,
+      featureGate: { isEnabled: () => true }, resolveAddresses: async () => ['1.1.1.1'],
+      client: createProviderProbeHttpClient({
+        resolveAddresses: async () => ['1.1.1.1'],
+        transport: async () => ({ status: 200, headers: { 'content-type': 'application/json' },
+          body: Buffer.from('{"data":[{"id":"observed-a"}]}') }),
+      }),
+    });
+    await expect(services.probeForAccount(identity, originalScope)).resolves.toMatchObject({
+      status: 'success', models: [{ id: 'observed-a' }],
+    });
+    await expect(services.resolveCatalogContext(identity, undefined, { ...originalScope, lifetime })).resolves.toMatchObject({
+      status: 'success', catalogRuntimeRecord: expect.any(Object),
+    });
+    await expect(services.resolveCatalogContext(identity, undefined, { ...otherScope, lifetime })).resolves.toMatchObject({
+      status: 'success', catalogRuntimeRecord: null,
+    });
+  });
+
   it('awaits each explicit connection refresh and returns the newly observed catalog', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-provider-source-refresh-'));
     temporaryPaths.push(happyHomeDir);
@@ -1301,29 +1330,29 @@ describe('runtime provider services', () => {
     expect(homeHttp).not.toHaveBeenCalled();
   });
 
-  it('detaches an aborted draft-probe caller while a second caller retains the shared transport', async () => {
+  it.each([false, true])('shares a draft probe only within the admitted Account (Account changes: %s)', async (switchAccount) => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-provider-runtime-draft-scheduler-'));
     temporaryPaths.push(happyHomeDir);
     let releaseTransport!: () => void;
     const transportGate = new Promise<void>((resolve) => { releaseTransport = resolve; });
+    let dispatched = 0;
     const transport = vi.fn(async () => {
+      const modelId = ++dispatched === 1 ? 'draft-model-a' : 'draft-model-b';
       await transportGate;
       return {
         status: 200,
         headers: { 'content-type': 'application/json' },
-        body: Buffer.from(JSON.stringify({ data: [{ id: 'draft-model' }] }), 'utf8'),
+        body: Buffer.from(JSON.stringify({ data: [{ id: modelId }] }), 'utf8'),
       };
     });
+    let snapshot = providerSnapshot(ProviderSettingsV1Schema.parse(DEFAULT_PROVIDER_SETTINGS_V1));
     const services = createRuntimeProviderServices({
       machineId: 'machine-a',
       happyHomeDir,
       registry: { providersByContributionKey: new Map() },
       resolveAddresses: async () => ['1.1.1.1'],
       client: createProviderProbeHttpClient({ resolveAddresses: async () => ['1.1.1.1'], transport }),
-      getAccountSettingsSnapshot: (() => {
-        const snapshot = providerSnapshot(ProviderSettingsV1Schema.parse(DEFAULT_PROVIDER_SETTINGS_V1));
-        return () => snapshot;
-      })(),
+      getAccountSettingsSnapshot: () => snapshot,
       featureGate: { isEnabled: () => true },
     });
     const request = {
@@ -1351,6 +1380,7 @@ describe('runtime provider services', () => {
     const firstController = new AbortController();
     const first = services.probeDraft(request, { signal: firstController.signal });
     await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(1));
+    if (switchAccount) snapshot = { ...snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken('other-provider-account') };
     const second = services.probeDraft(request);
     firstController.abort();
     releaseTransport();
@@ -1358,9 +1388,9 @@ describe('runtime provider services', () => {
       expect.objectContaining({
         status: 'error', error: expect.objectContaining({ code: 'provider_endpoint_unavailable' }),
       }),
-      expect.objectContaining({ status: 'success', models: [{ id: 'draft-model' }] }),
+      expect.objectContaining({ status: 'success', models: [{ id: switchAccount ? 'draft-model-b' : 'draft-model-a' }] }),
     ]);
-    expect(transport).toHaveBeenCalledTimes(1);
+    expect(transport).toHaveBeenCalledTimes(switchAccount ? 2 : 1);
   });
 
   it('detaches an aborted saved-probe caller while a second caller retains the shared transport', async () => {
@@ -1829,6 +1859,7 @@ describe('runtime provider services', () => {
       ...requestIdentity,
       resolution: initialResolution,
       accountSettings: initialAccountSettings,
+      accountSettingsScopeKey: resolveAccountSettingsScopeKeyForToken(token),
       providerSettings: initialProviderSettings,
       savedSecretResources: initialSavedSecretResources,
       registry: initialRegistry,

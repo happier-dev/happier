@@ -2138,7 +2138,7 @@ ownership decision or permission to terminate the matching process.
 
 A process match creates only a **candidate**. Availability requires a provider-owned GET probe, such as Ollama `/api/tags` or LM Studio `/v1/models`/native model endpoints. Generic `HEAD /` success is not evidence that the expected provider is present.
 
-Runtime observations are scoped to the machine and exact provider connection, and are additionally bound to endpoint-template/catalog identity plus the relevant authorization fingerprints. Model-load state binds to the exact `catalogObservationId`. A PID-bearing inventory id is provenance only, so a process restart cannot become connection identity or authorize stale catalog state.
+Runtime observations are scoped to the Account and Home that admitted the probe, the Machine and exact Provider connection, and the endpoint-template or catalog identity. The authorization fingerprint includes the Account settings scope even when the probe uses no credential. The first demand refresh replaces observations cached before this scope was included. Model-load state binds to the exact `catalogObservationId`. A PID-bearing inventory id is provenance only, so a process restart cannot become connection identity or authorize stale catalog state.
 
 Happier distinguishes:
 
