@@ -53,7 +53,11 @@ import { createDeploymentCandidatePublicationV1, createDeploymentLinkContentArti
     computeDeploymentEnvironmentUpdateInputDigestV1, computeDeploymentEnvironmentUpdateMetadataDigestV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
-import type { DeploymentBindingsSetStorageInputV1, DeploymentEnvironmentUpdateStorageInputV1 } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
+import {
+    DeploymentEnvironmentUpdateStorageInputV1Schema,
+    type DeploymentBindingsSetStorageInputV1,
+    type DeploymentEnvironmentUpdateStorageInputV1,
+} from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
 import type { DeploymentDomainAddAdmissionInputV1 } from '@happier-dev/protocol';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';

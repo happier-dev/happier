@@ -19,6 +19,7 @@ import {
 import {
     DEPLOYMENT_DEPLOY_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1,
+    DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -34,6 +35,7 @@ import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { createDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
+import { isDeploymentPreparationHttpPurposeInTx } from '@/app/deployments/deploymentPreparationAuthorization';
 import { linkDeploymentTargetInTx } from '@/app/deployments/deploymentTargetLinkService';
 import { registerManagedMachineRoutes } from '@/app/machines/managed/managedRoutes';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
@@ -374,7 +376,7 @@ describe('Item 2 P03 proof conditions', () => {
             registerExternalActionRoutes(app, {
                 dispatch: async () => {
                     dispatched += 1;
-                    return { kind: 'placement_error', code: 'machine_unavailable' };
+                    return { kind: 'placement_error', code: 'target_unavailable' };
                 },
             });
         }, async app => {
@@ -398,5 +400,50 @@ describe('Item 2 P03 proof conditions', () => {
             expect(dispatched).toBe(0);
             expect([401, 403]).toContain(relayRes.statusCode);
         }, { authentication: 'real' });
+    });
+
+    it('authorizes template-scoped Environment update storage input without throwing ReferenceError', async () => {
+        const f = await createDeploymentFixture('tpl-update');
+        const body = {
+            serverId,
+            environmentId: f.environment.id,
+            expectedRevision: f.environment.revision,
+            contentArtifactId: f.environment.contentArtifactId,
+            contentHeaderVersion: f.environment.contentHeaderVersion,
+            contentBodyVersion: f.environment.contentBodyVersion,
+        };
+        const allowed = await inTx(tx => isDeploymentPreparationHttpPurposeInTx(
+            tx,
+            {
+                accountId: f.account.id,
+                custodianAccountId: f.account.id,
+                serverIdentityId: serverId,
+                actionId: DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1,
+                machineId: f.controller.id,
+                installationId: f.controller.installationId!,
+                requestId: `req-${randomUUID()}`,
+                deploymentPreparationAdmission: {
+                    v: 1,
+                    operation: 'template',
+                    mode: 'apply',
+                    machineId: f.controller.id,
+                    target: { kind: 'existing', targetLinkId: f.linkId },
+                    environment: {
+                        kind: 'existing',
+                        environmentId: f.environment.id,
+                        expectedRevision: f.environment.revision,
+                    },
+                },
+            },
+            DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1,
+            {
+                method: 'PATCH',
+                path: `/v1/deployments/environments/${encodeURIComponent(f.environment.id)}`,
+                body,
+                routeInput: body,
+            },
+            { kind: 'account', tokenEpoch: f.account.tokenEpoch },
+        ));
+        expect(allowed).toBe(true);
     });
 });
