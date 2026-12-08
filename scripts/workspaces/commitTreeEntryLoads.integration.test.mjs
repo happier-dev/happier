@@ -1,12 +1,13 @@
 // @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { promisify } from 'node:util';
 import { finalizeGatedCommit, runCommitGate } from './commitGate.mjs';
 import { checkCommitBundledPluginManifestFreshness, commitTreeEntryLoads, regenerateCommitOutputs, selectCommitTreeEntryGraphs } from './commitTreeEntryLoads.mjs';
 
@@ -110,7 +111,7 @@ test('a Protocol-only declaration change checks its bundled manifest at the cand
   assert.deepEqual(await judge(git('rev-parse', 'HEAD'), [declaration, asset]), []);
 });
 
-test('bundled manifest freshness records inherited drift without reading history and refuses new drift in the same scope', async t => {
+function manifestParityFixture(t) {
   const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'p03-manifest-probes-'));
   t.after(() => fs.rmSync(probeDir, { recursive: true, force: true }));
   const probes = path.join(probeDir, 'probes.jsonl');
@@ -146,7 +147,8 @@ test('bundled manifest freshness records inherited drift without reading history
         class BundledManifestDriftError extends Error {
           name = 'BundledManifestDriftError';
         }
-        throw new BundledManifestDriftError(findings.map(finding => 'generated manifest is stale: ' + finding).join('\\n- '));
+        const reported = projection.startsWith('  ') ? findings.slice(0, 1) : findings;
+        throw new BundledManifestDriftError(reported.map(finding => 'generated manifest is stale: ' + finding).join('\\n- '));
       }
     `,
   });
@@ -156,14 +158,19 @@ test('bundled manifest freshness records inherited drift without reading history
     git('commit', '-qam', subject);
     return git('rev-parse', 'HEAD');
   };
+  return { repo, git, packet, input, telegramAsset, designAsset, probeDir, probes };
+}
+
+test('bundled manifest freshness batches exact-parent parity and refuses new drift without reading history', async t => {
+  const { repo, git, packet, input, telegramAsset, designAsset, probes } = manifestParityFixture(t);
   const introduced = packet('["telegram v2", "legacy"]', 'introduce Telegram drift');
   const base = packet(' ["telegram v2", "legacy"]', 'preserve Telegram projection');
   const unchanged = packet('["telegram v2", "legacy"] ', 'unrelated Protocol edit');
   const bothStale = packet('["telegram v2", "design v2"]', 'also stale Design');
   const changedDrift = packet('["telegram v3", "legacy"]', 'introduce a different stale Telegram projection');
-  const judge = async tree => {
+  const judge = async (tree, parent = base) => {
     const preexisting = [];
-    const findings = await checkCommitBundledPluginManifestFreshness({ repo, base, tree, paths: [input],
+    const findings = await checkCommitBundledPluginManifestFreshness({ repo, base: parent, tree, paths: [input],
       env: process.env, reportPreexisting: fault => preexisting.push(fault) });
     return { findings, preexisting };
   };
@@ -194,6 +201,66 @@ test('bundled manifest freshness records inherited drift without reading history
   assert.equal(posts.length, 1);
   assert.deepEqual((await judge(bothStale)).findings, [`generated manifest is stale: ${designAsset}`]);
   assert.deepEqual((await judge(changedDrift)).findings, [`generated manifest is stale: ${telegramAsset}`]);
+
+  const legacyParent = packet('  ["telegram v2", "design v2"]', 'historical first-finding manifest check');
+  const bothInherited = packet('["telegram v2", "design v2"] ', 'preserve both stale projections');
+  fs.writeFileSync(probes, '');
+  const batched = await judge(bothInherited, bothStale);
+  assert.deepEqual(batched.findings, []);
+  assert.deepEqual(batched.preexisting.map(fault => fault.path), [telegramAsset, designAsset]);
+  const captured = () => fs.readFileSync(probes, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(captured(), [
+    '["telegram v2", "design v2"] ',
+    '["telegram v2", "design v2"]',
+  ], 'both inherited assets share one exact-parent probe');
+
+  fs.writeFileSync(probes, '');
+  assert.deepEqual(await judge(bothInherited, legacyParent), batched);
+  assert.deepEqual(captured(), [
+    '["telegram v2", "design v2"] ',
+    '  ["telegram v2", "design v2"]',
+    '  ["telegram v2", "design v2"]',
+  ], 'a historical first-finding parent only needs a fallback for the omitted asset');
+});
+
+test('bundled manifest parent verdict is shared by writers and changes with generator inputs', async t => {
+  const { repo, git, packet, input, telegramAsset, designAsset, probeDir, probes } = manifestParityFixture(t);
+  const { publishDependencyRefreshMarker } = await import('../../apps/stack/scripts/utils/proc/dependency_refresh.mjs');
+  await publishDependencyRefreshMarker({ installDir: repo, identity: 'manifest fixture installation' });
+  const parentBytes = ' ["telegram v2", "design v2"]';
+  const parent = packet(parentBytes, 'inherited Telegram and Design drift');
+  const first = packet('["telegram v2", "design v2"] ', 'first writer');
+  const second = packet('["telegram v2", "design v2"]  ', 'second writer');
+  const runNode = promisify(execFile);
+  let writer = 0;
+  const judge = async (base, tree, selected = input) => {
+    const source = `
+      import { checkCommitBundledPluginManifestFreshness } from ${JSON.stringify(new URL('./commitTreeEntryLoads.mjs', import.meta.url).href)};
+      const [repo, base, tree, selected] = process.argv.slice(1);
+      const inherited = [];
+      const findings = await checkCommitBundledPluginManifestFreshness({ repo, base, tree, paths: [selected],
+        env: process.env, reportPreexisting: ({ path }) => inherited.push(path) });
+      console.log(JSON.stringify({ findings, inherited }));`;
+    const { stdout } = await runNode(process.execPath, ['--input-type=module', '-e', source, repo, base, tree, selected],
+      { env: { ...process.env, P03_COMMIT_TREE_HOST_TMP: probeDir, P03_CP_ARRIVED_AT: String(++writer) } });
+    return JSON.parse(stdout);
+  };
+  const inherited = { findings: [], inherited: [telegramAsset, designAsset] };
+  const count = bytes => fs.readFileSync(probes, 'utf8').trim().split('\n').map(JSON.parse).filter(line => line === bytes).length;
+  assert.deepEqual(await Promise.all([judge(parent, first), judge(parent, second)]), [inherited, inherited]);
+  assert.equal(count(parentBytes), 1, 'separate writers share one parent generator run');
+  const sameTree = git('commit-tree', git('rev-parse', parent + '^{tree}'), '-m', 'same parent tree, different commit');
+  assert.deepEqual(await judge(sameTree, first), inherited);
+  assert.equal(count(parentBytes), 1);
+
+  const telegramInput = 'packages/plugins/channel-telegram/src/manifest.ts';
+  assert.deepEqual(await judge(parent, first, telegramInput), { findings: [], inherited: [telegramAsset] });
+  assert.equal(count(parentBytes), 2, 'a different selected generator input set is checked');
+
+  const changedBytes = ' ["telegram v3", "design v2"]';
+  const changedParent = packet(changedBytes, 'changed generator input on parent');
+  assert.deepEqual(await judge(changedParent, first, telegramInput), { findings: [`generated manifest is stale: ${telegramAsset}`], inherited: [] });
+  assert.equal(count(changedBytes), 1, 'tracked input changes invalidate the parent verdict');
 });
 
 test('a generated manifest repair earns priority only for a named active fault', { skip: process.platform === 'win32' }, async t => {

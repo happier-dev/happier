@@ -8,6 +8,7 @@ import { dirname, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isPublicRuntimeImportDiagnostic, isRuntimeImportProgressLine, probeRuntimeImport } from '../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs';
 import { readProcessJobScopeOomCount } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
+import { withJsonOwnerFileLock } from '../../apps/stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
 import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 import { parsePnpmWorkspacePackages } from '../../apps/stack/scripts/utils/proc/workspace_package_manifests.mjs';
 import { BUNDLED_MANIFEST_GRAPH, ENTRY_GRAPHS } from '../../apps/stack/scripts/perf/entry-graphs.mjs';
@@ -510,27 +511,40 @@ async function compareSelectedEntryLoads({ repo, base, tree, installDir, root, s
 }
 
 /** Run the manifest writer's scoped check before publishing the candidate tree. */
-export async function checkCommitBundledPluginManifestFreshness({ repo, base, tree, paths, env, recordInputs, reportPreexisting }) {
+export async function checkCommitBundledPluginManifestFreshness({ repo, base, tree, paths, env, recordInputs, reportPreexisting,
+  reportParentCacheHit, measure = (_check, run) => run() }) {
   const git = gitAt(repo);
-  const candidateDrift = await readBundledManifestDrift({ repo, git, tree, paths, env, recordInputs });
+  const candidateDrift = await measure('bundled manifest candidate', () =>
+    readBundledManifestDrift({ repo, git, tree, paths, env, recordInputs }));
   if (!base) return candidateDrift.map(drift => drift.finding);
 
+  const inheritedCandidates = [...new Set(candidateDrift.map(drift => drift.path).filter(path => path && !paths.includes(path)))];
+  const parents = new Map();
+  if (inheritedCandidates.length) {
+    const readParent = paths => readBundledManifestDrift({ repo, git, tree: base, paths, env, recordInputs,
+      reuseParentVerdict: true, reportParentCacheHit });
+    await measure('bundled manifest exact-parent parity', async () => {
+      const batch = await readParent(inheritedCandidates);
+      for (const drift of batch) parents.set(drift.path, drift);
+      // Historical generators can stop on the first stale asset. Confirm only
+      // omitted assets when a nonempty batch might be from such a generator.
+      if (batch.length && inheritedCandidates.length > 1) {
+        for (const path of inheritedCandidates) {
+          if (parents.has(path)) continue;
+          const omitted = (await readParent([path])).find(drift => drift.path === path);
+          if (omitted) parents.set(path, omitted);
+        }
+      }
+    });
+  }
   const findings = [];
   for (const drift of candidateDrift) {
-    if (!drift.path || paths.includes(drift.path)) {
+    const parent = parents.get(drift.path);
+    if (parent && !paths.includes(drift.path) && sameBundledManifestDrift(parent, drift)) {
+      reportPreexisting?.({ path: drift.path, digest: drift.digest });
+    } else {
       findings.push(drift.finding);
-      continue;
     }
-    const target = { repo, git, paths: [drift.path], env };
-    const matches = previous => sameBundledManifestDrift(previous, drift);
-    // Historical writers may stop on the first stale asset. Probe one asset at
-    // a time so an unrelated failure cannot hide this asset's parent verdict.
-    const parentDrift = await readBundledManifestDrift({ ...target, tree: base, recordInputs });
-    if (!parentDrift.some(matches)) {
-      findings.push(drift.finding);
-      continue;
-    }
-    reportPreexisting?.({ path: drift.path, digest: drift.digest });
   }
   return findings;
 }
@@ -566,7 +580,8 @@ export function sameBundledManifestDrift(left, right) {
     && (!left.digest || !right.digest || left.digest === right.digest);
 }
 
-export async function readBundledManifestDrift({ repo, git = gitAt(repo), tree, paths, env, recordInputs }) {
+export async function readBundledManifestDrift({ repo, git = gitAt(repo), tree, paths, env = process.env, recordInputs,
+  reuseParentVerdict = false, reportParentCacheHit }) {
   const changedPaths = paths.filter(path => !TEST_OR_DOC.test(path));
   const selected = new Set(changedPaths.flatMap(path => {
     const id = /^packages\/plugins\/([a-z0-9-]+)\//u.exec(path)?.[1]
@@ -613,14 +628,15 @@ export async function readBundledManifestDrift({ repo, git = gitAt(repo), tree, 
   }
 
   recordInputs?.([...capturePaths, ...harnessPaths, ...(protocolChanged ? ['packages/plugins'] : [])]);
-  return await withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(),
+  const args = [...graph.args, ...[...selected].sort().flatMap(name => ['--workspace', name])];
+  const run = () => withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(),
     paths: capturePaths, env, timings: {}, waitForDependencies: false }, async ({ dir }) => {
     const { deriveRevisionGeneratedInputs } = await import(new URL('apps/stack/scripts/build/source_revision.mjs', tooling).href);
     await deriveRevisionGeneratedInputs({ captureDir: dir, sourceDir: repo, env });
     const result = await probeRuntimeImport({ entrypoint: join(dir, graph.entry),
       nodeArgs: ['--import', join(dir, 'packages/cli-common/registerSourceRuntime.mjs'),
         ...graph.conditions.map(condition => `--conditions=${condition}`)],
-      args: [...graph.args, ...[...selected].sort().flatMap(name => ['--workspace', name])],
+      args,
       cwd: dir, env: treeEnvironment(dir, env),
     });
     if (result.status === 'passed') return [];
@@ -632,6 +648,78 @@ export async function readBundledManifestDrift({ repo, git = gitAt(repo), tree, 
     });
     throw new Error(`manifest writer did not complete (${result.signal ?? result.exitCode}): ${detail}`);
   });
+  return reuseParentVerdict
+    ? await reuseBundledManifestParent({ repo, git, tree, env, capturePaths, graph, args, reportParentCacheHit }, run)
+    : await run();
+}
+
+const BUNDLED_MANIFEST_ASSET = /^apps\/cli\/assets\/bundled-plugin-manifests\/[a-z0-9-]+\.json$/u;
+
+function isBundledManifestVerdict(rows) {
+  return Array.isArray(rows) && rows.every(row => row && BUNDLED_MANIFEST_ASSET.test(row.path)
+    && typeof row.finding === 'string' && (row.digest === undefined || /^[a-f0-9]{64}$/u.test(row.digest)));
+}
+
+async function reuseBundledManifestParent({ repo, git, tree, env, capturePaths, graph, args, reportParentCacheHit }, run) {
+  const installed = () => installedInputIdentity(repo, env);
+  const installation = await installed();
+  const dir = installation && verifiedGraphCacheDirectory(defaultRoot(), 'bundled-manifest-parent-v1');
+  if (!dir) return await run();
+
+  // The exact tree pins all tracked inputs. The invocation pins the selected
+  // generator and capture scope, and the installation pins borrowed tools.
+  // Include policy and loader inputs, which can vary independently of the tree.
+  const file = join(dir, createHash('sha256').update(JSON.stringify([
+    git(['rev-parse', '--verify', `${tree}^{tree}`]).toString().trim(),
+    [...new Set(capturePaths)].sort(), graph.entry, graph.conditions, args, installation,
+    process.execPath, process.versions, process.platform, process.arch,
+    env.HAPPIER_REQUIRE_FEATURE_POLICY, env.HAPPIER_EMBEDDED_POLICY_ENV,
+    env.NODE_ENV, env.NODE_OPTIONS, env.NODE_PATH, env.TSX_TSCONFIG_PATH,
+  ])).update(readFileSync(new URL('apps/stack/scripts/build/source_revision.mjs', tooling))).digest('hex'));
+  const read = () => {
+    const raw = readFileIfPresent(file);
+    if (raw === null) return null;
+    try {
+      const verdict = JSON.parse(raw);
+      if (isBundledManifestVerdict(verdict)) return verdict;
+    } catch { /* An incomplete cache record is no verdict. */ }
+    console.error('bundled manifest parent verdict cache contains an invalid record');
+    return null;
+  };
+  const hit = async () => {
+    const verdict = read();
+    if (verdict === null || await installed() !== installation) return null;
+    reportParentCacheHit?.();
+    return verdict;
+  };
+  const cached = await hit();
+  if (cached !== null) return cached;
+
+  let readingParent = false;
+  try {
+    // Keep the generator deadline owned by the containing preparation. A
+    // departed owner is reclaimed by the lock, and other keys run concurrently.
+    return await withJsonOwnerFileLock(async () => {
+      const cached = await hit();
+      if (cached !== null) return cached;
+      readingParent = true;
+      const verdict = await run();
+      if (!isBundledManifestVerdict(verdict) || await installed() !== installation) return verdict;
+      const temporary = `${file}.${randomUUID()}.tmp`;
+      try {
+        writeFileSync(temporary, JSON.stringify(verdict), { mode: 0o600 });
+        renameSync(temporary, file);
+      } catch (error) {
+        console.error(`bundled manifest parent verdict cache write failed (${error.code ?? error.name})`);
+        await rm(temporary, { force: true }).catch(() => {});
+      }
+      return verdict;
+    }, { lockPath: `${file}.lock`, timeoutMs: Infinity, errorLabel: 'bundled manifest parent verdict' });
+  } catch (error) {
+    if (readingParent) throw error;
+    console.error(`bundled manifest parent verdict cache unavailable (${error.code ?? error.name})`);
+    return await run();
+  }
 }
 
 const WEBSITE_ACTION_CATALOG_ENTRY = 'apps/website/scripts/generate-actions-catalog.mjs';

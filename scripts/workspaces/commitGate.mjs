@@ -136,7 +136,8 @@ async function judgeGeneratedFreshness({ repo, base, tree, paths, env, notes }) 
   const refused = (check, findings) => ({ gate: { verdict: 'refused', check, findings, notes } });
   const inheritedManifestDrift = [];
   const manifests = await judge('bundled plugin manifest freshness',
-    () => checkCommitBundledPluginManifestFreshness({ ...freshness, base,
+    () => checkCommitBundledPluginManifestFreshness({ ...freshness, base, measure: judge,
+      reportParentCacheHit: () => notes.push('bundled manifest exact-parent verdict: cache hit'),
       reportPreexisting: drift => {
         inheritedManifestDrift.push(drift);
         notes.push(`pre-existing bundled plugin manifest drift: ${drift.path}`);

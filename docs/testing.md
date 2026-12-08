@@ -842,6 +842,10 @@ existing `gate-entry-loads` resource class. It composes and judges its frozen
 patch on the current Git parent under that grant. Git syntax, affected generated
 outputs, local imports and exports, eager import cycles, and lockfile sanity
 are checked per packet. The grant ends before waiting for the publication lock.
+Bundled-manifest freshness checks the candidate and compares inherited drift
+against the exact parent in one scoped generator run. Preparations with the
+same parent tree and generator inputs share the parent verdict. The gate logs
+candidate time, parent-parity time, and parent verdict cache hits.
 During preparation, a changed lockfile also gets a controller offline install
 check. Missing packages warn the publisher to refresh the controller pnpm store.
 A prepared packet may publish as soon as its expected parent matches the ref
