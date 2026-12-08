@@ -191,6 +191,7 @@ describe('resolveExecutablePluginRuntimeRegistry managed-services production own
             const selected = await runtime.resolveProjectNativeAdapter(adapter, 'prepareToolchain');
             if (selected.kind !== 'ready') throw new Error(selected.code);
             const request = { root: happyHomeDir, adapter, files: [], selection: { kind: 'pluginToolchain' as const, adapter, configPath: 'native.env' } };
+            const requester = { serverId: 'home-a', accountId: 'account-a', machineId: 'machine-a', installationId: 'installation-a' };
             const control = selected.lease.acquireProduction({ root: happyHomeDir });
             if (control.kind !== 'ready') throw new Error(control.code);
             productions.push(control.production);
@@ -200,12 +201,15 @@ describe('resolveExecutablePluginRuntimeRegistry managed-services production own
             expect(await readFile(marker, 'utf8')).toBe('person-helper');
             await rm(marker);
             isolationEnabled = true;
-            const agent = selected.lease.acquireProduction({ root: happyHomeDir });
+            const agent = selected.lease.acquireProduction({ root: happyHomeDir,
+                requesterIdentity: { kind: 'isolated', requester, separationRequired: true },
+            });
             if (agent.kind !== 'ready') throw new Error(agent.code);
             productions.push(agent.production);
             expect(await agent.production.prepareToolchain(request)).toMatchObject({ kind: 'failed' });
             await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
             const person = selected.lease.acquireProduction({ root: happyHomeDir, executionKind: 'person_break_glass',
+                requesterIdentity: { kind: 'owner_person', requester },
                 async assertLaunchCurrent() { if (!requesterCurrent) throw Object.assign(new Error('Requester retired'), { code: 'requester_retired' }); },
             });
             if (person.kind !== 'ready') throw new Error(person.code);
