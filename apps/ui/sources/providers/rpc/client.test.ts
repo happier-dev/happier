@@ -248,6 +248,19 @@ describe('provider settings RPC client', () => {
             serverId: 'server-a',
             request: { action: 'delete', machineId: 'machine-a', connectionId: 'pc_a' },
         })).rejects.toEqual(typedFailure);
+
+        const preEffectRefusal = Object.assign(new Error('RPC method not available'), {
+            rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+        });
+        machineRpcWithServerScope.mockRejectedValueOnce(preEffectRefusal);
+        await expect(mutateProviderConnection({
+            serverId: 'server-a',
+            request: { action: 'delete', machineId: 'machine-a', connectionId: 'pc_a' },
+        })).rejects.toMatchObject({
+            code: 'agent_unavailable',
+            connectionId: 'pc_a',
+            machineId: 'machine-a',
+        });
     });
 
     it.each([

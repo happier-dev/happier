@@ -73,10 +73,19 @@ async function requestProviderRpcResponse<TSchema extends z.core.$ZodType>(
     } catch (caught) {
         const typed = ProviderErrorV1Schema.safeParse(caught);
         if (typed.success) throw typed.data;
-        if (operation === 'mutation') {
+        const mapped = providerErrorFromRpcFailure(caught, context);
+        if (
+            operation === 'mutation'
+            && (
+                mapped.code === 'agent_error'
+                || mapped.code === 'agent_timeout'
+                || mapped.code === 'machine_offline'
+                || mapped.code === 'provider_machine_unavailable'
+            )
+        ) {
             throw createProviderErrorV1('provider_rpc_mutation_outcome_unknown', context);
         }
-        throw providerErrorFromRpcFailure(caught, context);
+        throw mapped;
     }
 }
 
