@@ -157,7 +157,8 @@ import { createPlatformVariablesForHost } from './targets/platformVariablesForHo
 import { readDeploymentObservationForHost } from './readObservationForHost';
 import { openDeploymentReceiptForHost, readDeploymentReceiptForHost, readDeploymentReceiptHistoryHeadersForHost,
     openSettledDeploymentReceiptPageForHost,
-    readOwnServerDeploymentReceiptHistoryForHost, type DeploymentLiveReferencesForHost } from './readReceiptForHost';
+    readOwnServerDeploymentReceiptHistoryForHost, readUnsettledOwnServerDeploymentReceiptHistoryForHost,
+    type DeploymentLiveReferencesForHost } from './readReceiptForHost';
 import { readDeploymentCreationDefaultInputsForHost, prepareDeploymentCreationDefaultsForHost, prepareDeploymentEnvironmentDefaultsForHost,
     type DeploymentCreationDefaultRequestForHost } from './readCreationDefaultsForHost';
 import { createEnvironmentCreatePlannerForHost, resolveEnvironmentCreateCopyForHost,
@@ -744,7 +745,36 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 actionOperationId: request.context.operationAcceptance?.operationId }), request.context));
         },
         async *readBuildHistory(request) {
-            yield* readReceiptHistory(request, await historyLineage(request));
+            const lineage = await historyLineage(request);
+            if (request.unsettledOnly) {
+                const readFilteredPage = async (query: Readonly<{ inProgressOnly?: true; state?: 'outcome_unknown'; cursor?: string }>) => {
+                    const loaded = await storage('deployments.receipts.list', {
+                        serverId: host.serverId,
+                        environmentId: request.environmentId,
+                        ...query,
+                    }, request.context);
+                    if ('ok' in loaded && !loaded.ok && 'errorCode' in loaded) return refuse(loaded);
+                    return loaded;
+                };
+                yield* readUnsettledOwnServerDeploymentReceiptHistoryForHost({
+                    environmentId: request.environmentId,
+                    lineage,
+                    ...(request.skip ? { skip: request.skip } : {}),
+                    ...(request.stopBefore ? { stopBefore: request.stopBefore } : {}),
+                    ...(request.stopAfter ? { stopAfter: request.stopAfter } : {}),
+                    ...(request.settledBatchSize !== undefined ? { settledBatchSize: request.settledBatchSize } : {}),
+                    readInProgressPage: () => readFilteredPage({ inProgressOnly: true }),
+                    readOutcomeUnknownPage: cursor => readFilteredPage({ state: 'outcome_unknown', ...(cursor ? { cursor } : {}) }),
+                    readCurrent: deploymentId => targetHostReaders.readReceipt({ ...request, deploymentId }),
+                    open: deployment => openReceipt(deployment, request.context),
+                    ...(request.context.externalActionExecutionAuthorization ? {} : {
+                        openSettledPage: (deployments: readonly DeploymentReceiptHeaderV1[]) =>
+                            openSettledDeploymentReceiptPageForHost(deployments, request.context, { openMany, assertCurrent }),
+                    }),
+                });
+                return;
+            }
+            yield* readReceiptHistory(request, lineage);
         },
         async dispatchMember(member) {
             const { request } = member;
@@ -2201,15 +2231,18 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             } catch (error) { return failure(request.context.signal?.aborted ? 'cancelled' : errorCode(error), error); }
         },
         deploymentAction: (async (actionId, input, context, creationReview = undefined) => {
-            if (actionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 && 'backupPolicy' in input && input.backupPolicy !== undefined) {
+            if (actionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 &&
+                (('backupPolicy' in input && input.backupPolicy !== undefined) ||
+                    ('includeTelemetryFunnel' in input && input.includeTelemetryFunnel === true))) {
                 const selected = DeploymentActionInputSchemasV1[DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1].safeParse(input);
                 if (!selected.success) return failure('invalid_parameters');
                 if (selected.data.serverId !== host.serverId) return failure('server_scope_mismatch');
                 try {
-                    const { content: _content, ...detail } = await readDeploymentEnvironmentForHost({ ...selected.data, context }, {
+                    const { content, ...detail } = await readDeploymentEnvironmentForHost({ ...selected.data, context }, {
                         readMetadata: readEnvironmentMetadata, open, assertCurrent,
                     });
-                    return DeploymentEnvironmentGetResultV1Schema.parse({ ok: true, ...detail });
+                    return DeploymentEnvironmentGetResultV1Schema.parse({ ok: true, ...detail,
+                        ...(selected.data.includeTelemetryFunnel ? { telemetryFunnel: content.telemetryFunnel ?? null } : {}) });
                 } catch (error) { return failure(context.signal?.aborted ? 'cancelled' : errorCode(error), error); }
             }
             if (actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1) {

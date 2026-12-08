@@ -110,6 +110,36 @@ export async function* readOwnServerDeploymentReceiptHistoryForHost(input: Recei
     }
 }
 
+/**
+ * Unsettled receipts are only `queued`/`running` (at most one per Environment via `inProgressOnly: true`)
+ * plus `outcome_unknown` (`state: 'outcome_unknown'`). Querying those two server-filtered slices in parallel
+ * avoids paging lifetime settled history.
+ */
+export async function* readUnsettledOwnServerDeploymentReceiptHistoryForHost(
+    input: Omit<Parameters<typeof readOwnServerDeploymentReceiptHistoryForHost>[0], 'readPage'> & Readonly<{
+        readInProgressPage(): Promise<unknown>;
+        readOutcomeUnknownPage(cursor?: string): Promise<unknown>;
+    }>,
+) {
+    const collect = async (readPage: (cursor?: string) => Promise<unknown>) => {
+        const items: DeploymentReceiptDetailV1[] = [];
+        for await (const receipt of readOwnServerDeploymentReceiptHistoryForHost({ ...input, readPage })) {
+            items.push(receipt);
+        }
+        return items;
+    };
+    const [inProgress, outcomeUnknown] = await Promise.all([
+        collect(() => input.readInProgressPage()),
+        collect(cursor => input.readOutcomeUnknownPage(cursor)),
+    ]);
+    const seen = new Set<string>();
+    for (const receipt of [...inProgress, ...outcomeUnknown]) {
+        if (seen.has(receipt.deployment.id)) continue;
+        seen.add(receipt.deployment.id);
+        yield receipt;
+    }
+}
+
 /** One mode-correct private receipt opener for exact execution/history reads.
  * Storage and Artifact authorization remain with their existing caller. */
 export async function openDeploymentReceiptForHost(deployment: DeploymentReceiptHeaderV1,

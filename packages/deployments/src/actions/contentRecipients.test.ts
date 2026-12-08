@@ -350,4 +350,109 @@ describe('deployment content recipient delivery', () => {
     expect(base.prepared).toHaveLength(1);
     expect(base.prepared[0]?.at(-1)).toBe('defaults-content');
   });
+
+  it('[DN4]: collects environment, target-link and serving-receipt artifact IDs directly from environments.list with 0 environments.get and 0 receipts.get', async () => {
+    const envIds = ['env-1', 'env-2', 'env-3', 'env-4'];
+    const prepared: string[][] = [];
+    const counts = { environmentsList: 0, environmentsGet: 0, receiptsGet: 0, domainsList: 0 };
+    const ports: DeploymentContentRecipientPortsV1 = {
+      async deploymentAction(actionId, input) {
+        const record = input as Readonly<Record<string, unknown>>;
+        if (actionId === 'deployments.environments.list') {
+          counts.environmentsList++;
+          return {
+            ok: true,
+            nextCursor: null,
+            items: envIds.map(id => createDeploymentEnvironmentHeaderV1({
+              id,
+              runtimeTargetLinkId: `${id}-runtime`,
+              ...reference(`${id}-content`),
+            })),
+            runtimeTargetLinks: envIds.map(id => createDeploymentTargetLinkHeaderV1({
+              id: `${id}-runtime`,
+              environmentId: id,
+              activeDeploymentId: `${id}-deploy`,
+              ...reference(`${id}-runtime-content`),
+            })),
+            dataTargetLinks: envIds.map(id => createDeploymentTargetLinkHeaderV1({
+              id: `${id}-data`,
+              environmentId: id,
+              role: 'data',
+              source: { kind: 'plugin', contribution: { pluginId: 'postgres', localId: 'pg' } },
+              targetKind: 'postgres',
+              machines: [],
+              members: [],
+              activeDeploymentId: undefined,
+              ...reference(`${id}-data-content`),
+            })),
+            servingDeployments: envIds.map(id => createDeploymentReceiptHeaderV1({
+              id: `${id}-deploy`,
+              environmentId: id,
+              targetLinkId: `${id}-runtime`,
+              ...reference(`${id}-deploy-receipt-content`),
+            })),
+          };
+        }
+        if (actionId === 'deployments.environments.get') {
+          counts.environmentsGet++;
+          const id = String(record.environmentId);
+          return {
+            ok: true,
+            environment: createDeploymentEnvironmentHeaderV1({ id, runtimeTargetLinkId: `${id}-runtime`, ...reference(`${id}-content`) }),
+            targetLinks: [
+              createDeploymentTargetLinkHeaderV1({ id: `${id}-runtime`, environmentId: id, activeDeploymentId: `${id}-deploy`, ...reference(`${id}-runtime-content`) }),
+              createDeploymentTargetLinkHeaderV1({ id: `${id}-data`, environmentId: id, role: 'data',
+                source: { kind: 'plugin', contribution: { pluginId: 'postgres', localId: 'pg' } }, targetKind: 'postgres',
+                machines: [], members: [], activeDeploymentId: undefined, ...reference(`${id}-data-content`) }),
+            ],
+          };
+        }
+        if (actionId === 'deployments.receipts.get') {
+          counts.receiptsGet++;
+          const id = String(record.environmentId);
+          const deploymentId = String(record.deploymentId);
+          return {
+            ok: true,
+            deployment: createDeploymentReceiptHeaderV1({
+              id: deploymentId, environmentId: id, targetLinkId: `${id}-runtime`,
+              ...reference(`${deploymentId}-receipt-content`),
+            }),
+          };
+        }
+        if (actionId === 'deployments.domains.list') {
+          counts.domainsList++;
+          const id = String(record.environmentId);
+          return {
+            ok: true, environmentId: id, revision: 1, nextCursor: null,
+            domains: [{
+              v: 1, id: `${id}-domain`, environmentId: id, targetLinkId: `${id}-runtime`,
+              revision: 1, state: 'active', createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 1,
+              ...reference(`${id}-domain-content`),
+            }],
+          };
+        }
+        throw new Error(`unexpected ${actionId}`);
+      },
+      async readDefaults() {
+        return { ok: true, projectSourceId: 'source', sourceRevision: 1, revision: 1, content: reference('defaults-content') };
+      },
+      async prepareArtifactRecipients(ids) { prepared.push([...ids]); },
+    };
+
+    await prepareProjectSourceDeploymentRecipientsV1(ports, { serverId: 'home', projectSourceId: 'source' }, context);
+
+    expect(counts).toEqual({
+      environmentsList: 1,
+      environmentsGet: 0,
+      receiptsGet: 0,
+      domainsList: 4,
+    });
+    expect(new Set(prepared.flat())).toEqual(new Set([
+      ...envIds.flatMap(id => [
+        `${id}-content`, `${id}-runtime-content`, `${id}-data-content`,
+        `${id}-deploy-receipt-content`, `${id}-domain-content`,
+      ]),
+      'defaults-content',
+    ]));
+  });
 });

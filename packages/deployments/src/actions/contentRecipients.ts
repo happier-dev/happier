@@ -36,31 +36,33 @@ function readResult<T>(schema: Readonly<{ safeParse(value: unknown): { success: 
   return parsed.success ? parsed.data : null;
 }
 
-/** Every private content head an Environment's readers open: its content, every target link, each link's active
- * receipt and its Domains. A native database read opens the active receipt for its approved input basis; receipt
- * history stays with its key holder and is never listed. */
-async function collectEnvironmentHeads(ports: DeploymentContentRecipientPortsV1, serverId: string, environmentId: string,
-  context: ActionExecutorContext, heads: string[]): Promise<void> {
-  const detail = readResult(DeploymentEnvironmentGetResultV1Schema,
-    await ports.deploymentAction('deployments.environments.get', { serverId, environmentId }, context));
-  if (!detail?.ok) return;
-  heads.push(detail.environment.contentArtifactId, ...detail.targetLinks.map(link => link.contentArtifactId));
+async function collectEnvironmentDomains(ports: DeploymentContentRecipientPortsV1, serverId: string, environmentId: string,
+  context: ActionExecutorContext): Promise<string[]> {
+  const domainHeads: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = readResult(DeploymentDomainListResultV1Schema, await ports.deploymentAction('deployments.domains.list',
+      { serverId, environmentId, ...(cursor ? { cursor } : {}) }, context));
+    if (!page?.ok) break;
+    domainHeads.push(...page.domains.map(domain => domain.contentArtifactId));
+    cursor = page.nextCursor ?? undefined;
+  } while (cursor);
+  return domainHeads;
+}
+
+async function collectActiveReceiptsAndDomains(ports: DeploymentContentRecipientPortsV1, serverId: string, environmentId: string,
+  activeDeploymentIds: readonly string[], context: ActionExecutorContext, heads: string[],
+  knownReceiptArtifactIds?: ReadonlyMap<string, string>): Promise<void> {
+  const missingDeploymentIds: string[] = [];
+  for (const deploymentId of activeDeploymentIds) {
+    const knownArtifactId = knownReceiptArtifactIds?.get(deploymentId);
+    if (knownArtifactId) heads.push(knownArtifactId);
+    else missingDeploymentIds.push(deploymentId);
+  }
   const [receiptsResult, domainsResult] = await Promise.allSettled([
-    Promise.all(detail.targetLinks.flatMap(link => link.activeDeploymentId ? [link.activeDeploymentId] : [])
-      .map(async deploymentId => readResult(DeploymentReceiptGetResultV1Schema, await ports.deploymentAction('deployments.receipts.get',
-        { serverId, environmentId, deploymentId }, context)))),
-    (async () => {
-      const domainHeads: string[] = [];
-      let cursor: string | undefined;
-      do {
-        const page = readResult(DeploymentDomainListResultV1Schema, await ports.deploymentAction('deployments.domains.list',
-          { serverId, environmentId, ...(cursor ? { cursor } : {}) }, context));
-        if (!page?.ok) break;
-        domainHeads.push(...page.domains.map(domain => domain.contentArtifactId));
-        cursor = page.nextCursor ?? undefined;
-      } while (cursor);
-      return domainHeads;
-    })(),
+    Promise.all(missingDeploymentIds.map(async deploymentId => readResult(DeploymentReceiptGetResultV1Schema,
+      await ports.deploymentAction('deployments.receipts.get', { serverId, environmentId, deploymentId }, context)))),
+    collectEnvironmentDomains(ports, serverId, environmentId, context),
   ]);
   if (receiptsResult.status === 'fulfilled') {
     for (const receipt of receiptsResult.value) if (receipt?.ok && receipt.deployment.contentArtifactId) heads.push(receipt.deployment.contentArtifactId);
@@ -70,6 +72,22 @@ async function collectEnvironmentHeads(ports: DeploymentContentRecipientPortsV1,
   }
   if (receiptsResult.status === 'rejected') throw receiptsResult.reason;
   if (domainsResult.status === 'rejected') throw domainsResult.reason;
+}
+
+/** Every private content head an Environment's readers open: its content, every target link, each link's active
+ * receipt and its Domains. A native database read opens the active receipt for its approved input basis; receipt
+ * history stays with its key holder and is never listed. */
+async function collectEnvironmentHeads(ports: DeploymentContentRecipientPortsV1, serverId: string, environmentId: string,
+  context: ActionExecutorContext, heads: string[], knownReceiptArtifactIds?: ReadonlyMap<string, string>): Promise<void> {
+  const detail = readResult(DeploymentEnvironmentGetResultV1Schema,
+    await ports.deploymentAction('deployments.environments.get', { serverId, environmentId }, context));
+  if (!detail?.ok) return;
+  heads.push(detail.environment.contentArtifactId, ...detail.targetLinks.map(link => link.contentArtifactId));
+  await collectActiveReceiptsAndDomains(
+    ports, serverId, environmentId,
+    detail.targetLinks.flatMap(link => link.activeDeploymentId ? [link.activeDeploymentId] : []),
+    context, heads, knownReceiptArtifactIds,
+  );
 }
 
 /** Best effort after a committed change: nothing here, an abort included, can fail that change. Whatever is not
@@ -105,16 +123,61 @@ export function prepareProjectSourceDeploymentRecipientsV1(ports: DeploymentCont
   input: Readonly<{ serverId: string; projectSourceId: string }>, context: ActionExecutorContext): Promise<void> {
   return deliver(ports, context, async heads => {
     const collectEnvironments = async () => {
-      const environmentIds: string[] = [];
+      const knownReceiptArtifactIds = new Map<string, string>();
+      const fallbackEnvironmentIds: string[] = [];
+      const listedEnvironments: Array<Readonly<{ environmentId: string; activeDeploymentIds: string[] }>> = [];
       let cursor: string | undefined;
       do {
         const page = readResult(DeploymentEnvironmentListResultV1Schema, await ports.deploymentAction('deployments.environments.list',
-          { serverId: input.serverId, projectSourceId: input.projectSourceId, ...(cursor ? { cursor } : {}) }, context));
+          { serverId: input.serverId, projectSourceId: input.projectSourceId, dataTargetLinks: true, ...(cursor ? { cursor } : {}) }, context));
         if (!page?.ok) break;
-        environmentIds.push(...page.items.map(item => item.id));
+        for (const receipt of [...(page.servingDeployments ?? []), ...(page.currentDeployments ?? [])]) {
+          if (receipt.contentArtifactId) knownReceiptArtifactIds.set(receipt.id, receipt.contentArtifactId);
+        }
+        if (page.runtimeTargetLinks === undefined) {
+          fallbackEnvironmentIds.push(...page.items.map(item => item.id));
+        } else {
+          const runtimeLinksByEnv = new Map<string, typeof page.runtimeTargetLinks>();
+          for (const link of page.runtimeTargetLinks) {
+            const list = runtimeLinksByEnv.get(link.environmentId);
+            if (list) list.push(link);
+            else runtimeLinksByEnv.set(link.environmentId, [link]);
+          }
+          const dataLinksByEnv = new Map<string, NonNullable<typeof page.dataTargetLinks>>();
+          for (const link of page.dataTargetLinks ?? []) {
+            const list = dataLinksByEnv.get(link.environmentId);
+            if (list) list.push(link);
+            else dataLinksByEnv.set(link.environmentId, [link]);
+          }
+          for (const item of page.items) {
+            const runtimeLinks = runtimeLinksByEnv.get(item.id) ?? [];
+            const dataLinks = dataLinksByEnv.get(item.id) ?? [];
+            const missingRuntimeLink = item.runtimeTargetLinkId !== undefined
+              && !runtimeLinks.some(link => link.id === item.runtimeTargetLinkId);
+            const hasPredecessorLink = runtimeLinks.some(link => link.predecessorTargetLinkId !== undefined)
+              || dataLinks.some(link => link.predecessorTargetLinkId !== undefined);
+            if (missingRuntimeLink || hasPredecessorLink) {
+              fallbackEnvironmentIds.push(item.id);
+              continue;
+            }
+            const links = [...runtimeLinks, ...dataLinks];
+            heads.push(item.contentArtifactId, ...links.map(link => link.contentArtifactId));
+            listedEnvironments.push({
+              environmentId: item.id,
+              activeDeploymentIds: links.flatMap(link => link.activeDeploymentId ? [link.activeDeploymentId] : []),
+            });
+          }
+        }
         cursor = page.nextCursor ?? undefined;
       } while (cursor);
-      await Promise.all(environmentIds.map(id => collectEnvironmentHeads(ports, input.serverId, id, context, heads)));
+      await Promise.all([
+        ...listedEnvironments.map(env => collectActiveReceiptsAndDomains(
+          ports, input.serverId, env.environmentId, env.activeDeploymentIds, context, heads, knownReceiptArtifactIds,
+        )),
+        ...fallbackEnvironmentIds.map(id => collectEnvironmentHeads(
+          ports, input.serverId, id, context, heads, knownReceiptArtifactIds,
+        )),
+      ]);
     };
     const [environmentsResult, defaultsResult] = await Promise.allSettled([
       collectEnvironments(),

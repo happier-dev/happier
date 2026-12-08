@@ -21,6 +21,7 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import * as identityStore from '@/daemon/identity/store';
 import { sealMachineSecretGrant } from '@/deployments/secrets/machineSecretGrant';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { createAuthoredAdmittedPluginRuntimeFixture, requireDaemonEntrypoint } from '@/plugins/testkit/admittedRuntime';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
@@ -178,6 +179,7 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                     privateKey: Buffer.from(keyPair.secretKey).toString('base64url'),
                     createdAt: 1,
                 });
+                vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
 
                 const detail = createDeploymentEnvironmentDetailV1();
                 const environmentId = detail.environment.id;
@@ -195,7 +197,7 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                     role,
                     source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(role), resourceRevision: 1 },
                 }));
-                const grants = roles.map(role => sealMachineSecretGrant({
+                const grants = await Promise.all(roles.map(async role => sealMachineSecretGrant({
                     subject: {
                         v: 1,
                         kind: 'secret',
@@ -205,9 +207,9 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                         resourceId: role,
                         resourceRevision: 1,
                     },
-                    installationPublicKey: keyPair.publicKey,
+                    installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,
                     content: { kind: 'secret', value: `private-${role}` },
-                }));
+                })));
 
                 const composeYaml = `services:\n  app:\n    image: ${appImage.registryReference}\n`;
                 const backupConfig = DeploymentBackupConfigurationV1Schema.parse({
@@ -308,6 +310,7 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                     }),
                 });
 
+                const buildHistoryRequests: Array<Parameters<NonNullable<Parameters<typeof createOwnServerDeploymentTargetForHost>[0]['readBuildHistory']>>[0]> = [];
                 const target = createOwnServerDeploymentTargetForHost({
                     credentials: { token: jwtToken, encryption: null },
                     serverId,
@@ -316,7 +319,7 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                     runtime,
                     readEnvironment: async () => environment,
                     readReceipt: async () => servingReceipt,
-                    readBuildHistory: async function* () {},
+                    readBuildHistory: async function* (req) { buildHistoryRequests.push(req); },
                     writeTransition: async () => ({
                         ok: true,
                         deploymentId: servingReceipt.deployment.id,
@@ -446,6 +449,8 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                 expect(pru.materializeCalls, 'prune must skip sourcePort.materialize').toBe(0);
                 expect(pru.composeConfigCalls, 'prune must skip docker compose config').toBe(0);
                 expect(pru.composeObserveCalls, 'prune must skip compose ps/inspect').toBe(0);
+                expect(buildHistoryRequests, '[DN3]: prune must request unsettledOnly history instead of scanning lifetime settled pages')
+                    .toEqual([expect.objectContaining({ unsettledOnly: true })]);
             } finally {
                 env.restore();
                 reloadConfiguration();
@@ -522,7 +527,10 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
         });
     });
 
-    it('requests read-only Vault access (1 HTTP call, requestedBytes: 0) when createVaultPassword is false', async () => {
+    it.each([
+        { operation: 'read' as const, expected: { requestedBytes: 0 } },
+        { operation: 'prune' as const, expected: { requestedBytes: 0, operation: 'prune' } },
+    ])('requests scoped Vault access in one HTTP call for $operation', async ({ operation, expected }) => {
         await withTempDir('own-server-vault-ro-', async homeDir => {
             const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
             const mounted = await mountBackupDestinationsPlugin();
@@ -535,9 +543,9 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                 });
                 await custody.readOrCreate(accountId);
 
-                const requestedBytes: number[] = [];
+                const requests: unknown[] = [];
                 vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (_url, init) => {
-                    requestedBytes.push(JSON.parse(String(init?.body)).requestedBytes);
+                    requests.push(JSON.parse(String(init?.body)));
                     return Response.json({
                         endpoint: 'https://s3.us-east-005.backblazeb2.com',
                         region: 'us-east-005',
@@ -572,19 +580,19 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                     context: { runtimeAccountId: accountId },
                     signal: new AbortController().signal,
                     isCurrent: () => true,
-                    createVaultPassword: false,
+                    vaultOperation: operation,
                     preparation: {
                         environmentId: 'env-vault',
                         machineId: 'machine-1',
                         installationId: 'inst-1',
-                        installationPrivateSeed: new Uint8Array(32).fill(1),
+                        installationXWingSeed: new Uint8Array(32).fill(1),
                         bindings: [],
                         grants: [],
                         assertCurrent: async () => {},
                     },
                 });
 
-                expect(requestedBytes, 'read-only inventory/verify must issue 1 read-only Vault request (requestedBytes=0)').toEqual([0]);
+                expect(requests).toEqual([expected]);
             } finally {
                 env.restore();
                 reloadConfiguration();
@@ -677,7 +685,7 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                                 role: 'repositoryPassword' as const,
                                 source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1('repositoryPassword'), resourceRevision: 1 },
                             };
-                            const backupGrant = sealMachineSecretGrant({
+                            const backupGrant = await sealMachineSecretGrant({
                                 subject: {
                                     v: 1,
                                     kind: 'secret',
@@ -687,7 +695,7 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                                     resourceId: 'repositoryPassword',
                                     resourceRevision: 1,
                                 },
-                                installationPublicKey: keyPair.publicKey,
+                                installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,
                                 content: { kind: 'secret', value: 'private-pass' },
                             });
                             const backupEnv = createDeploymentBackupEnvironmentForHost({
@@ -699,7 +707,7 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                                     environmentId: 'finite-environment',
                                     machineId: 'machine-1',
                                     installationId: 'inst-1',
-                                    installationPrivateSeed: seed,
+                                    installationXWingSeed: (await machineSecretGrantTestKeys(seed)).xWingSeed,
                                     bindings: [backupBinding],
                                     grants: [backupGrant],
                                     backupDestinationUses: [backupBinding],
@@ -804,6 +812,7 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                     privateKey: Buffer.from(keyPair.secretKey).toString('base64url'),
                     createdAt: 1,
                 });
+                vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
 
                 const detail = createDeploymentEnvironmentDetailV1();
                 const environmentId = detail.environment.id;
@@ -821,7 +830,7 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                     role,
                     source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1(role), resourceRevision: 1 },
                 }));
-                const grants = roles.map(role => sealMachineSecretGrant({
+                const grants = await Promise.all(roles.map(async role => sealMachineSecretGrant({
                     subject: {
                         v: 1,
                         kind: 'secret',
@@ -831,9 +840,9 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                         resourceId: role,
                         resourceRevision: 1,
                     },
-                    installationPublicKey: keyPair.publicKey,
+                    installationXWingPublicKey: (await machineSecretGrantTestKeys(seed)).xWingPublicKey,
                     content: { kind: 'secret', value: `private-${role}` },
-                }));
+                })));
 
                 const composeYaml = `services:\n  app:\n    image: ${appImage.registryReference}\n`;
                 const backupConfig = DeploymentBackupConfigurationV1Schema.parse({
@@ -927,6 +936,7 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                         assertCurrent: async () => {},
                     }),
                 });
+                const buildHistoryRequests: Array<Parameters<NonNullable<Parameters<typeof createOwnServerDeploymentTargetForHost>[0]['readBuildHistory']>>[0]> = [];
                 const target = createOwnServerDeploymentTargetForHost({
                     credentials: { token: jwtToken, encryption: null },
                     serverId,
@@ -935,7 +945,7 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                     runtime,
                     readEnvironment: async () => environment,
                     readReceipt: async () => servingReceipt,
-                    readBuildHistory: async function* () {},
+                    readBuildHistory: async function* (req) { buildHistoryRequests.push(req); },
                     writeTransition: async () => ({
                         ok: true,
                         deploymentId: servingReceipt.deployment.id,

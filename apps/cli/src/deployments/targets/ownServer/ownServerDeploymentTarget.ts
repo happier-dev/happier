@@ -199,7 +199,7 @@ export type OwnServerDeploymentRuntimeAcquisition = Readonly<{
             ReturnType<typeof import('./backupDestination').openDeploymentBackupDestinationForHost>;
         /** Lazy use of this acquisition's captured destination and P42 bindings. */
         preparePreMigrationBackupOperands?(): Promise<import('./backupDestination').OwnServerPreMigrationBackupOperandsForHost>;
-        prepareBackupRepositoryOperands?(options?: Readonly<{ createVaultPassword?: boolean }>): Promise<import('./backupDestination').OwnServerBackupRepositoryOperandsForHost>;
+        prepareBackupRepositoryOperands?(options?: Readonly<{ vaultOperation?: 'read' | 'prune' }>): Promise<import('./backupDestination').OwnServerBackupRepositoryOperandsForHost>;
         prepareBackupRunOperands?(): Promise<import('./backupDestination').OwnServerBackupRepositoryOperandsForHost
             | import('./backupDestination').OwnServerBackupRunOperandsForHost>;
         /** Explicit Source/workspace physical custody witness with the local installed-runtime guard. */
@@ -236,6 +236,8 @@ export type OwnServerDeploymentTargetHostInput = Readonly<{
         nativeIncumbentSource?: DeploymentChildExecutionProofV1['nativeIncumbentSource'] }>): Promise<OwnServerDeploymentReceipt>;
     readBuildHistory?(request: OwnServerDeploymentReadContext & import('../../readReceiptForHost').ReceiptHistoryStopOptions & Readonly<{
         targetLinkId?: string; environment?: DeploymentEnvironmentDetailV1;
+        /** Limit server-side history queries to unsettled (`queued`/`running`/`outcome_unknown`) receipts. */
+        unsettledOnly?: true;
         /** Archive retirement collects Home's live references from the same pages. */
         liveReferences?: import('../../readReceiptForHost').DeploymentLiveReferencesForHost;
     }>): AsyncIterable<OwnServerDeploymentReceipt>;

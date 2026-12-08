@@ -34,6 +34,7 @@ import { createOwnServerEnvironmentConfigurationV1, OwnServerDeploymentInputBasi
 import { logger } from '@/ui/logger';
 import { readDeploymentNoticeHistory } from './deploymentNoticeRecovery';
 import { readDeploymentNoticeMachineLabels } from './deploymentNoticeLabels';
+import { readOwnServerDeploymentReceiptHistoryForHost } from './readReceiptForHost';
 import { MIGRATION_STEP } from './targets/ownServer/migration';
 
 afterEach(() => { vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
@@ -446,5 +447,115 @@ describe('settlement notice admission and arrival cost', () => {
     const recoveredBackup = await runWithServerHttpBaseUrl(baseUrl,
       () => store.read(missedId, { includeSharedAudience: false }));
     expect(recoveredBackup && readOwnedNoticeArtifactV1(recoveredBackup, 'account-owner')).toMatchObject({ healthPhase: 'recovered' });
+  });
+
+  it('[DN2]: stops failed-deploy history paging and decryption at the first rollback-eligible predecessor', async () => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-owner' })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null };
+    const baseUrl = 'http://dn2-settlement.test';
+    const environment = createDeploymentEnvironmentDetailV1();
+    const link = environment.targetLinks[0].targetLink;
+    const makeReceipt = (id: string, state: 'failed' | 'succeeded', requestedAtMs: number, shaChar: string) => {
+      const r = createDeploymentReceiptDetailV1();
+      r.deployment.id = id;
+      r.deployment.environmentId = environment.environment.id;
+      r.deployment.targetLinkId = link.id;
+      r.deployment.state = state;
+      r.deployment.requestedAtMs = requestedAtMs;
+      r.deployment.startedAtMs = requestedAtMs + 1;
+      r.deployment.settledAtMs = requestedAtMs + 2;
+      r.deployment.contentArtifactId = `art-${id}`;
+      if (r.content.sourceIntent.kind !== 'repository') throw new Error('Expected repository fixture');
+      r.content.sourceIntent.sha = shaChar.repeat(40);
+      return r;
+    };
+    const failed = makeReceipt('dep-failed', 'failed', 2_000, 'a');
+    const active = makeReceipt('dep-active', 'succeeded', 1_999, 'b');
+    const firstRollback = makeReceipt('dep-rollback-1', 'succeeded', 1_998, 'c');
+    const older = Array.from({ length: 17 }, (_, i) => makeReceipt(`dep-old-${i}`, 'succeeded', 1_997 - i, 'd'));
+    const allReceipts = [failed, active, firstRollback, ...older];
+    const byId = new Map(allReceipts.map(r => [r.deployment.id, r]));
+    const page1 = allReceipts.slice(0, 10).map(r => r.deployment);
+    const page2 = allReceipts.slice(10).map(r => r.deployment);
+
+    link.activeDeploymentId = active.deployment.id;
+    const rows = new Map<string, { id: string } & Record<string, unknown>>();
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200,
+        data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+      if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, [...rows.values()]) };
+      const row = rows.get(path.split('/')[3]!);
+      return { status: row ? 200 : 404, data: row ?? {} };
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (url: string, input: unknown) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/machines/read-batch') return { status: 200, data: MachineReadBatchResponseV1Schema.parse({ results: [] }) };
+      if (path === '/v1/artifacts/read') return artifactReadResponse(input, id => rows.get(id) ?? null);
+      const mutation = readCarrierMutation(input);
+      const id = typeof mutation.id === 'string' ? mutation.id : path.split('/').at(-1)!;
+      const version = Number(rows.get(id)?.bodyVersion ?? 0) + 1;
+      rows.set(id, { ...rows.get(id), ...mutation, id, ownerAccountId: 'account-owner', access: 'owner',
+        publicAudience: 'none', encryptionMode: 'plain', headerVersion: version, bodyVersion: version,
+        seq: version, createdAt: 1, updatedAt: version });
+      return { status: 200, data: { id, success: true, headerVersion: version, bodyVersion: version } };
+    });
+
+    let pagesRead = 0;
+    let receiptsOpened = 0;
+    const host: OwnServerDeploymentTargetHostInput = {
+      credentials, serverId: environment.environment.serverId, serverHttpBaseUrl: baseUrl,
+      machineId: environment.environment.controllerMachineId!,
+      async readEnvironment() { return structuredClone(environment); },
+      async readReceipt({ deploymentId }) { receiptsOpened++; return structuredClone(byId.get(deploymentId)!); },
+      readBuildHistory(req) {
+        return readOwnServerDeploymentReceiptHistoryForHost({
+          environmentId: req.environmentId,
+          ...(req.skip ? { skip: req.skip } : {}),
+          ...(req.stopBefore ? { stopBefore: req.stopBefore } : {}),
+          ...(req.stopAfter ? { stopAfter: req.stopAfter } : {}),
+          ...(req.settledBatchSize !== undefined ? { settledBatchSize: req.settledBatchSize } : {}),
+          async readPage(cursor) {
+            pagesRead++;
+            return cursor === undefined
+              ? { ok: true, items: page1, nextCursor: 'page-2' }
+              : { ok: true, items: page2, nextCursor: null };
+          },
+          async readCurrent(deploymentId) { receiptsOpened++; return structuredClone(byId.get(deploymentId)!); },
+          async open(header) { receiptsOpened++; return structuredClone(byId.get(header.id)!); },
+        });
+      },
+      async writeTransition() { throw new Error('Notices cannot settle deployments'); },
+      runtime: { async acquire() { throw new Error('Notices cannot acquire native effects'); } },
+    };
+    const request: OwnServerDeploymentRequest = {
+      actionId: 'deployments.deploy',
+      input: { serverId: environment.environment.serverId, environmentId: environment.environment.id,
+        expectedRevision: environment.environment.revision, targetLinkId: link.id, expectedTargetLinkRevision: link.revision,
+        requestKey: 'dn2-failed', contentArtifactId: failed.deployment.contentArtifactId!,
+        contentHeaderVersion: failed.deployment.contentHeaderVersion!, contentBodyVersion: failed.deployment.contentBodyVersion! },
+      receipt: { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
+        deploymentId: failed.deployment.id, deploymentRevision: failed.deployment.revision, state: 'failed' },
+      context: {},
+    };
+    const publish = createDeploymentSettlementNotices(host);
+    await publish(request, { environment: structuredClone(environment), receipt: structuredClone(failed) },
+      { environment: structuredClone(environment), receipt: structuredClone(failed) }, { kind: 'paused' });
+
+    // Must stop on page 1 after opening only active + 1st rollback-eligible predecessor (never page 2 or the 17 older receipts).
+    expect({ pagesRead, receiptsOpened }).toEqual({ pagesRead: 1, receiptsOpened: 2 });
+    const store = createCredentialedAccountArtifactStore(credentials);
+    const noticeArtifact = await runWithServerHttpBaseUrl(baseUrl, () => store.read([...rows.keys()][0]!, { includeSharedAudience: false }));
+    expect(noticeArtifact && readOwnedNoticeArtifactV1(noticeArtifact, 'account-owner')).toMatchObject({
+      recoveryChoices: [{ actionId: 'deployments.rollback', input: { deploymentId: firstRollback.deployment.id } }],
+    });
+
+    // When there is no active serving deployment, no history pages or decrypts are needed at all.
+    pagesRead = 0; receiptsOpened = 0;
+    link.activeDeploymentId = undefined;
+    await publish(request, { environment: structuredClone(environment), receipt: structuredClone(failed) },
+      { environment: structuredClone(environment), receipt: structuredClone(failed) }, { kind: 'paused' });
+    expect({ pagesRead, receiptsOpened }).toEqual({ pagesRead: 0, receiptsOpened: 0 });
   });
 });

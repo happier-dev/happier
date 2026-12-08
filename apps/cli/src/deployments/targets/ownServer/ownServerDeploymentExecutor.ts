@@ -685,7 +685,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             if (!host.readBuildHistory) refuse('unsupported_action');
             const receipts = new Map<string, OwnServerDeploymentReceipt>();
             for await (const receipt of host.readBuildHistory!({ environmentId: input.environmentId, targetLinkId: input.targetLinkId,
-                environment: snapshot.environment, context, skip: header => isDeploymentSettledV1(header.state) })) {
+                environment: snapshot.environment, context, unsettledOnly: true, skip: header => isDeploymentSettledV1(header.state) })) {
                 receipts.set(receipt.deployment.id, receipt);
             }
             const protectedSnapshotIds = new Set(request.protectedSnapshotIds);
@@ -709,6 +709,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         const isRepoOnlyBackup = request.actionId === 'deployments.backups.inventory'
             || request.actionId === DEPLOYMENT_BACKUP_VERIFY_ACTION_ID_V1
             || request.actionId === DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1;
+        const vaultOperation = request.actionId === DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1 ? 'prune' : 'read';
         const executeRepoOnlyBackup = async () => {
             const generationBasis = generation.content.ownServer?.approvedInputBasis;
             if (!generationBasis) refuse('deployment_generation_required');
@@ -740,7 +741,6 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 if (!repoDir) return undefined;
                 const projectName = nativeOrigin && (!nativeOrigin.capture || nativeOrigin.capture.installationId === runtime.source.installationId)
                     ? nativeOrigin.projectName : expectedIdentity.projectName;
-                const createVaultPassword = request.actionId === DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1;
                 return await withNativeBackupRepositoryForHost({
                     cwd: repoDir,
                     directory: repoDir,
@@ -764,7 +764,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                                     backupDestinationUses: snapshot.environment.content.bindings.filter((binding): binding is Extract<typeof binding, { purpose: 'backupDestination' }> => binding.purpose === 'backupDestination'
                                         && identities.has(environmentSecretBindingIdentityV1(binding))), assertCurrent } });
                         }
-                        const operands = await runtime.prepareBackupRepositoryOperands?.({ createVaultPassword });
+                        const operands = await runtime.prepareBackupRepositoryOperands?.({ vaultOperation });
                         if (!operands) refuse('unsupported_action');
                         return operands;
                     },
@@ -788,7 +788,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     { configuration: capture.configuration }, operationId);
                 const resticRuntimePromise = prepareResticRuntime();
                 const operandsPromise = request.actionId === 'deployments.backups.run' ? runtime.prepareBackupRunOperands?.()
-                    : runtime.prepareBackupRepositoryOperands?.({ createVaultPassword: request.actionId === DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1 });
+                    : runtime.prepareBackupRepositoryOperands?.({ vaultOperation });
                 if (!operandsPromise) {
                     void resticRuntimePromise.catch(() => {});
                     refuse('unsupported_action');

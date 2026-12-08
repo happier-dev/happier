@@ -11,10 +11,11 @@ import { createHealthCheckSourceInstanceIdV1, type HealthAlertIdentityV1,
 import { createCliHealthCheckSourceReader } from '@/session/actions/workflowTriggers';
 import { projectDeploymentReceiptHistoryEntryV1, type DeploymentBackupRunInputV1 } from '@happier-dev/deployments';
 import { projectSavedHealthAlertSelection } from './healthChecks/readSavedHealthCheckSource';
-import { deploymentNoticeRollbackChoice, readDeploymentNoticeHistory } from './deploymentNoticeRecovery';
+import { createDeploymentNoticeRollbackHistoryStop, deploymentNoticeRollbackChoice, readDeploymentNoticeHistory } from './deploymentNoticeRecovery';
 import { readDeploymentNoticeMachineLabels } from './deploymentNoticeLabels';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { buildDeploymentBackupActionInputV1, type DeploymentBackupTargetV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { MIGRATION_STEP } from './targets/ownServer/migration';
 
 /** Capture saved selection at native admission. An unavailable read is never legacy absence. */
 export async function readEnvironmentAlertDeliveryForHost(host: Pick<OwnServerDeploymentTargetHostInput,
@@ -138,9 +139,14 @@ export function createDeploymentSettlementNotices(host: OwnServerDeploymentTarge
       if (!current) return;
       const { environment, receipt, link } = current;
       const recovered = receipt.deployment.state === 'succeeded';
+      const rollbackHistory = receipt.deployment.state === 'failed'
+        ? createDeploymentNoticeRollbackHistoryStop(environment, receipt, link.activeDeploymentId)
+        : null;
       const [history, labels] = await Promise.all([
-        receipt.deployment.state === 'failed' ? readDeploymentNoticeHistory(host.readBuildHistory?.({
-          environmentId: environment.environment.id, targetLinkId: link.id, environment, context })) : [],
+        rollbackHistory?.needsHistory ? readDeploymentNoticeHistory(host.readBuildHistory?.({
+          environmentId: environment.environment.id, targetLinkId: link.id, environment, context,
+          skip: rollbackHistory.skip, stopAfter: rollbackHistory.stopAfter, settledBatchSize: 2,
+        }), rollbackHistory.stopAfterDetail) : [],
         readDeploymentNoticeMachineLabels({ credentials: host.credentials, token: host.credentials.token,
           serverHttpBaseUrl: host.serverHttpBaseUrl, machineIds: receipt.content.machineResults.map(row => row.machineId), signal }),
       ]);
@@ -149,6 +155,11 @@ export function createDeploymentSettlementNotices(host: OwnServerDeploymentTarge
       const healthyIncumbent = link.activeDeploymentId !== undefined && link.members.length > 0 && link.members.every(member =>
         receipt.content.machineResults.some(row => row.machineId === member.machineId && row.installationId === member.installationId
           && row.currentDeploymentId === link.activeDeploymentId && row.health === 'healthy'));
+      const needsMigrationRecoveryChoice = receipt.deployment.state === 'failed'
+        && receipt.content.ownServer?.approvedInputBasis.ownServer?.migrationFailurePolicy === 'ask'
+        && receipt.content.steps.some(step => step.id === MIGRATION_STEP && (step.state === 'succeeded' || step.state === 'failed'));
+      const needsProductionAttention = !recovered && environment.environment.protection === 'production'
+        && (receipt.deployment.state === 'outcome_unknown' || !healthyIncumbent);
       // The current Environment read admits Source access; its ownership does
       // not select the private notice recipient, which remains this Account.
       const committed = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => store.writeNotice({
@@ -159,8 +170,7 @@ export function createDeploymentSettlementNotices(host: OwnServerDeploymentTarge
         ...(rollbackChoice ? { recoveryChoices: [rollbackChoice] } : {}),
         title: `${environment.content.name}: ${recovered ? 'deployment recovered' : receipt.deployment.state === 'outcome_unknown'
           ? 'deployment outcome unknown' : 'deployment failed'}`,
-        type: !recovered && environment.environment.protection === 'production'
-          && (receipt.deployment.state === 'outcome_unknown' || !healthyIncumbent) ? 'blocked' : 'update',
+        type: needsMigrationRecoveryChoice || needsProductionAttention ? 'blocked' : 'update',
         healthPhase: recovered ? 'recovered' : 'open', resolved: false,
         body: [`${deploymentLabel ? `Deployment: ${deploymentLabel}` : 'Deployment'}. Outcome: ${receipt.deployment.state}.`,
           ...(delivery.kind === 'unavailable' ? [`Off-app alert settings are unavailable (${delivery.code}).`] : []),

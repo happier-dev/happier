@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
-import { openDeploymentReceiptForHost, readDeploymentReceiptHistoryHeadersForHost, readOwnServerDeploymentReceiptHistoryForHost } from './readReceiptForHost';
+import { openDeploymentReceiptForHost, readDeploymentReceiptHistoryHeadersForHost, readOwnServerDeploymentReceiptHistoryForHost, readUnsettledOwnServerDeploymentReceiptHistoryForHost } from './readReceiptForHost';
 
 it('refuses a foreign Environment receipt before yielding any row from its page', async () => {
     const { deployment } = createDeploymentReceiptDetailV1();
@@ -114,4 +114,50 @@ it('stops at header boundaries before opening or decrypting settled receipts pas
     expect(oneIds).toEqual(['deploy-1']);
     expect(openedBatches).toEqual([['deploy-1']]);
     expect(pagesRead).toBe(2);
+});
+
+it('[DN3]: queries only inProgressOnly and state=outcome_unknown slices in parallel without paging settled history', async () => {
+    const fixture = createDeploymentReceiptDetailV1();
+    const running = { ...fixture.deployment, id: 'dep-running', contentArtifactId: 'art-running', state: 'running' as const, settledAtMs: undefined };
+    const unknown = { ...fixture.deployment, id: 'dep-unknown', contentArtifactId: 'art-unknown', state: 'outcome_unknown' as const };
+    const byId = new Map([
+        [running.id, { ...fixture, deployment: running }],
+        [unknown.id, { ...fixture, deployment: unknown }],
+    ]);
+    let inProgressCalls = 0;
+    let outcomeUnknownCalls = 0;
+    let openedSettled = 0;
+    const readCurrentIds: string[] = [];
+
+    const results: string[] = [];
+    for await (const receipt of readUnsettledOwnServerDeploymentReceiptHistoryForHost({
+        environmentId: fixture.deployment.environmentId,
+        async readInProgressPage() {
+            inProgressCalls++;
+            return { ok: true, items: [running], nextCursor: null };
+        },
+        async readOutcomeUnknownPage() {
+            outcomeUnknownCalls++;
+            return { ok: true, items: [unknown, running], nextCursor: null };
+        },
+        async readCurrent(id) {
+            readCurrentIds.push(id);
+            return byId.get(id)!;
+        },
+        async open() {
+            openedSettled++;
+            throw new Error('must not open settled receipts');
+        },
+    })) {
+        results.push(receipt.deployment.id);
+    }
+
+    expect({ inProgressCalls, outcomeUnknownCalls, openedSettled }).toEqual({
+        inProgressCalls: 1,
+        outcomeUnknownCalls: 1,
+        openedSettled: 0,
+    });
+    expect(results).toEqual(['dep-running', 'dep-unknown']);
+    expect(readCurrentIds).toContain('dep-running');
+    expect(readCurrentIds).toContain('dep-unknown');
 });
