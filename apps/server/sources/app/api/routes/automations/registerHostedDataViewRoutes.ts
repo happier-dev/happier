@@ -1,13 +1,19 @@
 import { z } from 'zod/mini';
+import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import { DatabaseConnectionRefV1Schema, DatabaseStatementV1Schema, DatabaseValueV1Schema,
     SavedDatabaseQueryRefV1Schema } from '@happier-dev/plugin-sdk/database';
 import { asProtocolZod } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
 import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HostedDataViewPublishInputV1Schema,
-    HostedDataViewPublishSuccessV1Schema, HostedDataViewPublishFailureV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
+    HostedDataViewPublishSuccessV1Schema, HostedDataViewPublishFailureV1Schema,
+    HOSTED_DATA_VIEW_RESULT_PATH_V1, HostedDataViewReadResultInputV1Schema, HostedDataViewReadResultSuccessV1Schema,
+    HostedDataViewReadResultFailureV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import type { Fastify } from '../../types';
+import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { PresentUserRequiredResponseSchema, requirePresentUser } from '@/app/api/utils/requirePresentUser';
 import { HostedAnalyticsViewSourceSchema } from '@/app/dataViews/hostedAnalyticsViewSource';
 import { publishHostedDataView, readHostedDataView } from '@/app/dataViews/hostedDataViewPublication';
+import { readHostedDataViewRunResult } from '@/app/dataViews/readHostedDataViewRunResult';
 
 const positiveInt = z.number().check(z.int(), z.positive());
 const nonempty = z.string().check(z.minLength(1));
@@ -44,6 +50,26 @@ function refusalStatus(code: string): 400 | 403 | 404 | 409 {
 }
 
 export function registerHostedDataViewRoutes(app: Fastify): void {
+    app.get(HOSTED_DATA_VIEW_RESULT_PATH_V1, {
+        preHandler: app.authenticate,
+        config: { allowApiToken: true, allowScopedApiToken: true },
+        schema: { params: HostedDataViewReadResultInputV1Schema, response: {
+            200: HostedDataViewReadResultSuccessV1Schema,
+            403: AccountRouteAuthenticationForbiddenResponseSchema,
+            404: HostedDataViewReadResultFailureV1Schema,
+            409: HostedDataViewReadResultFailureV1Schema,
+        } },
+    }, async (request, reply) => {
+        reply.header('Cache-Control', 'no-store');
+        if (request.apiTokenPrincipal && !evaluateApiTokenGrantV1({
+            grant: request.apiTokenPrincipal.grant,
+            actionId: HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1,
+        }).ok) {
+            return reply.code(403).send({ error: 'credential_scope_denied' });
+        }
+        const result = await readHostedDataViewRunResult({ actorAccountId: request.userId, runId: request.params.runId });
+        return reply.code(result.ok ? 200 : result.code === 'data_view_result_not_found' ? 404 : 409).send(result);
+    });
     // Granting Cloud read of SQL and a database login is a person's decision, like its withdrawal.
     app.post(HOSTED_DATA_VIEW_PUBLISH_PATH_V1, {
         preHandler: [app.authenticate, requirePresentUser],

@@ -67,6 +67,14 @@ const biCopy = {
     digestSchedule: 'Schedule digest',
     digestName: ({ board }: { board: string }) => `${board} digest`,
     digestDisclosure: 'Let Home read each digest to render it',
+    hostedResult: 'View Data View result',
+    hostedResultTitle: 'Data View result',
+    hostedResultUnavailable: 'This Data View result is unavailable.',
+    hostedResultFailed: 'Couldn’t open the Data View result.',
+    resultColumn: ({ number }: { number: number }) => `Column ${number}`,
+    resultBinary: 'Binary value',
+    resultNoRows: 'No rows returned.',
+    resultIncomplete: 'Some results are unavailable.',
 };
 
 type DigestCopyKey = 'digestSchedule' | 'digestName' | 'digestDisclosure';

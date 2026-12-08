@@ -6,6 +6,8 @@ export const REPORTS_BOARD_DIGEST_ACTION_ID_V1 = 'reports.board.digest' as const
 
 export const ReportsBoardDigestInputV1Schema = lazyZodSchema(() => z.strictObject({
   boardId: z.string().check(z.trim(), z.minLength(1)),
+  /** Standalone callers address the same Machine that a Workflow chooses for its Run. */
+  machineId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   channels: z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))),
   /** An E2EE digest needs this consent before its frozen content crosses to Home for rendering. */
   discloseSnapshotToHomeForRender: z.optional(z.boolean()),

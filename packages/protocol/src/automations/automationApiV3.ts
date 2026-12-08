@@ -1289,6 +1289,8 @@ function addWorkflowRunCorrespondenceIssue(value: Readonly<{ id: string; workflo
 }
 
 export const AutomationV3RunDetailSchema = lazyZodSchema(() => z.strictObject({
+  /** The route exposes this only for Runs admitted with a hosted Data View. */
+  hostedDataViewRun: z.optional(z.literal(true)),
   ...AutomationV3RunListItemShape,
   triggerEvidenceEnvelope: z.nullable(z.string().check(z.minLength(1))),
   executionInputEnvelope: z.nullable(z.string().check(z.minLength(1))),

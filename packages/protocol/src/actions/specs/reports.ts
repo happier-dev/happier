@@ -14,8 +14,11 @@ export const REPORTS_ACTION_SPECS_V1 = lazyActionSpecArray(() => Object.freeze([
     approval: { result: 'required' },
     placements: [],
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
+    bindings: { mcpToolName: 'reports_board_digest' },
+    cli: { commands: [{ path: ['reports', 'board', 'digest'], visibility: 'canonical' }] },
     inputHints: { title: 'Send board digest', fields: [
       { path: 'boardId', title: 'Board id', widget: 'text', required: true },
+      { path: 'machineId', title: 'Machine id', widget: 'text', description: 'Select the executing Machine when running from a standalone client.' },
       { path: 'channels', title: 'Send to', unsetLabel: 'Your delivery default', widget: 'multiselect', optionsSourceId: 'notifications.channels.available' },
       { path: 'discloseSnapshotToHomeForRender', title: 'Allow one-time Home rendering', widget: 'boolean',
         description: 'Home sees the frozen report snapshot plaintext in transit for this one render. It is not stored, and the persisted report Artifact stays encrypted.' },

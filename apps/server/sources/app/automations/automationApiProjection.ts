@@ -514,6 +514,7 @@ export function toAutomationRunV3DetailApiDto(
         executionNativeCallId: item.executionNativeCallId,
         executionNativeSidechainId: item.executionNativeSidechainId,
         events: projectRunEvents(item.events),
+        ...(item.cloudJobKind === 'data_view_run' ? { hostedDataViewRun: true as const } : {}),
     };
     if (item.workflowCustodyState != null) {
         if (item.resultEnvelope !== null) {

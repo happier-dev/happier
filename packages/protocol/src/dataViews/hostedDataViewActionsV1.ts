@@ -1,10 +1,31 @@
 import { z } from '../zodRuntimePolicy.js';
+import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 
 const id = z.string().check(z.minLength(1));
 const positiveInt = z.number().check(z.int(), z.positive());
 
 export const HOSTED_DATA_VIEW_PUBLISH_PATH_V1 = '/v3/data-views/hosted' as const;
 export const HOSTED_DATA_VIEW_INVALIDATE_PATH_V1 = '/v3/data-views/hosted/invalidate' as const;
+export const HOSTED_DATA_VIEW_RESULT_PATH_V1 = '/v3/data-views/hosted/runs/:runId/result' as const;
+
+export const HostedDataViewReadResultInputV1Schema = z.strictObject({ runId: id });
+export const HostedDataViewReadResultFailureV1Schema = z.strictObject({
+  ok: z.literal(false),
+  code: z.enum(['data_view_result_not_found', 'data_view_result_unavailable']),
+});
+export const HostedDataViewReadResultSuccessV1Schema = z.strictObject({
+  ok: z.literal(true),
+  runId: id,
+  viewId: id,
+  viewRevision: positiveInt,
+  sourceKind: z.enum(['database_query', 'analytics_view']),
+  rowCount: z.number().check(z.int(), z.nonnegative()),
+  projection: StrictJsonValueSchema,
+});
+export const HostedDataViewReadResultV1Schema = z.discriminatedUnion('ok', [
+  HostedDataViewReadResultSuccessV1Schema, HostedDataViewReadResultFailureV1Schema,
+]);
+export type HostedDataViewReadResultV1 = z.infer<typeof HostedDataViewReadResultV1Schema>;
 
 /** The keyholding VIEW Action serializes its admitted source once; Home opens it at the route boundary. */
 export const HostedDataViewPublishInputV1Schema = z.strictObject({
@@ -46,5 +67,5 @@ export const HostedDataViewInvalidateResultV1Schema = z.union([
 ]);
 
 export const HostedDataViewActionFailureV1Schema = z.union([
-  HostedDataViewPublishFailureV1Schema, HostedDataViewInvalidateFailureV1Schema,
+  HostedDataViewPublishFailureV1Schema, HostedDataViewInvalidateFailureV1Schema, HostedDataViewReadResultFailureV1Schema,
 ]);

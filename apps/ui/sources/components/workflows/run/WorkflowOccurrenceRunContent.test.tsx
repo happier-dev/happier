@@ -1,5 +1,7 @@
 import React from 'react';
 import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
+import { HOSTED_DATA_VIEW_RESULT_PATH_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -329,6 +331,40 @@ describe('canonical Run page occurrence target', () => {
         expect(screen.getTextContent()).toContain('Finished');
         screen.pressByTestId('automation-run-detail-produced-session');
         expect(routerPushSpy).toHaveBeenCalledWith(expect.stringContaining('/session/session-produced-1'));
+    });
+
+    it('opens the exact hosted Data View result only when requested', async () => {
+        const row = run({ state: 'succeeded' });
+        const path = HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', row.id);
+        await harness.setActionPolicy(serverId, [HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1], 'ui', 'allowed');
+        harness.answer(serverId, DETAIL_PATH, { body: detail(row, { hostedDataViewRun: true }) });
+        harness.answer(serverId, path, { body: { ok: true, runId: row.id, viewId: 'view-1',
+            viewRevision: 3, sourceKind: 'analytics_view', rowCount: 1,
+            projection: { values: [{ date: '2026-12-01', value: 42 }] } } });
+        const screen = await open(row);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-open')).toBeTruthy());
+        expect(harness.requestsFor(path)).toHaveLength(0);
+        await act(async () => screen.pressByTestId('hosted-data-view-result-open'));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('2026-12-01'));
+        expect(harness.requestsFor(path)).toHaveLength(1);
+    });
+
+    it('shows hosted SQL values under their returned column names', async () => {
+        const row = run({ state: 'succeeded' });
+        const path = HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', row.id);
+        await harness.setActionPolicy(serverId, [HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1], 'ui', 'allowed');
+        harness.answer(serverId, DETAIL_PATH, { body: detail(row, { hostedDataViewRun: true }) });
+        harness.answer(serverId, path, { body: { ok: true, runId: row.id, viewId: 'view-1',
+            viewRevision: 3, sourceKind: 'database_query', rowCount: 1,
+            projection: { columns: [{ name: 'Orders', nativeType: 'bigint', semanticType: 'integer' }],
+                rows: [{ cells: [{ type: 'integer', value: '9007199254740993' }] }],
+                completeness: { complete: true } } } });
+        const screen = await open(row);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-open')).toBeTruthy());
+        await act(async () => screen.pressByTestId('hosted-data-view-result-open'));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-table')).toBeTruthy());
+        expect(screen.getTextContent()).toContain('Orders');
+        expect(screen.getTextContent()).toContain('9007199254740993');
     });
 
     it.each(['interrupted', 'waiting_for_review'] as const)('keeps cached and opened Workflow %s status truthful', async (workflowRunState) => {

@@ -24,7 +24,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { layout } from '@/components/ui/layout/layout';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { serverAccountScopedResourceKey, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import { t } from '@/text';
@@ -44,6 +44,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { TriggerFromActivityEvent } from '@/components/workflows/triggers/TriggerFromActivityEvent';
 import type { WorkflowRunRouteTarget } from '@/sync/domains/workflows/workflowRunRoute';
 import { useWorkflowOccurrenceRunDetail } from './useWorkflowOccurrenceRunDetail';
+import { HostedDataViewRunResult } from './HostedDataViewRunResult';
 
 const stylesheet = StyleSheet.create((theme) => ({
     loading: {
@@ -737,6 +738,10 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
                                 />
                             ) : null}
                             <WorkflowOccurrenceDeliveryItems detail={detail} />
+                            {currentDetail?.detail.hostedDataViewRun && run.state === 'succeeded' && accountLifetime ? (
+                                <HostedDataViewRunResult key={serverAccountScopedResourceKey(accountLifetime.scope, run.id)}
+                                    runId={run.id} accountLifetime={accountLifetime} focused={props.active} />
+                            ) : null}
                             {producedSessionId ? (
                                 <Item
                                     testID="automation-run-detail-produced-session"
