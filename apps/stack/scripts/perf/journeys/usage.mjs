@@ -64,6 +64,30 @@ function drilldown(fixture, key, actions) {
   };
 }
 
+function poolComparison(fixture, rerender) {
+  const { why, candidates } = fixture.comparisonPool ?? {};
+  if (!testIdPattern.test(why ?? '') || !why.startsWith('usage-area.widget.') || !why.endsWith('.why')) {
+    throw new Error('Plans comparison fixture requires the seeded pool explanation control');
+  }
+  const comparison = why + '.comparison';
+  if (!Array.isArray(candidates) || candidates.length !== 2 || candidates[0]?.testId === candidates[1]?.testId) {
+    throw new Error('Plans comparison fixture requires two distinct seeded candidates');
+  }
+  const answered = valuesVisible(candidates.map(candidate => ({
+    ...populated(candidate, comparison + '.candidate.'), within: true,
+  })), 'plans');
+  if (rerender) {
+    return {
+      prepare: [answered],
+      steps: [click(comparison + '.strategy'), waitForElement('dropdown-option-least_limited'), browser('press', 'Escape'), answered],
+    };
+  }
+  return {
+    prepare: [waitForElement(why), click(why), waitForElement(comparison + '.moment')],
+    steps: [click(comparison + '.moment'), waitForElement('dropdown-option-now'), click('dropdown-option-now'), answered],
+  };
+}
+
 const definitions = {
   'open-usage': ['open Overview', 'observe the seeded period total', view('overview')],
   usageCosts: ['open Costs', 'observe the seeded cost', view('costs')],
@@ -84,6 +108,8 @@ const definitions = {
   }],
   usageHowYouWork: ['open How you work', 'observe the seeded activity', view('how-you-work', 'howYouWork')],
   usagePlans: ['open Plans', 'observe the seeded allowance', view('plans')],
+  usagePlansPoolComparison: ['ask the seeded pool to compare at Now', 'observe both candidates', fixture => poolComparison(fixture, false)],
+  usagePlansPoolComparisonRerender: ['open and dismiss the rule menu after the comparison settles', 'observe the same candidates', fixture => poolComparison(fixture, true)],
   usagePeriodDrilldown: ['change Overview from 30 days to 7 days', 'observe the seeded 7-day value', fixture =>
     drilldown(fixture, 'period', [click('usage-filters.period:7days')])],
   usageAgentDrilldown: ['select the seeded Agent in Overview', 'observe that Agent’s seeded value', fixture => {

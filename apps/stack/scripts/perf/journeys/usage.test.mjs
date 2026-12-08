@@ -12,6 +12,25 @@ import { checkJustifications } from '../justification.mjs';
 
 const witness = (testId, text) => ({ testId, text });
 
+test('Plans separates the first answered comparison from reopening its menu with the same question', () => {
+  const why = 'usage-area.widget.fixture.body.usedFirst.fixture.why';
+  const comparison = why + '.comparison';
+  const fixture = { comparisonPool: { why, candidates: [
+    witness(comparison + '.candidate.alpha', 'Alpha'), witness(comparison + '.candidate.beta', 'Beta'),
+  ] } };
+  const initial = buildUsageJourney('usagePlansPoolComparison', fixture);
+  const rerender = buildUsageJourney('usagePlansPoolComparisonRerender', fixture);
+  const clicks = steps => steps.filter(step => step.args[0] === 'click').map(step => step.args[1]);
+
+  assert.deepEqual(clicks(initial.prepare), [`[data-testid="${why}"]`]);
+  assert.deepEqual(clicks(initial.steps), [`[data-testid="${comparison}.moment"]`, '[data-testid="dropdown-option-now"]']);
+  assert.deepEqual(clicks(rerender.steps), [`[data-testid="${comparison}.strategy"]`]);
+  assert.ok(rerender.steps.some(step => step.args[0] === 'press' && step.args[1] === 'Escape'));
+  assert.throws(() => buildUsageJourney('usagePlansPoolComparison', { comparisonPool: {
+    why, candidates: [fixture.comparisonPool.candidates[0], fixture.comparisonPool.candidates[0]],
+  } }), /distinct/);
+});
+
 test('the Usage export budget rejects a new route, excess requests and excess bytes', async t => {
   const tmp = await createTempFixture(t, { prefix: 'perf-usage-budget-' });
   const perf = fileURLToPath(new URL('../perf.mjs', import.meta.url));
