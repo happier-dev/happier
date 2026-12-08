@@ -45,7 +45,7 @@ describe("accessKeysRoutes POST /v1/access-keys/:sessionId/:machineId", () => {
         const credential = 'secret-access-key-value';
         dbMocks.db.session.findFirst.mockResolvedValue({ accountId: 'u1', originKind: 'user', originRunId: null });
         dbMocks.db.accessKey.findUnique.mockResolvedValue(null);
-        dbMocks.db.accessKey.create.mockRejectedValue(Object.assign(new Error(`Storage rejected ${credential}`), { token: credential }));
+        dbMocks.db.accessKey.create.mockRejectedValue(Object.assign(new Error(`Storage rejected ${credential}`), { refreshCredential: credential }));
         const route = createRouteTestBuilder({
             method: 'POST', path: '/v1/access-keys/:sessionId/:machineId',
             registerRoutes(app) { accessKeysRoutes(app as any); },
