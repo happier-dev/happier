@@ -705,15 +705,13 @@ jobs:
       platform: ${{ inputs.ui_native_ios_complete && 'android' || inputs.ui_native_android_complete && 'ios' || 'all' }}
       profile: auto
       action: ${{ (inputs.expo_action == 'native_submit' || inputs.expo_action == 'full') && 'build_and_submit' || 'build_only' }}
-      build_android_apk: ${{ !inputs.ui_native_android_complete && !inputs.ui_apk_complete }}
-      publish_apk_release: ${{ !inputs.ui_native_android_complete && !inputs.ui_apk_complete && 'true' || 'false' }}
-      apk_release_message: ${{ needs.validate_candidate.outputs.release_notes_github_markdown }}
+      publish_apk_release: "false"
       release_message: ${{ needs.validate_candidate.outputs.release_notes_expo_message }}
       release_notes_id: ${{ inputs.release_notes_id }}
 
   mobile_apk_release:
     name: Mobile APK release (local runner)
-    if: ${{ !cancelled() && !inputs.preparation_only && needs.validate_candidate.result == 'success' && inputs.ui_native_android_complete && !inputs.ui_apk_complete && (inputs.expo_action == 'native' || inputs.expo_action == 'native_submit' || inputs.expo_action == 'full') }}
+    if: ${{ !cancelled() && !inputs.preparation_only && needs.validate_candidate.result == 'success' && !inputs.ui_apk_complete && (inputs.expo_action == 'native' || inputs.expo_action == 'native_submit' || inputs.expo_action == 'full') }}
     needs: [apply_bump, validate_candidate]
     permissions:
       actions: write

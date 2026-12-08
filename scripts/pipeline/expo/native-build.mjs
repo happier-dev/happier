@@ -625,7 +625,6 @@ async function main() {
       'build-mode': { type: 'string', default: 'cloud' },
       'local-runtime': { type: 'string', default: 'host' },
       'artifact-out': { type: 'string', default: '' },
-      'apk-artifact-out': { type: 'string', default: '' },
       interactive: { type: 'string', default: 'auto' },
       'eas-cli-version': { type: 'string', default: '' },
       'dump-view': { type: 'string', default: 'true' },
@@ -722,12 +721,6 @@ async function main() {
     console.log(`[pipeline] expo native build: profile APP_ENV=${profileAppEnv}`);
   }
   const artifactOut = String(values['artifact-out'] ?? '').trim();
-  const apkArtifactOut = String(values['apk-artifact-out'] ?? '').trim()
-    || (buildMode === 'local' && localRuntime === 'host' && platform === 'android' && artifactOut.endsWith('.aab') && easProfileEnv.HAPPIER_ANDROID_APK_ARCHS
-      ? artifactOut.replace(/\.aab$/, '.apk') : '');
-  if (apkArtifactOut && (buildMode !== 'local' || localRuntime !== 'host' || platform !== 'android' || !artifactOut.endsWith('.aab'))) {
-    fail('--apk-artifact-out requires a host local Android AAB build');
-  }
   const easCommandEnv = withEasGitCaseSensitiveEnv(applyExpoWebModalEnv({
     ...process.env,
     ...easProfileEnv,
@@ -876,31 +869,11 @@ async function main() {
     }
 
     const absOut = path.resolve(repoRoot, artifactOut);
-    const absApkOut = apkArtifactOut ? path.resolve(repoRoot, apkArtifactOut) : '';
-    // EAS 18.0.1 local-build-plugin uses --output for both APPLICATION_ARCHIVE
-    // and BUILD_ARTIFACTS, overwriting the first. Separate exports need its directory API.
-    const artifactsDir = absApkOut && !dryRun ? fs.mkdtempSync(path.join(os.tmpdir(), 'happier-eas-artifacts-')) : '';
-    let combinedArtifactsCollected = !absApkOut;
-    const collectCombinedArtifacts = () => {
-      if (!artifactsDir) return;
-      const files = fs.readdirSync(artifactsDir);
-      for (const [extension, output] of [['.aab', absOut], ['.apk', absApkOut]]) {
-        const matches = files.filter((name) => name.endsWith(extension));
-        if (matches.length !== 1) throw new Error(`Expected one EAS local ${extension} artifact, found ${matches.length}`);
-        fs.mkdirSync(path.dirname(output), { recursive: true });
-        fs.copyFileSync(path.join(artifactsDir, matches[0]), output);
-      }
-      combinedArtifactsCollected = true;
-    };
     if (!dryRun) fs.mkdirSync(path.dirname(absOut), { recursive: true });
 
     const baseEnv = applyExpoWebModalEnv(/** @type {Record<string, string>} */ ({ ...process.env, ...easProfileEnv }));
     const buildEnvBase = withUtf8LocaleDefaults(baseEnv);
     const buildEnv = createEasLocalBuildEnv({ baseEnv: buildEnvBase, platform });
-    if (absApkOut) {
-      buildEnv.EAS_LOCAL_BUILD_ARTIFACTS_DIR = artifactsDir || path.join(path.dirname(absOut), 'eas-artifacts');
-      delete buildEnv.EAS_LOCAL_BUILD_ARTIFACT_PATH;
-    }
     // Fail fast on a missing local iOS toolchain before any slower project inspection.
     if (platform === 'ios' && !dryRun) {
       if (!commandExists('fastlane', buildEnv)) {
@@ -974,7 +947,8 @@ async function main() {
         '--profile',
         profile,
         '--local',
-        ...(!absApkOut ? ['--output', absOut] : []),
+        '--output',
+        absOut,
         ...(nonInteractive ? ['--non-interactive'] : []),
       ];
       for (let attempt = 0; ; attempt += 1) {
@@ -989,7 +963,6 @@ async function main() {
               heartbeatLabel: `eas local ${platform} build`,
             },
           );
-          collectCombinedArtifacts();
           break;
         } catch (error) {
           // Retry only the observed Gradle dependency-fetch refusal, at its build owner.
@@ -1001,10 +974,7 @@ async function main() {
             console.warn('[pipeline] retrying local Android build once after Maven Central GET returned HTTP 429 (Too Many Requests)');
             continue;
           }
-          if (artifactsDir) {
-            try { collectCombinedArtifacts(); } catch { /* Preserve the original build failure. */ }
-          }
-          if (!isIgnorableEasLocalCleanupFailure({ error, artifactPath: absOut }) || !combinedArtifactsCollected) {
+          if (!isIgnorableEasLocalCleanupFailure({ error, artifactPath: absOut })) {
             throw error;
           }
           console.warn('[pipeline] ignoring EAS local cleanup failure after successful artifact write');
@@ -1013,10 +983,6 @@ async function main() {
       }
     } finally {
       if (staged) staged.cleanup();
-      if (artifactsDir) {
-        try { fs.rmSync(artifactsDir, { recursive: true, force: true }); }
-        catch { console.warn('[pipeline] unable to remove temporary EAS artifact directory'); }
-      }
     }
 
     if (!dryRun) {
@@ -1035,7 +1001,6 @@ async function main() {
       platform,
       profile,
       artifactPath: absOut,
-      ...(absApkOut ? { apkArtifactPath: absApkOut } : {}),
       fingerprintHash: canonicalFingerprintHash,
       runtimeVersion: buildEnv.HAPPIER_EXPO_RUNTIME_VERSION,
     });

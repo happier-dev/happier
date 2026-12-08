@@ -351,15 +351,13 @@ jobs:
       platform: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_ui_native_ios_complete == 'true' && 'android' || fromJSON(needs.plan.outputs.value || '{}').resume_ui_native_android_complete == 'true' && 'ios' || 'all' }}
       profile: auto
       action: ${{ fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'native' && 'build_only' || 'build_and_submit' }}
-      build_android_apk: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_ui_native_android_complete != 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_ui_apk_complete != 'true' }}
-      publish_apk_release: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_ui_native_android_complete != 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_ui_apk_complete != 'true' && 'true' || 'false' }}
-      apk_release_message: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}
+      publish_apk_release: "false"
       release_message: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_expo_message }}
       release_notes_id: ${{ inputs.release_notes_id }}
 
   publish_ui_apk:
     name: Publish native APK
-    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_resume_complete != 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_ui_native_android_complete == 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_ui_apk_complete != 'true' && (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'native' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'native_submit' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'full')) }}
+    if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && needs.plan.result == 'success' && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_resume_complete != 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_ui_apk_complete != 'true' && (fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'native' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'native_submit' || fromJSON(needs.plan.outputs.value || '{}').deploy_ui_expo_action == 'full')) }}
     needs:
       - plan
     permissions:
