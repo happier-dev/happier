@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, watch,
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, watch,
   writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { gitIn } from './commitProducerClosure.mjs';
@@ -152,6 +152,11 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
   const arrived = String(Number.isSafeInteger(at) && at > 0 ? at : Date.now()).padStart(16, '0');
   // Keep the existing sortable ticket spelling so writers already waiting see the priority too.
   const priorityPrefix = '0'.repeat(16);
+  const usesPreparationWindow = plan && !initialPreparation && !restoresHead
+    && Number.isSafeInteger(maxSpeculativePreparations) && maxSpeculativePreparations > 0;
+  const preparationMarker = entry => join(queue, `.${entry}.preparation-slot`);
+  const preparationEvidence = entry => join(queue, `.${entry}.preparing`);
+  const legacyEvidence = entry => join(queue, entry, 'preparing');
   let ticket;
   let mark;
   let lock;
@@ -163,7 +168,14 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
   // Tickets are already scoped to the Git common directory. Keep the primary
   // checkout in the record so older controller writers can read linked tickets.
   const primaryWorktree = git(['worktree', 'list', '--porcelain', '-z']).split('\0', 1)[0].slice('worktree '.length);
-  const writerRecord = priority => JSON.stringify({ repo: primaryWorktree, ref: scopeRef, restoresHead: priority });
+  const writerRecord = priority => JSON.stringify({ repo: primaryWorktree, ref: scopeRef, restoresHead: priority,
+    preparationWindow: Boolean(usesPreparationWindow) });
+  const releasePreparationSlot = () => {
+    if (!ticket?.preparationSlot) return;
+    rmSync(ticket.preparationSlot, { force: true });
+    ticket.preparationSlot = undefined;
+  };
+  const clearPreparationEvidence = entry => rmSync(preparationEvidence(entry), { force: true });
 
   const enterQueue = async priority => {
     const draft = mkdtempSync(join(queue, '.writer-'));
@@ -174,12 +186,18 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     ticket.fd = openSync(join(draft, 'writer'), 'wx+', 0o600);
     await flock(repo, ticket.fd, ['-x', '-n']);
     writeFileSync(ticket.fd, writerRecord(priority));
+    if (usesPreparationWindow && !priority) {
+      ticket.preparationSlot = preparationMarker(name);
+      writeFileSync(ticket.preparationSlot, '', { mode: 0o600 });
+    }
     renameSync(draft, join(queue, name));
     ticket.dir = join(queue, name);
     onAttached?.();
   };
   const reservePriorityTurn = () => {
     if (ticket.name === ticket.priorityName) return;
+    releasePreparationSlot();
+    clearPreparationEvidence(ticket.name);
     writeFileSync(join(ticket.dir, 'writer'), writerRecord(true));
     renameSync(ticket.dir, join(queue, ticket.priorityName));
     ticket.name = ticket.priorityName;
@@ -193,9 +211,14 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     if (!ticket) return;
     clearHeadTimer();
     const { dir, fd } = ticket;
-    ticket = undefined;
-    try { rmSync(dir, { recursive: true, force: true }); }
-    finally { if (fd !== undefined) closeSync(fd); }
+    try {
+      releasePreparationSlot();
+      clearPreparationEvidence(ticket.name);
+    } finally {
+      ticket = undefined;
+      try { rmSync(dir, { recursive: true, force: true }); }
+      finally { if (fd !== undefined) closeSync(fd); }
+    }
   };
 
   try {
@@ -206,8 +229,9 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
       return await withoutLock();
     }
 
-    const tickets = () => readdirSync(queue).filter(entry => /^\d{16}-\w+$/u.test(entry));
-    function* predecessors({ ordinaryOnly = false } = {}) {
+    const isTicketName = entry => /^\d{16}-\w+$/u.test(entry);
+    const tickets = () => readdirSync(queue).filter(isTicketName);
+    function* predecessors({ ordinaryOnly = false, preparingOnly = false } = {}) {
       for (const entry of tickets().sort()) {
         if (entry >= ticket.name) break;
         const priority = entry.startsWith(`${priorityPrefix}-`);
@@ -220,11 +244,13 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
           yield entry;
           continue;
         }
-        if (record?.ref === scopeRef && (!priority || record.restoresHead)) yield entry;
+        if (record?.ref === scopeRef && (!priority || record.restoresHead)
+          && (!preparingOnly || !record.preparationWindow || existsSync(preparationMarker(entry)))) yield entry;
       }
     }
     const pendingPredecessor = () => predecessors().next().value;
-    const preparingFile = entry => join(queue, entry, 'preparing');
+    const preparingFile = entry => existsSync(preparationEvidence(entry))
+      ? preparationEvidence(entry) : legacyEvidence(entry);
     const preparingIdentity = file => {
       try {
         const { dev, ino, ctimeNs } = statSync(file, { bigint: true });
@@ -236,18 +262,16 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     };
     const planOnQueue = async options => {
       if (!checkDisjoint || ticket.name === ticket.priorityName) return await plan(options);
-      const file = preparingFile(ticket.name);
+      const file = preparationEvidence(ticket.name);
       const draft = file + '.tmp';
+      clearPreparationEvidence(ticket.name);
       try {
         return await plan({ ...options, reportDisjointInputs(inputs) {
           writeFileSync(draft, JSON.stringify(inputs), { mode: 0o600 });
           renameSync(draft, file);
         } });
       } finally {
-        for (const path of [file, draft]) {
-          try { rmSync(path, { force: true }); }
-          catch (error) { console.error('commit gate: could not clear preparation overlap evidence (' + error.message + ')'); }
-        }
+        rmSync(draft, { force: true });
       }
     };
     const disjointPredecessors = prepared => {
@@ -316,25 +340,75 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
       try { observeHead(); }
       catch (error) { console.error(`commit gate: queue head observation unavailable (${error.message})`); }
     };
+    const removeTicket = entry => {
+      rmSync(preparationMarker(entry), { force: true });
+      clearPreparationEvidence(entry);
+      rmSync(join(queue, entry), { recursive: true, force: true });
+    };
     const pruneTicket = async (entry, wait) => {
       const waiting = join(queue, entry);
       const fd = openTicket(waiting);
       if (fd === undefined) return;
       try {
-        if (await flock(repo, fd, wait ? ['-s'] : ['-x', '-n'])) rmSync(waiting, { recursive: true, force: true });
+        if (await flock(repo, fd, wait ? ['-s'] : ['-x', '-n'])) removeTicket(entry);
       } finally { closeSync(fd); }
     };
-    const waitForPredecessors = async () => {
+    // A preparation can release its slot or publish overlap evidence while its
+    // writer continues to hold a FIFO ticket. The writer flock also wakes this
+    // wait if the owner dies before it can update either file.
+    const waitForQueueProgress = async (entry, relevant, reconsider) => {
+      const fd = openTicket(join(queue, entry));
+      if (fd === undefined) return;
+      const changed = Promise.withResolvers();
+      let observer;
+      let waiting;
+      try {
+        try {
+          observer = watch(queue, { persistent: false }, (_event, file) => {
+            if (file == null || relevant.has(file)) changed.resolve();
+          });
+          observer.on('error', error => console.error(`commit gate: queue progress watch unavailable (${error.message})`));
+        } catch (error) {
+          console.error(`commit gate: queue progress watch unavailable (${error.message})`);
+        }
+        if (reconsider()) return;
+        waiting = startFlock(repo, fd, ['-s']);
+        if (await Promise.race([waiting.result, changed.promise]) === true) removeTicket(entry);
+      } finally {
+        observer?.close();
+        if (waiting?.child.exitCode === null && waiting.child.signalCode === null) {
+          waiting.child.kill();
+          await waiting.result.catch(() => {});
+        }
+        closeSync(fd);
+      }
+    };
+    const waitForPredecessors = async prepared => {
       let predecessor = pendingPredecessor();
       if (!predecessor) return;
       const started = performance.now();
       const startedAt = new Date().toISOString();
+      let disjoint;
       do {
-        await pruneTicket(predecessor, true);
+        disjoint = disjointPredecessors(prepared);
+        if (disjoint) break;
+        if (checkDisjoint && prepared?.commit && prepared.disjointInputs && ticket.name !== ticket.priorityName) {
+          const ahead = [...predecessors()];
+          const relevant = new Set(ahead.flatMap(entry => [entry, basename(preparationEvidence(entry))]));
+          await waitForQueueProgress(predecessor, relevant, () => {
+            if (pendingPredecessor() !== predecessor) return true;
+            disjoint = disjointPredecessors(prepared);
+            return Boolean(disjoint);
+          });
+          if (disjoint) break;
+        } else {
+          await pruneTicket(predecessor, true);
+        }
         predecessor = pendingPredecessor();
       } while (predecessor);
       queueTiming.fifoWaitMs += performance.now() - started;
       queueTiming.fifoWaits.push({ attempt: ticket.attempt, startedAt, endedAt: new Date().toISOString() });
+      return disjoint;
     };
 
     // Dead ordinary writers never occupy a preparation window or delay publication.
@@ -343,7 +417,9 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     }
     if (onQueueHead) {
       try {
-        watcher = watch(queue, { persistent: false }, observeSafely);
+        watcher = watch(queue, { persistent: false }, (_event, file) => {
+          if (file == null || isTicketName(file)) observeSafely();
+        });
         watcher.on('error', error => console.error(`commit gate: queue watcher unavailable (${error.message})`));
       } catch (error) {
         console.error(`commit gate: queue watcher unavailable (${error.message})`);
@@ -351,10 +427,10 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
       observeSafely();
     }
     if (capacityOnly) return await waitForDisk(capacityOnly);
-    if (plan && !initialPreparation && !restoresHead && Number.isSafeInteger(maxSpeculativePreparations) && maxSpeculativePreparations > 0) {
+    if (usesPreparationWindow) {
       let started;
       for (;;) {
-        const ahead = [...predecessors({ ordinaryOnly: true })];
+        const ahead = [...predecessors({ ordinaryOnly: true, preparingOnly: true })];
         const boundary = ahead.at(-maxSpeculativePreparations);
         if (!boundary) break;
         if (started === undefined) {
@@ -362,7 +438,9 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
           started = performance.now();
           queueTiming.preparationWindowStartedAt = new Date().toISOString();
         }
-        await pruneTicket(boundary, true);
+        const relevant = new Set(ahead.flatMap(entry => [entry, basename(preparationMarker(entry))]));
+        await waitForQueueProgress(boundary, relevant, () =>
+          [...predecessors({ ordinaryOnly: true, preparingOnly: true })].at(-maxSpeculativePreparations) !== boundary);
       }
       if (started !== undefined) {
         queueTiming.preparationWindowWaitMs = performance.now() - started;
@@ -374,9 +452,11 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     let prepared = prepareOffQueue ? await prepare(prepareOffQueue, initialPreparation) : undefined;
     let yielded = false;
     for (;;) {
-      if (plan && !prepared) prepared = await prepare(() => planOnQueue({ writerPriority: ticket.name === ticket.priorityName }));
-      const disjoint = disjointPredecessors(prepared);
-      if (!disjoint) await waitForPredecessors();
+      if (plan && !prepared) {
+        try { prepared = await prepare(() => planOnQueue({ writerPriority: ticket.name === ticket.priorityName })); }
+        finally { releasePreparationSlot(); }
+      }
+      const disjoint = disjointPredecessors(prepared) ?? await waitForPredecessors(prepared);
       beforeAdmission?.();
 
       // Keep the FIFO ticket while walking the ordinary packet's moved basis.

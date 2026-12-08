@@ -110,7 +110,7 @@ test('a linked checkout priority ticket orders writers on the shared ref',
     assert.equal(git('log', '-2', '--reverse', '--format=%s'), 'linked priority\nwriter 1');
   });
 
-test('only the next K writers prepare ahead in ticket order',
+test('only the next K preparations run and release their slots before FIFO publication',
   { skip: !hasFlock, timeout: 10_000 }, async t => {
     const { git, start } = await writerFixture(t, 2);
     const entered = [1, 2, 3, 4].map(() => Promise.withResolvers());
@@ -131,9 +131,9 @@ test('only the next K writers prepare ahead in ticket order',
       release[0].resolve();
       await entered[2].promise;
       release[2].resolve();
-      assert.equal(await Promise.race([entered[3].promise.then(() => 'preparing'), delay(200, 'queued', { ref: false })]), 'queued');
+      assert.equal(await Promise.race([entered[3].promise.then(() => 'preparing'), delay(2000, 'queued', { ref: false })]), 'preparing');
+      assert.equal(await Promise.race([writers[3], delay(200, 'queued', { ref: false })]), 'queued');
       release[1].resolve();
-      await entered[3].promise;
     } finally {
       for (const permit of release) permit.resolve();
       await Promise.all(writers);
@@ -142,6 +142,65 @@ test('only the next K writers prepare ahead in ticket order',
     assert.ok(thirdQueueTiming?.preparationWindowWaitMs >= 300, JSON.stringify(thirdQueueTiming));
     assert.ok(thirdQueueTiming?.fifoWaitMs >= 100, JSON.stringify(thirdQueueTiming));
   });
+
+for (const lateEvidence of [false, true]) {
+  test(`a disjoint writer can use a released preparation slot ${lateEvidence ? 'with late head evidence' : 'behind a slow overlapping queue'}`,
+    { skip: !hasFlock, timeout: 12_000 }, async t => {
+      const { git, start } = await writerFixture(t, 2);
+      const head = git('rev-parse', 'HEAD');
+      const oldestPreparing = Promise.withResolvers();
+      const releaseOldest = Promise.withResolvers();
+      const publishHeadEvidence = Promise.withResolvers();
+      const independentPrepared = Promise.withResolvers();
+      const overlapPrepared = Promise.withResolvers();
+      const releaseOverlapPreparation = Promise.withResolvers();
+      const knownDisjoint = (left, right) => left.path !== right.path;
+      const startPacket = (arrival, path, pause, beforeEvidence) => start(arrival, undefined, {
+        checkDisjoint: knownDisjoint,
+        async plan({ reportDisjointInputs }) {
+          const head = git('rev-parse', 'HEAD');
+          const disjointInputs = { path };
+          await beforeEvidence?.();
+          reportDisjointInputs(disjointInputs);
+          await pause?.();
+          return { head, commit: true, disjointInputs };
+        },
+      });
+      const first = startPacket(1, 'overlap.txt', () => releaseOldest.promise, () => {
+        oldestPreparing.resolve();
+        return lateEvidence ? publishHeadEvidence.promise : undefined;
+      });
+      let second;
+      let third;
+      try {
+        await oldestPreparing.promise;
+        second = startPacket(2, 'overlap.txt', () => {
+          overlapPrepared.resolve();
+          return releaseOverlapPreparation.promise;
+        });
+        await overlapPrepared.promise;
+        third = startPacket(3, 'independent.txt', () => independentPrepared.resolve());
+        assert.equal(await Promise.race([third, delay(250, 'waiting', { ref: false })]), 'waiting');
+        releaseOverlapPreparation.resolve();
+        if (lateEvidence) {
+          assert.equal(await Promise.race([independentPrepared.promise.then(() => 'prepared'), delay(2200, 'waiting', { ref: false })]), 'prepared');
+          assert.equal(await Promise.race([third, delay(150, 'waiting', { ref: false })]), 'waiting');
+          publishHeadEvidence.resolve();
+        }
+        assert.equal(await Promise.race([third, delay(2200, 'waiting', { ref: false })]), 3,
+          'the independent packet must prepare and publish before the slow head is released');
+        assert.equal(git('log', '-1', '--format=%s'), 'writer 3');
+        assert.equal(await Promise.race([second, delay(150, 'waiting', { ref: false })]), 'waiting');
+        assert.equal(git('rev-parse', 'HEAD^'), head);
+      } finally {
+        publishHeadEvidence.resolve();
+        releaseOldest.resolve();
+        releaseOverlapPreparation.resolve();
+        await Promise.all([first, second, third]);
+      }
+      assert.equal(git('log', '-3', '--reverse', '--format=%s'), 'writer 3\nwriter 1\nwriter 2');
+    });
+}
 
 test('off-queue waiters can take either preparation slot while enforcing the two-slot limit',
   { skip: !hasFlock, timeout: 10_000 }, async t => {
@@ -692,9 +751,24 @@ while [ "$1" != -- ]; do shift; done; shift
 "$@"
 : > "$TEST_REPO/$TEST_WRITER-prepared"
 `, { mode: 0o755 });
+      const preparationHost = join(repo, 'preparation-host.mjs');
+      await writeFile(preparationHost, `
+        import fs from 'node:fs';
+        import os from 'node:os';
+        import { syncBuiltinESMExports } from 'node:module';
+        const read = fs.readFileSync;
+        fs.readFileSync = function(path, ...args) {
+          if (path === '/proc/meminfo') return 'MemTotal: 67108864 kB\\nMemAvailable: 67108864 kB\\n';
+          if (String(path).endsWith('/happier-jobs.slice/memory.high')
+            || String(path).endsWith('/happier-jobs.slice/memory.max')) return 'max';
+          return read.call(fs, path, ...args);
+        };
+        os.availableParallelism = () => 16;
+        syncBuiltinESMExports();
+      `);
       const ref = git('symbolic-ref', 'HEAD');
       const start = (label, candidate, arrival) => {
-        const child = spawn(process.execPath, [gate, '--candidate=' + candidate, '--ref=' + ref,
+        const child = spawn(process.execPath, ['--import', preparationHost, gate, '--candidate=' + candidate, '--ref=' + ref,
           '--packet=' + join(repo, `${label}.patch`), '--message=' + join(repo, `${label}.message`)], {
           cwd: repo, env: { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrival),
             P03_CP_PREPARE_OFF_QUEUE: 'false', TEST_REPO: repo, TEST_WRITER: label },

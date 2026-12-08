@@ -169,6 +169,13 @@ with `./apps/stack/bin/hstack-exec --repo="$lane_path" --target=nl3 -- <command>
 using that absolute path. Existing nested checkouts can still be closed out by
 the owner. Create a sibling checkout for new routed work.
 
+Ordinary commit packets can prepare against the current ref while earlier
+tickets wait to publish. The gate releases a preparation slot when the
+check completes. A later packet can publish first only when the gate
+rechecks that its preparation and each preceding packet's overlap evidence
+are disjoint at the exact current parent. Overlapping packets keep their
+publication order.
+
 When a lane needs a full controller checkout, pass `--allow-full-reason=<reason>`.
 The command reports the reason before creating the tree. Add `--with-install`
 when that full checkout needs its own tools for exact-tree publication. It
