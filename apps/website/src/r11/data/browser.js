@@ -376,7 +376,7 @@ export default {
           label: 'Share and browse together',
           icon: 'team',
           title: 'Share a dev server with exactly the right people',
-          text: 'Choose who can open a running dev server: only your devices, people you pick, anyone with a secret link, or a temporary public HTTPS address when your Home allows it. You see the audience and lifetime first, and Stop or Replace ends it. Teammates in a shared session can also watch or steer its browser; your saved logins stay yours.',
+          text: 'Choose who can open a running dev server: only your devices, people you pick, anyone with a secret link, or a temporary public HTTPS address when your Home allows it. You see the audience and the lifetime before you share, the link says when it is ready, and Stop or Replace ends it. Teammates in a shared session can also watch or steer its browser, while your saved logins stay yours.',
           pic: { html: SHARE_SHEET, ar: 0.92, w: 470, alt: 'Share web on localhost:5173: Public address selected, a temporary HTTPS address for one hour, and the live link ready with Replace and Stop.' },
         },
       ],

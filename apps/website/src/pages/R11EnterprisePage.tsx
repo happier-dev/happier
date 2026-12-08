@@ -355,7 +355,7 @@ const CONTROLS = [
     },
     {
         icon: 'file',
-        title: 'See every admin change',
+        title: 'Administration activity',
         text: 'The Home records each policy, sign-in and account change with who made it, and never the secret values.',
         href: '/features/self-hosting',
     },
@@ -379,7 +379,7 @@ const CONTROLS = [
     },
     {
         icon: 'lock',
-        title: 'See who used each secret',
+        title: 'Secret and credential activity',
         text: 'Saved secrets and Team credentials show who used a value and who revealed it, as separate events.',
         href: '/features/secrets',
     },
